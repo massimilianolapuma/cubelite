@@ -12,6 +12,7 @@
 	import { savedText } from '#lib/secret-env.ts';
 	import { SecretReveal, errorText, secretCommandError } from '#lib/secret-reveal.svelte.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { activeClusterRef, elsewhere } from '#lib/stores/cluster-ref.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 	import { settings } from '#lib/stores/settings.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
@@ -130,22 +131,25 @@
 		document.querySelector<HTMLElement>(`[data-env-export="${CSS.escape(exportId(was))}"]`)?.focus();
 	}
 
+	// The file is read from the cluster active at Save (#689). A switch closes
+	// the confirmation, but the system's save dialog and the backend run on:
+	// the toast then names that cluster.
 	async function saveEnv(secret: SecretInfo) {
 		if (saving) return;
+		const on = activeClusterRef();
+		if (on === null) return;
 		saving = true;
 		try {
-			const answer = await exportSecretEnv(
-				app.kubeconfigPath,
-				secret.namespace,
-				secret.name,
-				app.activeCluster ?? undefined
-			);
+			const answer = await exportSecretEnv(on.kubeconfig, secret.namespace, secret.name, on.cluster);
 			// Cancelling the system's dialog writes nothing and says nothing.
 			if (answer.saved && answer.path !== null) {
-				toasts.push(savedText(secret.name, answer.written.length, answer.path), 'ok');
+				toasts.push(savedText(secret.name, answer.written.length, answer.path, elsewhere(on)), 'ok');
 			}
 		} catch (e) {
-			toasts.push(`Could not save ${secret.name} as .env: ${errorText(secretCommandError(e))}`, 'err');
+			toasts.push(
+				`Could not save ${secret.name}${elsewhere(on)} as .env: ${errorText(secretCommandError(e))}`,
+				'err'
+			);
 		} finally {
 			saving = false;
 			if (exporting === secret) await closeExport();
