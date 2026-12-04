@@ -579,6 +579,128 @@ describe("SecretsView (#661)", () => {
       );
     });
 
+    describe("bound to the cluster it was started on (#689)", () => {
+      const saved = {
+        saved: true,
+        path: "/home/u/api-credentials.env",
+        written: ["API_KEY", "DB_PASSWORD", "DB_USER", "EMPTY"],
+        left_out: [],
+      };
+
+      /** Opens the confirmation and presses Save, the answer held. */
+      async function startSave() {
+        const late = deferred<tauri.EnvExport>();
+        exportEnv().mockReturnValueOnce(late.promise);
+        await renderView();
+        await fireEvent.click(envButton());
+        await fireEvent.click(within(dialog()).getByRole("button", { name: "Choose where to save…" }));
+        return late;
+      }
+
+      it("a save that ends after a switch goes to prod and its toast names prod", async () => {
+        const late = await startSave();
+        expect(exportEnv()).toHaveBeenCalledExactlyOnceWith("/home/u/.kube/config", "shop", "api-credentials", "prod");
+
+        await switchTo("staging", [apiCredentials()]);
+        // The switch closed the confirmation; the save dialog and the backend run on.
+        expect(screen.queryByRole("dialog")).toBeNull();
+        late.resolve(saved);
+        await vi.waitFor(() =>
+          expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
+            ["4 values of api-credentials on prod saved to /home/u/api-credentials.env", "ok"],
+          ]),
+        );
+        expect(exportEnv()).toHaveBeenCalledOnce();
+      });
+
+      it("a save that ends while the switch to staging runs names prod", async () => {
+        const late = await startSave();
+        startSwitch("staging");
+        late.resolve(saved);
+        await vi.waitFor(() =>
+          expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
+            ["4 values of api-credentials on prod saved to /home/u/api-credentials.env", "ok"],
+          ]),
+        );
+      });
+
+      it("a save that fails after a switch names prod, never a value", async () => {
+        let fail!: (e: unknown) => void;
+        exportEnv().mockReturnValueOnce(new Promise<tauri.EnvExport>((_, reject) => (fail = reject)));
+        await renderView();
+        await fireEvent.click(envButton());
+        await fireEvent.click(within(dialog()).getByRole("button", { name: "Choose where to save…" }));
+        expect(exportEnv()).toHaveBeenCalledExactlyOnceWith("/home/u/.kube/config", "shop", "api-credentials", "prod");
+
+        await switchTo("staging", [apiCredentials()]);
+        fail({ kind: "forbidden", message: "secrets is forbidden" });
+        await vi.waitFor(() =>
+          expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
+            ["Could not save api-credentials on prod as .env: Not allowed to read this Secret (403)", "err"],
+          ]),
+        );
+        for (const value of Object.values(VALUES)) expect(document.body).not.toHaveTextContent(value);
+      });
+
+      it("a save that ends on the cluster on screen does not name it", async () => {
+        const late = await startSave();
+        late.resolve(saved);
+        await vi.waitFor(() =>
+          expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
+            ["4 values of api-credentials saved to /home/u/api-credentials.env", "ok"],
+          ]),
+        );
+      });
+
+      it("with no active cluster, Save sends nothing", async () => {
+        await renderView();
+        await fireEvent.click(envButton());
+        const save = within(dialog()).getByRole("button", { name: "Choose where to save…" });
+        // The view closes the confirmation when the cluster changes, on its
+        // next effect run: the click lands before it (no `act`, which flushes
+        // first), with no cluster active.
+        app.activeCluster = null;
+        save.click();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(exportEnv()).not.toHaveBeenCalled();
+        expect(toasts.items).toEqual([]);
+      });
+
+      it("a save running on prod does not hold Save on staging, and its end leaves staging's save running", async () => {
+        const onProd = await startSave();
+        await switchTo("staging", [apiCredentials()]);
+
+        const onStaging = deferred<tauri.EnvExport>();
+        exportEnv().mockReturnValueOnce(onStaging.promise);
+        await fireEvent.click(envButton());
+        const save = () => within(dialog()).getByRole("button", { name: "Choose where to save…" });
+        expect(save()).not.toHaveAttribute("aria-busy");
+        expect(save()).not.toHaveAttribute("aria-disabled");
+        await fireEvent.click(save());
+        expect(exportEnv()).toHaveBeenCalledTimes(2);
+        expect(exportEnv()).toHaveBeenLastCalledWith("/home/u/.kube/config", "shop", "api-credentials", "staging");
+        expect(save()).toHaveAttribute("aria-busy", "true");
+
+        onProd.resolve(saved);
+        await vi.waitFor(() =>
+          expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
+            ["4 values of api-credentials on prod saved to /home/u/api-credentials.env", "ok"],
+          ]),
+        );
+        // Staging's save still runs: its confirmation stays open, Save pending.
+        expect(save()).toHaveAttribute("aria-busy", "true");
+        await fireEvent.click(save());
+        expect(exportEnv()).toHaveBeenCalledTimes(2);
+
+        onStaging.resolve({ ...saved, path: "/home/u/staging.env" });
+        await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(toasts.items.map((t) => t.message)).toEqual([
+          "4 values of api-credentials on prod saved to /home/u/api-credentials.env",
+          "4 values of api-credentials saved to /home/u/staging.env",
+        ]);
+      });
+    });
+
     it("with no key that can be written, says so and has only Close", async () => {
       const certs: SecretInfo = {
         name: "tls-only",

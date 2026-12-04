@@ -42,4 +42,10 @@ describe("words (#661)", () => {
     );
     expect(savedText("api-credentials", 1, "/x.env")).toBe("1 value of api-credentials saved to /x.env");
   });
+
+  it("names the cluster after the Secret when it is given (#689)", () => {
+    expect(savedText("api-credentials", 4, "/home/u/api-credentials.env", " on prod")).toBe(
+      "4 values of api-credentials on prod saved to /home/u/api-credentials.env",
+    );
+  });
 });

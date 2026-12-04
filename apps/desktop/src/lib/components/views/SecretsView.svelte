@@ -12,6 +12,7 @@
 	import { savedText } from '#lib/secret-env.ts';
 	import { SecretReveal, errorText, secretCommandError } from '#lib/secret-reveal.svelte.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { activeClusterRef, elsewhere, onScreen, type ClusterRef } from '#lib/stores/cluster-ref.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 	import { settings } from '#lib/stores/settings.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
@@ -19,9 +20,12 @@
 	import { LIST_PINNED } from '#lib/ui-classes.ts';
 
 	// Download as .env (#661 §3.3): the Secret whose confirmation is open, and
-	// whether the backend is asking for a path or writing.
+	// the save the backend is asking a path for or writing, by the cluster it
+	// was started on (#689). It holds Save only while that cluster is on
+	// screen: a save left running on another cluster blocks nothing here.
 	let exporting = $state<SecretInfo | null>(null);
-	let saving = $state(false);
+	let saving = $state<ClusterRef | null>(null);
+	const savingHere = $derived(saving !== null && onScreen(saving));
 
 	// The polite status region's message: a key's name and what happened, never a value.
 	let announcement = $state('');
@@ -130,24 +134,28 @@
 		document.querySelector<HTMLElement>(`[data-env-export="${CSS.escape(exportId(was))}"]`)?.focus();
 	}
 
+	// The file is read from the cluster active at Save (#689). A switch closes
+	// the confirmation, but the system's save dialog and the backend run on:
+	// the toast then names that cluster.
 	async function saveEnv(secret: SecretInfo) {
-		if (saving) return;
-		saving = true;
+		if (savingHere) return;
+		const on = activeClusterRef();
+		if (on === null) return;
+		saving = on;
 		try {
-			const answer = await exportSecretEnv(
-				app.kubeconfigPath,
-				secret.namespace,
-				secret.name,
-				app.activeCluster ?? undefined
-			);
+			const answer = await exportSecretEnv(on.kubeconfig, secret.namespace, secret.name, on.cluster);
 			// Cancelling the system's dialog writes nothing and says nothing.
 			if (answer.saved && answer.path !== null) {
-				toasts.push(savedText(secret.name, answer.written.length, answer.path), 'ok');
+				toasts.push(savedText(secret.name, answer.written.length, answer.path, elsewhere(on)), 'ok');
 			}
 		} catch (e) {
-			toasts.push(`Could not save ${secret.name} as .env: ${errorText(secretCommandError(e))}`, 'err');
+			toasts.push(
+				`Could not save ${secret.name}${elsewhere(on)} as .env: ${errorText(secretCommandError(e))}`,
+				'err'
+			);
 		} finally {
-			saving = false;
+			// A save started since, on another cluster, is still running.
+			if (saving === on) saving = null;
 			if (exporting === secret) await closeExport();
 		}
 	}
@@ -228,7 +236,7 @@
 	<SecretEnvDialog
 		name={secret.name}
 		keys={secret.keys}
-		{saving}
+		saving={savingHere}
 		onCancel={() => void closeExport()}
 		onSave={() => void saveEnv(secret)}
 	/>

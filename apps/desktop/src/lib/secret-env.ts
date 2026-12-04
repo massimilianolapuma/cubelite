@@ -45,7 +45,10 @@ export function values(n: number): string {
   return `${n} ${n === 1 ? "value" : "values"}`;
 }
 
-/** The toast after the file is written: the count, the Secret and the path, never a value. */
-export function savedText(name: string, written: number, path: string): string {
-  return `${values(written)} of ${name} saved to ${path}`;
+/**
+ * The toast after the file is written: the count, the Secret, where it was
+ * read (` on <cluster>`, or nothing) and the path, never a value.
+ */
+export function savedText(name: string, written: number, path: string, where = ""): string {
+  return `${values(written)} of ${name}${where} saved to ${path}`;
 }
