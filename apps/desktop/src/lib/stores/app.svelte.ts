@@ -2,7 +2,7 @@
  * Global app state: active cluster, current view, namespace filter, overlays.
  */
 
-import { lists } from "./lists.svelte";
+import { lists, type ListsSession } from "./lists.svelte";
 import { GENERIC_VIEWS, isCustomView, type CustomView } from "#lib/resource-kinds.ts";
 import type { DeploymentInfo, KubeconfigOrigin, KubeconfigSource, PodInfo } from "#lib/tauri.ts";
 
@@ -43,6 +43,19 @@ export type PreferencesSection =
 
 export function isView(v: unknown): v is View {
   return typeof v === "string" && ((VIEWS as readonly string[]).includes(v) || isCustomView(v));
+}
+
+/** What resetForClusterSwitch() resets: a cancelled switch puts it back (#693). */
+export interface ClusterSession {
+  lists: ListsSession;
+  view: View;
+  namespace: string | null;
+  selectedPod: PodInfo | null;
+  selectedDeployment: DeploymentInfo | null;
+  selectedNode: string | null;
+  selectedObject: { name: string; namespace: string | null } | null;
+  podFilter: string;
+  deploymentFilter: string;
 }
 
 class AppState {
@@ -114,6 +127,38 @@ class AppState {
     this.podFilter = "";
     this.deploymentFilter = "";
     if (this.view === "dashboard") this.view = "overview";
+  }
+
+  /** The state resetForClusterSwitch() resets, as it is now. */
+  clusterSession(): ClusterSession {
+    return {
+      lists: lists.session(),
+      view: this.view,
+      namespace: this.namespace,
+      selectedPod: this.selectedPod,
+      selectedDeployment: this.selectedDeployment,
+      selectedNode: this.selectedNode,
+      selectedObject: this.selectedObject,
+      podFilter: this.podFilter,
+      deploymentFilter: this.deploymentFilter,
+    };
+  }
+
+  /**
+   * Put back what a cancelled switch reset. A panel whose object the reload
+   * no longer has behaves as when an object goes away on its own: the pod and
+   * deployment views close it, the node and object panels show what they can read.
+   */
+  restoreClusterSession(session: ClusterSession): void {
+    lists.restoreSession(session.lists);
+    this.view = session.view;
+    this.namespace = session.namespace;
+    this.selectedPod = session.selectedPod;
+    this.selectedDeployment = session.selectedDeployment;
+    this.selectedNode = session.selectedNode;
+    this.selectedObject = session.selectedObject;
+    this.podFilter = session.podFilter;
+    this.deploymentFilter = session.deploymentFilter;
   }
 
   /** How many modals are open now: the depth a modal opening now stacks at. */

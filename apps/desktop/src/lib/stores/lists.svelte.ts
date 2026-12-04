@@ -16,6 +16,13 @@ import { persisted } from "./settings.svelte";
 const isBoolean = (v: unknown): v is boolean => typeof v === "boolean";
 const NONE: readonly string[] = [];
 
+/** The session state of the lists: sort overrides, collapsed groups, pressed chips. */
+export interface ListsSession {
+  overrides: Record<string, SortSpec>;
+  collapsed: CollapseState;
+  status: Record<string, readonly string[]>;
+}
+
 class ListsStore {
   #default = persisted<SortSpec>("lists.sort", DEFAULT_SORT, isSortSpec);
   #grouped = persisted<boolean>("lists.groupByNamespace", false, isBoolean);
@@ -83,6 +90,17 @@ class ListsStore {
     this.overrides = {};
     this.collapsed = {};
     this.#status = {};
+  }
+
+  /** What resetSession() clears, to put back after a cancelled cluster switch (#693). */
+  session(): ListsSession {
+    return { overrides: this.overrides, collapsed: this.collapsed, status: this.#status };
+  }
+
+  restoreSession(session: ListsSession): void {
+    this.overrides = session.overrides;
+    this.collapsed = session.collapsed;
+    this.#status = session.status;
   }
 }
 

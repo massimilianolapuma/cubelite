@@ -33,10 +33,13 @@ import {
   listPods,
   listSecrets,
   listServices,
+  unwatchResources,
+  watchResources,
   type NamespaceInfo,
   type PodInfo,
 } from "#lib/tauri.ts";
 import { listResourceTable } from "#lib/tauri.ts";
+import { listen } from "@tauri-apps/api/event";
 import { resources } from "./resources.svelte";
 import { dynamic } from "./dynamic.svelte";
 import type { View } from "./app.svelte";
@@ -425,5 +428,67 @@ describe("metrics", () => {
     expect(resources.metricsAvailable).toBe(true);
     resources.clear();
     expect(resources.podMetricsAvailable).toBe(false);
+  });
+});
+
+describe("a start of the watches overtaken by a stop (#693)", () => {
+  /** Watches the backend holds: started and not stopped yet. */
+  let live: Set<string>;
+  let seq = 0;
+
+  function hold<T>(): { promise: Promise<T>; release: (value: T) => void } {
+    let release!: (value: T) => void;
+    const promise = new Promise<T>((resolve) => {
+      release = resolve;
+    });
+    return { promise, release };
+  }
+
+  beforeEach(async () => {
+    live = new Set();
+    vi.mocked(watchResources).mockImplementation(async (_kc, kind) => {
+      const id = `${kind}/${++seq}`;
+      live.add(id);
+      return id;
+    });
+    vi.mocked(unwatchResources).mockImplementation(async (id) => {
+      live.delete(id);
+    });
+    await resources.stopWatching();
+  });
+
+  it("two starts overlapping while the first stops the old watches, then a stop: no watch is left", async () => {
+    await resources.startWatching();
+    const unwatch = hold<void>();
+    vi.mocked(unwatchResources).mockImplementationOnce(async (id) => {
+      await unwatch.promise;
+      live.delete(id);
+    });
+
+    const first = resources.startWatching();
+    const second = resources.startWatching();
+    unwatch.release();
+    await Promise.all([first, second]);
+    await resources.stopWatching();
+
+    expect([...live]).toEqual([]);
+  });
+
+  it("a stop while the event listeners register: they are removed and no watch opens", async () => {
+    const registered = hold<void>();
+    const unlisten = vi.fn();
+    vi.mocked(listen).mockImplementation(async () => {
+      await registered.promise;
+      return unlisten;
+    });
+
+    const start = resources.startWatching();
+    await resources.stopWatching();
+    registered.release();
+    await start;
+
+    expect(unlisten).toHaveBeenCalledTimes(2);
+    expect(watchResources).not.toHaveBeenCalled();
+    vi.mocked(listen).mockImplementation(async () => () => {});
   });
 });

@@ -55,6 +55,9 @@ import {
 import { clusters } from "./clusters.svelte";
 import { clusterSettings } from "./cluster-settings.svelte";
 import { dynamic } from "./dynamic.svelte";
+import { lists } from "./lists.svelte";
+import { logPanel } from "./logPanel.svelte";
+import { portforward } from "./portforward.svelte";
 import { mutations, SCALE_DEBOUNCE_MS } from "./mutations.svelte";
 import { resources } from "./resources.svelte";
 import { app } from "./app.svelte";
@@ -279,11 +282,17 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
   let live: Set<string>;
   let watchSeq = 0;
 
+  /** Ends the answers a test held and did not release: a failed test must not hang the next ones. */
+  let unheld: Array<() => void> = [];
+
   function hold<T>(): { promise: Promise<T>; release: (value: T) => void } {
     let release!: (value: T) => void;
-    const promise = new Promise<T>((resolve) => {
+    let fail!: (reason: Error) => void;
+    const promise = new Promise<T>((resolve, reject) => {
       release = resolve;
+      fail = reject;
     });
+    unheld.push(() => fail(new Error("held past the end of the test")));
     return { promise, release };
   }
 
@@ -344,9 +353,26 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     vi.mocked(watchResources).mockClear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    vi.useRealTimers();
+    for (const end of unheld) end();
+    unheld = [];
     // A held answer a test did not use must not reach the next test.
-    for (const fn of [setContext, probeCluster, listPods, watchResources, unwatchResources]) vi.mocked(fn).mockReset();
+    for (const fn of [setContext, probeCluster, listPods, watchResources, unwatchResources, listContexts, kubeconfigSources]) {
+      vi.mocked(fn).mockReset();
+    }
+    // Nor a switch left in flight: one that runs to its end leaves no switch state behind.
+    vi.mocked(setContext).mockResolvedValue(undefined);
+    vi.mocked(probeCluster).mockResolvedValue(up);
+    vi.mocked(listPods).mockResolvedValue([]);
+    vi.mocked(watchResources).mockResolvedValue("w");
+    vi.mocked(unwatchResources).mockResolvedValue(undefined);
+    clusters.contexts = [...contexts, lab];
+    app.connecting = null;
+    await clusters.switchCluster("prod");
+    resources.stopAutoRefresh();
+    settings.refreshInterval.value = 0;
+    vi.restoreAllMocks();
   });
 
   it("A: cancelled while the watches stop, prod's watches come back and its lists reload", async () => {
@@ -501,10 +527,11 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     expect(live.size).toBe(0);
   });
 
-  it("with no cluster to come back to, a cancel before the target is active leaves nothing to restore", async () => {
+  it("with no cluster to come back to, a cancel once the target is written lands on it, unreachable", async () => {
     app.activeCluster = null;
     app.namespace = null;
     await resources.stopWatching();
+    clusters.contexts = contexts.map((c) => ({ ...c, is_active: false }));
     clusters.connectionState = "unknown";
     const write = hold<void>();
     vi.mocked(setContext).mockReturnValueOnce(write.promise);
@@ -512,14 +539,329 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     const switching = clusters.switchCluster("staging");
     await vi.waitFor(() => expect(setContext).toHaveBeenCalledTimes(1));
     await clusters.cancelSwitch();
+
+    // The kubeconfig names staging: the app goes there, on the unreachable screen.
+    expect(app.activeCluster).toBe("staging");
+    expect(clusters.contexts.filter((c) => c.is_active).map((c) => c.name)).toEqual(["staging"]);
+    expect(app.view).toBe("overview");
+    expect(clusters.connectionState).toBe("unreachable");
+    expect(clusters.unreachableReason).toBe("Connection cancelled");
+
     write.release();
+    await switching;
+    expect(app.activeCluster).toBe("staging");
+    expect(clusters.connectionState).toBe("unreachable");
+    expect(contextWrites()).toEqual(["staging"]);
+    expect(listPods).not.toHaveBeenCalled();
+    expect(live.size).toBe(0);
+  });
+
+  it("with no cluster to come back to, a cancel before anything is written leaves nothing to restore", async () => {
+    app.activeCluster = null;
+    app.namespace = null;
+    await resources.stopWatching();
+    clusters.connectionState = "unknown";
+
+    // Cancelled while the switch stops the watches, before it writes anything.
+    const switching = clusters.switchCluster("staging");
+    await clusters.cancelSwitch();
     await switching;
 
     expect(app.activeCluster).toBeNull();
     expect(clusters.connectionState).toBe("unknown");
-    expect(contextWrites()).toEqual(["staging"]);
+    expect(contextWrites()).toEqual([]);
     expect(listPods).not.toHaveBeenCalled();
     expect(live.size).toBe(0);
+  });
+
+  it("an origin a kubeconfig change removed is no cluster to go back to", async () => {
+    // "gone" left the kubeconfig: the switch to staging is the one a reload starts.
+    app.activeCluster = "gone";
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
+    await clusters.cancelSwitch();
+    probe.release(up);
+    await switching;
+
+    expect(app.activeCluster).toBe("staging");
+    expect(clusters.connectionState).toBe("unreachable");
+    expect(clusters.unreachableReason).toBe("Connection cancelled");
+    expect(contextWrites()).toEqual(["staging"]);
+    expect(listPods).not.toHaveBeenCalled();
+  });
+
+  it("Cancel puts back the view, the open panels, the filters and the list state the switch reset", async () => {
+    const pod = podOf("prod");
+    app.view = "dashboard";
+    app.selectedPod = pod;
+    app.selectedNode = "node-1";
+    app.selectedObject = { name: "cfg", namespace: "team-a" };
+    app.podFilter = "api";
+    app.deploymentFilter = "web";
+    lists.resetSession();
+    lists.clickHeader("pods", "name");
+    lists.setStatus("pods", ["warn"]);
+    lists.collapsed = { "team-a": true };
+    const sorted = { ...lists.overrides };
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
+    expect(app.view).toBe("overview");
+    expect(app.selectedPod).toBeNull();
+    await clusters.cancelSwitch();
+    probe.release(up);
+    await switching;
+
+    expect(app.activeCluster).toBe("prod");
+    expect(app.view).toBe("dashboard");
+    expect(app.selectedPod).toEqual(pod);
+    expect(app.selectedNode).toBe("node-1");
+    expect(app.selectedObject).toEqual({ name: "cfg", namespace: "team-a" });
+    expect(app.podFilter).toBe("api");
+    expect(app.deploymentFilter).toBe("web");
+    expect(lists.overrides).toEqual(sorted);
+    expect(lists.pressed("pods")).toEqual(["warn"]);
+    expect(lists.collapsed).toEqual({ "team-a": true });
+    lists.resetSession();
+    app.navigate("dashboard");
+  });
+
+  it("Cancel leaves the log panel and the port-forwards of prod running", async () => {
+    const closeLogs = vi.spyOn(logPanel, "closeAll");
+    const stopForwards = vi.spyOn(portforward, "stopAll");
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
+    await clusters.cancelSwitch();
+    probe.release(up);
+    await switching;
+
+    expect(closeLogs).not.toHaveBeenCalled();
+    expect(stopForwards).not.toHaveBeenCalled();
+  });
+
+  it("a switch closes the log panel and port-forwards it leaves once it lands, reachable or not", async () => {
+    const closeLogs = vi.spyOn(logPanel, "closeAll");
+    const stopForwards = vi.spyOn(portforward, "stopAll");
+
+    await clusters.switchCluster("staging");
+    expect(clusters.connectionState).toBe("connected");
+    expect(closeLogs).toHaveBeenCalledTimes(1);
+    expect(stopForwards).toHaveBeenCalledTimes(1);
+
+    vi.mocked(probeCluster).mockResolvedValueOnce(down);
+    await clusters.switchCluster("lab-693");
+    expect(clusters.connectionState).toBe("unreachable");
+    expect(closeLogs).toHaveBeenCalledTimes(2);
+    expect(stopForwards).toHaveBeenCalledTimes(2);
+  });
+
+  it("a switch that fails to write its context, or that another preempts, leaves them running", async () => {
+    const closeLogs = vi.spyOn(logPanel, "closeAll");
+    const stopForwards = vi.spyOn(portforward, "stopAll");
+
+    vi.mocked(setContext).mockRejectedValueOnce(new Error("context not found"));
+    await clusters.switchCluster("staging");
+    expect(app.activeCluster).toBe("prod");
+    expect(closeLogs).not.toHaveBeenCalled();
+    expect(stopForwards).not.toHaveBeenCalled();
+
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+    const toStaging = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalledTimes(1));
+    await clusters.switchCluster("lab-693");
+    probe.release(up);
+    await toStaging;
+    // Once, by the switch that landed.
+    expect(closeLogs).toHaveBeenCalledTimes(1);
+    expect(stopForwards).toHaveBeenCalledTimes(1);
+  });
+
+  it("a namespace picked while prod comes back survives a later Cancel", async () => {
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+    const prodPods = hold<PodInfo[]>();
+
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalledTimes(1));
+    vi.mocked(listPods).mockImplementationOnce(() => prodPods.promise);
+    const returning = clusters.cancelSwitch();
+    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, "team-a", "prod"));
+    // The namespace menu, while prod reloads.
+    app.namespace = "ns-x";
+
+    const labProbe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(labProbe.promise);
+    const toLab = clusters.switchCluster("lab-693");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalledTimes(2));
+    await clusters.cancelSwitch();
+    prodPods.release([podOf("prod")]);
+    probe.release(up);
+    labProbe.release(up);
+    await Promise.all([switching, returning, toLab]);
+
+    expect(app.activeCluster).toBe("prod");
+    expect(app.namespace).toBe("ns-x");
+    expect(listPods).toHaveBeenLastCalledWith(kc, "ns-x", "prod");
+  });
+
+  it("a kubeconfig left with no context while prod comes back: nothing of the return lands", async () => {
+    vi.mocked(kubeconfigSources).mockResolvedValue({
+      spec: kc,
+      sources: [{ path: kc, exists: true, contexts: 0, shadowed: [] }],
+      origin: "default",
+    });
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+    const prodPods = hold<PodInfo[]>();
+
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
+    vi.mocked(listPods).mockImplementationOnce(() => prodPods.promise);
+    const returning = clusters.cancelSwitch();
+    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, "team-a", "prod"));
+
+    vi.mocked(listContexts).mockResolvedValue([]);
+    await clusters.reloadKubeconfig("file-change");
+    prodPods.release([podOf("prod")]);
+    probe.release(up);
+    await Promise.all([switching, returning]);
+
+    expect(app.activeCluster).toBeNull();
+    expect(clusters.connectionState).toBe("unknown");
+    expect(resources.pods).toEqual([]);
+    expect(live.size).toBe(0);
+  });
+
+  it("a kubeconfig left with no context ends the switch in flight", async () => {
+    vi.mocked(kubeconfigSources).mockResolvedValue({
+      spec: kc,
+      sources: [{ path: kc, exists: true, contexts: 0, shadowed: [] }],
+      origin: "default",
+    });
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
+    vi.mocked(listContexts).mockResolvedValue([]);
+    await clusters.reloadKubeconfig("file-change");
+    expect(app.connecting).toBeNull();
+    expect(app.activeCluster).toBeNull();
+
+    probe.release(up);
+    await switching;
+    expect(app.activeCluster).toBeNull();
+    expect(clusters.connectionState).toBe("unknown");
+    expect(listPods).not.toHaveBeenCalled();
+    expect(live.size).toBe(0);
+  });
+
+  it("a context write that never answers holds the next one a few seconds only", async () => {
+    vi.useFakeTimers();
+    const hung = hold<void>();
+    vi.mocked(setContext).mockReturnValueOnce(hung.promise);
+
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(setContext).toHaveBeenCalledTimes(1));
+    const returning = clusters.cancelSwitch();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(contextWrites()).toEqual(["staging"]);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(contextWrites()).toEqual(["staging", "prod"]);
+    await returning;
+
+    await clusters.switchCluster("lab-693");
+    expect(app.activeCluster).toBe("lab-693");
+    expect(contextWrites()).toEqual(["staging", "prod", "lab-693"]);
+    hung.release();
+    await switching;
+  });
+
+  it("a switch started while prod's watches restart keeps the return from restarting auto-refresh", async () => {
+    settings.refreshInterval.value = 30;
+    const refresh = vi.spyOn(resources, "applyRefreshInterval");
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+    const prodWatch = hold<void>();
+
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalledTimes(1));
+    vi.mocked(watchResources).mockImplementation(async (_kc, kind, _ns, cluster) => {
+      if (cluster === "prod") await prodWatch.promise;
+      return watch(kind, cluster);
+    });
+    const returning = clusters.cancelSwitch();
+    await vi.waitFor(() => expect(watchResources).toHaveBeenCalledWith(kc, "pod", "team-a", "prod"));
+
+    const labProbe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(labProbe.promise);
+    const toLab = clusters.switchCluster("lab-693");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalledTimes(2));
+    prodWatch.release();
+    await returning;
+    expect(refresh).not.toHaveBeenCalled();
+
+    labProbe.release(up);
+    probe.release(up);
+    await Promise.all([switching, toLab]);
+    // Once, by the switch to lab.
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(watchedClusters()).toEqual(["lab-693", "lab-693"]);
+  });
+
+  it("a write back that fails says so in a toast", async () => {
+    toasts.items = [];
+    vi.mocked(setContext).mockImplementation(async (name) => {
+      if (name === "prod") throw new Error("read-only file");
+    });
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
+    await clusters.cancelSwitch();
+    probe.release(up);
+    await switching;
+
+    expect(toasts.items.map((t) => [t.message, t.tone])).toContainEqual([
+      "Failed to switch context back to prod: read-only file",
+      "err",
+    ]);
+    expectBackOnProd();
+  });
+
+  it("a write back that fails after another switch started is not reported", async () => {
+    toasts.items = [];
+    const back = hold<void>();
+    vi.mocked(setContext).mockImplementation(async (name) => {
+      if (name !== "prod") return;
+      await back.promise;
+      throw new Error("read-only file");
+    });
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
+    const returning = clusters.cancelSwitch();
+    await vi.waitFor(() => expect(contextWrites()).toEqual(["staging", "prod"]));
+    const toLab = clusters.switchCluster("lab-693");
+    back.release();
+    probe.release(up);
+    await Promise.all([switching, returning, toLab]);
+
+    expect(app.activeCluster).toBe("lab-693");
+    expect(contextWrites()).toEqual(["staging", "prod", "lab-693"]);
+    expect(toasts.items.filter((t) => t.message.includes("back to prod"))).toEqual([]);
   });
 
   it("a switch started while prod is coming back wins: nothing of the return lands", async () => {

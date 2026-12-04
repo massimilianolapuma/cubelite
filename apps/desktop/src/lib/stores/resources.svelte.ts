@@ -567,8 +567,11 @@ class ResourcesStore {
 
   /** Start backend watches + event listeners for the active cluster/namespace. */
   async startWatching(): Promise<void> {
-    await this.stopWatching();
+    // The generation of this start: read before awaiting, so a start or stop
+    // that comes while the old watches stop overtakes this one.
+    const stopped = this.stopWatching();
     const gen = this.#watchGen;
+    await stopped;
     const kc = app.kubeconfigPath;
     const cluster = app.activeCluster;
     if (!kc || !cluster) return;
