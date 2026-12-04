@@ -172,3 +172,54 @@ describe("ListCard", () => {
     expect(screen.queryByRole("button", { name: "Group by namespace" })).not.toBeInTheDocument();
   });
 });
+
+// jsdom has no layout: the scroller's sizes are set by hand, then a scroll
+// event makes the card measure again (#679).
+function sized(el: HTMLElement, sizes: { scrollLeft: number; clientWidth: number; scrollWidth: number }) {
+  for (const [prop, value] of Object.entries(sizes)) {
+    Object.defineProperty(el, prop, { configurable: true, get: () => value });
+  }
+  return fireEvent.scroll(el);
+}
+
+describe("ListCard sideways scroll", () => {
+  it("marks columns hidden on either side of the scroller, and nothing when they fit", async () => {
+    card({ kind: "ready" });
+    const scroller = screen.getByTestId("list-scroller");
+
+    await sized(scroller, { scrollLeft: 0, clientWidth: 900, scrollWidth: 900 });
+    expect(scroller).not.toHaveAttribute("data-hidden-start");
+    expect(scroller).not.toHaveAttribute("data-hidden-end");
+
+    await sized(scroller, { scrollLeft: 0, clientWidth: 452, scrollWidth: 680 });
+    expect(scroller).not.toHaveAttribute("data-hidden-start");
+    expect(scroller).toHaveAttribute("data-hidden-end");
+
+    await sized(scroller, { scrollLeft: 100, clientWidth: 452, scrollWidth: 680 });
+    expect(scroller).toHaveAttribute("data-hidden-start");
+    expect(scroller).toHaveAttribute("data-hidden-end");
+
+    await sized(scroller, { scrollLeft: 228, clientWidth: 452, scrollWidth: 680 });
+    expect(scroller).toHaveAttribute("data-hidden-start");
+    expect(scroller).not.toHaveAttribute("data-hidden-end");
+  });
+
+  it("measures again when the columns change, with no scroll and no resize", async () => {
+    const { rerender } = card({ kind: "ready" });
+    const scroller = screen.getByTestId("list-scroller");
+    expect(scroller).not.toHaveAttribute("data-hidden-end");
+    // A column shown: the rows need more room, the scroller keeps its size.
+    for (const [prop, value] of Object.entries({ scrollLeft: 0, clientWidth: 452, scrollWidth: 680 })) {
+      Object.defineProperty(scroller, prop, { configurable: true, get: () => value });
+    }
+    await rerender({ columns: ["2fr", "1fr", "1fr", "1fr"] });
+    expect(scroller).toHaveAttribute("data-hidden-end");
+    expect(screen.getByTestId("list-fade-end")).toHaveAttribute("data-shown", "true");
+  });
+
+  it("draws the right edge's fade as decoration only", () => {
+    card({ kind: "ready" });
+    const fade = screen.getByTestId("list-fade-end");
+    expect(fade).toHaveAttribute("aria-hidden", "true");
+  });
+});

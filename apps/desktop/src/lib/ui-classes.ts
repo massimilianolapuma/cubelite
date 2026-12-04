@@ -77,15 +77,20 @@ export const LIST_ROW =
  */
 export const LIST_ROW_ACTION = `${LIST_ROW} cursor-default`;
 
-/** Stays in view, as wide as the scroller, while the columns scroll sideways. */
-export const LIST_PINNED = "sticky left-0 w-[100cqw]";
+/**
+ * Stays in view, as wide as the scroller, while the columns scroll sideways.
+ * Above the fade at the list's right edge (`.list-fade-end`, z 10): it is
+ * whole, nothing of it is hidden on the right.
+ */
+export const LIST_PINNED = "sticky left-0 z-[11] w-[100cqw]";
 
 /**
  * First cell of a row and of the column header: stays in view while the
  * columns scroll sideways. It takes its row's background, so the cells that
- * pass under it do not show through.
+ * pass under it do not show through; once the list has scrolled, `.list-sticky`
+ * (app.css) casts an edge over them.
  */
-export const LIST_STICKY = "sticky left-0 z-[1] bg-inherit";
+export const LIST_STICKY = "list-sticky sticky left-0 z-[1] bg-inherit";
 
 /** A block inside the detail panel: one surface above the panel's own, in both its modes. */
 export const PANEL_CARD = "card rounded-lg bg-surface-container-top";

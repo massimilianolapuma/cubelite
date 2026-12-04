@@ -433,6 +433,54 @@
   }
 }
 
+/* Sideways scroll of a list (#679, Tonal §8.1). The scroller's own bar can sit
+   below the window, so the list shows that it scrolls:
+   - while columns are hidden on the right, its right edge fades into the card
+     and darkens to the sunken surface, as an edge the columns go under
+     (`.list-fade-end`, ListCard: over the header and the rows, beside the
+     scroller's bars; what stays in view, `LIST_PINNED`, lies above it);
+   - once it has scrolled, the sticky name cell (`.list-sticky`) casts the same
+     tone over the columns passing under it.
+   Tones of the surfaces, so both follow the theme and the tint. Only the
+   opacity changes, at once under reduced motion. */
+@layer utilities {
+  .list-fade-end {
+    position: absolute;
+    top: 0;
+    z-index: 10;
+    width: var(--spacing-8);
+    background-image:
+      linear-gradient(to right, transparent, color-mix(in oklab, var(--color-surface-sunken) 70%, transparent)),
+      linear-gradient(to right, transparent, var(--color-surface-container) 75%);
+    background-size:
+      var(--spacing-4) 100%,
+      100% 100%;
+    background-position: right;
+    background-repeat: no-repeat;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity var(--motion-fadein);
+  }
+  .list-fade-end[data-shown="true"] {
+    opacity: 1;
+  }
+  .list-sticky::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 100%;
+    width: var(--spacing-3);
+    background-image: linear-gradient(to right, color-mix(in oklab, var(--color-surface-sunken) 70%, transparent), transparent);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity var(--motion-fadein);
+  }
+  [data-hidden-start] .list-sticky::after {
+    opacity: 1;
+  }
+}
+
 /* Cards, tiles and overlays have no edge of their own (Tonal §4.4). With more
    contrast, and in forced colours where their fill is replaced, each gains an
    outline-strong edge (§9.1). An outline drawn inside: the layout does not move,
@@ -676,5 +724,16 @@
   /* A focus ring inside a highlighted row. */
   .list-row[data-selected="true"]:focus-visible::after {
     outline-color: HighlightText;
+  }
+  /* The edges of a list's sideways scroll (#679) are gradients, which the
+     browser drops here: each is drawn as a line in the text colour instead. */
+  .list-fade-end {
+    border-right: 1px solid CanvasText;
+  }
+  .list-sticky::after {
+    border-left: 1px solid CanvasText;
+  }
+  .list-row[data-selected="true"] .list-sticky::after {
+    border-color: HighlightText;
   }
 }
