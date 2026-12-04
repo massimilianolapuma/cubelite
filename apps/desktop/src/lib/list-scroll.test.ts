@@ -30,4 +30,26 @@ describe("scrollHints", () => {
   it("shows the edge as soon as the list leaves its start", () => {
     expect(scrollHints({ scrollLeft: 0.5, clientWidth: 452, scrollWidth: 680 })).toEqual({ start: true, end: true });
   });
+
+  it("hides no column when only the rows' trailing padding is out of view", () => {
+    // 6 px hidden on the right, all of it the rows' 12 px padding: the last column is whole.
+    expect(scrollHints({ scrollLeft: 0, clientWidth: 674, scrollWidth: 680, trailing: 12 })).toEqual({
+      start: false,
+      end: false,
+    });
+    expect(scrollHints({ scrollLeft: 0, clientWidth: 667.5, scrollWidth: 680, trailing: 12 })).toEqual({
+      start: false,
+      end: false,
+    });
+    // Past the padding, a column is cut.
+    expect(scrollHints({ scrollLeft: 0, clientWidth: 660, scrollWidth: 680, trailing: 12 })).toEqual({
+      start: false,
+      end: true,
+    });
+    // Scrolled into the padding: the name column's edge shows, nothing is hidden on the right.
+    expect(scrollHints({ scrollLeft: 4, clientWidth: 667, scrollWidth: 680, trailing: 12 })).toEqual({
+      start: true,
+      end: false,
+    });
+  });
 });

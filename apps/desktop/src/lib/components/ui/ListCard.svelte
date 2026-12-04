@@ -74,23 +74,33 @@
 	// The scroller's own bar can sit below the window (the content card scrolls
 	// the whole list), so a column cut at its edge would read as clipped (#679).
 	// While columns are hidden on the right, the list's right edge fades into the
-	// card; once it has scrolled, the sticky name column shows its edge (app.css,
-	// `.list-fade-end` and `.list-sticky`).
+	// card; once it has scrolled, a line marks the edge the columns pass under:
+	// the right edge of the column that stays (`.list-sticky`), or the
+	// scroller's left edge in a list with none (app.css, `.list-fade-*`).
 	let hiddenStart = $state(false);
 	let hiddenEnd = $state(false);
-	// The scroller's vertical bar, which the fade leaves uncovered, and the
-	// height of the rows it covers: not the empty card below them, nor the
-	// scroller's horizontal bar.
+	// Where the edges lie in the frame: the start edge's left, the scroller's
+	// vertical bar (left uncovered), the column header's height (the edges'
+	// part above it is drawn above the header) and the rows' height (not the
+	// empty card below them, nor the scroller's horizontal bar).
+	let startX = $state(0);
 	let barY = $state(0);
+	let headHeight = $state(0);
 	let fadeHeight = $state(0);
 	let scroller = $state<HTMLElement | null>(null);
 
 	function measure(el: HTMLElement) {
-		const hints = scrollHints(el);
+		const rows = el.firstElementChild;
+		const head = el.querySelector<HTMLElement>('.list-head');
+		const trailing = head ? parseFloat(getComputedStyle(head).paddingRight) || 0 : 0;
+		const hints = scrollHints({ scrollLeft: el.scrollLeft, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth, trailing });
 		hiddenStart = hints.start;
 		hiddenEnd = hints.end;
+		const box = el.getBoundingClientRect();
+		const sticky = head?.querySelector('.list-sticky');
+		startX = sticky ? sticky.getBoundingClientRect().right - box.left : 0;
 		barY = Math.max(0, el.offsetWidth - el.clientWidth);
-		const rows = el.firstElementChild;
+		headHeight = head?.offsetHeight ?? 0;
 		fadeHeight = Math.min(el.clientHeight, rows instanceof HTMLElement ? rows.offsetHeight : el.clientHeight);
 	}
 
@@ -169,9 +179,12 @@
 	{@render notice?.()}
 
 	{#if shows.kind === 'ready'}
-		<!-- At least three rows tall. The frame holds the scroller and the fade at its
-		     right edge, which stays put while the columns scroll under it. -->
-		<div class="relative isolate flex min-h-[calc(var(--row-h)*3+2rem)] flex-1 flex-col">
+		<!-- At least three rows tall. The frame holds the scroller and its two edges,
+		     which stay put while the columns scroll under them. -->
+		<div
+			class="relative isolate flex min-h-[calc(var(--row-h)*3+2rem)] flex-1 flex-col"
+			style="--list-head-h: {headHeight}px;"
+		>
 			<!-- @container: what must stay in view while the columns scroll sideways (group
 			     headers, a secret's keys) is sized to the scroller, 100cqw. -->
 			<div
@@ -189,6 +202,13 @@
 					{@render children()}
 				</div>
 			</div>
+			<div
+				class="list-fade-start"
+				data-testid="list-fade-start"
+				data-shown={hiddenStart}
+				aria-hidden="true"
+				style="left: {startX}px; height: {fadeHeight}px;"
+			></div>
 			<div
 				class="list-fade-end"
 				data-testid="list-fade-end"

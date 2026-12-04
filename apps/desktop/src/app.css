@@ -434,50 +434,71 @@
 }
 
 /* Sideways scroll of a list (#679, Tonal §8.1). The scroller's own bar can sit
-   below the window, so the list shows that it scrolls:
-   - while columns are hidden on the right, its right edge fades into the card
-     and darkens to the sunken surface, as an edge the columns go under
-     (`.list-fade-end`, ListCard: over the header and the rows, beside the
-     scroller's bars; what stays in view, `LIST_PINNED`, lies above it);
-   - once it has scrolled, the sticky name cell (`.list-sticky`) casts the same
-     tone over the columns passing under it.
-   Tones of the surfaces, so both follow the theme and the tint. Only the
-   opacity changes, at once under reduced motion. */
+   below the window, so the list shows that it scrolls, with two overlays of
+   ListCard that stay put while the columns scroll under them:
+   - `.list-fade-end`, while columns are hidden on the right: the content fades
+     into the card, up to a hairline at the scroller's right edge (the line
+     shows the cut where it falls in a gap between columns);
+   - `.list-fade-start`, once the list has scrolled: a hairline on the right
+     edge of the column that stays (`.list-sticky`), or on the scroller's left
+     edge in a list with none. A line only: a fade in the card's tone would not
+     match a hovered or selected row.
+   Each is one element as tall as the rows, drawn in two parts: `::before` over
+   the column header (above it, z 13 over `LIST_HEAD` z 12), `::after` over the
+   rows (z 10, under what stays in view, `LIST_PINNED` z 11: a namespace group
+   header or a secret's keys is whole, nothing of it is hidden). Only the
+   opacity changes, at once under reduced motion. More contrast takes the strong
+   outline, as the cards' edge; forced colours, the text colour (below). */
 @layer utilities {
+  .list-fade-start,
   .list-fade-end {
     position: absolute;
     top: 0;
-    z-index: 10;
-    width: var(--spacing-8);
-    background-image:
-      linear-gradient(to right, transparent, color-mix(in oklab, var(--color-surface-sunken) 70%, transparent)),
-      linear-gradient(to right, transparent, var(--color-surface-container) 75%);
-    background-size:
-      var(--spacing-4) 100%,
-      100% 100%;
-    background-position: right;
-    background-repeat: no-repeat;
     pointer-events: none;
-    opacity: 0;
-    transition: opacity var(--motion-fadein);
   }
-  .list-fade-end[data-shown="true"] {
-    opacity: 1;
+  .list-fade-start {
+    width: 1px;
   }
-  .list-sticky::after {
+  .list-fade-end {
+    width: var(--spacing-8);
+  }
+  :is(.list-fade-start, .list-fade-end)::before,
+  :is(.list-fade-start, .list-fade-end)::after {
     content: "";
     position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 100%;
-    width: var(--spacing-3);
-    background-image: linear-gradient(to right, color-mix(in oklab, var(--color-surface-sunken) 70%, transparent), transparent);
-    pointer-events: none;
+    right: 0;
+    left: 0;
     opacity: 0;
     transition: opacity var(--motion-fadein);
   }
-  [data-hidden-start] .list-sticky::after {
+  :is(.list-fade-start, .list-fade-end)::before {
+    top: 0;
+    z-index: 13;
+    height: var(--list-head-h);
+  }
+  :is(.list-fade-start, .list-fade-end)::after {
+    top: var(--list-head-h);
+    bottom: 0;
+    z-index: 10;
+  }
+  .list-fade-start::before,
+  .list-fade-start::after {
+    border-left: 1px solid var(--color-outline);
+  }
+  .list-fade-end::before,
+  .list-fade-end::after {
+    border-right: 1px solid var(--color-outline);
+    background-image: linear-gradient(to right, transparent, var(--color-surface-container) 75%);
+  }
+  :is(.list-fade-start, .list-fade-end)[data-shown="true"]::before,
+  :is(.list-fade-start, .list-fade-end)[data-shown="true"]::after {
     opacity: 1;
+  }
+  @media (prefers-contrast: more) {
+    :is(.list-fade-start, .list-fade-end)::before,
+    :is(.list-fade-start, .list-fade-end)::after {
+      border-color: var(--color-outline-strong);
+    }
   }
 }
 
@@ -725,15 +746,10 @@
   .list-row[data-selected="true"]:focus-visible::after {
     outline-color: HighlightText;
   }
-  /* The edges of a list's sideways scroll (#679) are gradients, which the
-     browser drops here: each is drawn as a line in the text colour instead. */
-  .list-fade-end {
-    border-right: 1px solid CanvasText;
-  }
-  .list-sticky::after {
-    border-left: 1px solid CanvasText;
-  }
-  .list-row[data-selected="true"] .list-sticky::after {
-    border-color: HighlightText;
+  /* The edges of a list's sideways scroll (#679): the browser drops the fade's
+     gradient; each line takes the text colour. */
+  :is(.list-fade-start, .list-fade-end)::before,
+  :is(.list-fade-start, .list-fade-end)::after {
+    border-color: CanvasText;
   }
 }
