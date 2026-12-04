@@ -161,6 +161,7 @@ class ClustersStore {
       if (epoch !== this.#switchEpoch) return;
       resources.clear();
       origin.cleared = true;
+      const writtenBefore = origin.written;
       try {
         const write = this.#writeContext(name);
         origin.written = name;
@@ -168,6 +169,12 @@ class ClustersStore {
       } catch (e) {
         if (epoch !== this.#switchEpoch) return;
         toasts.push(`Failed to switch context: ${errorMessage(e)}`, "err");
+        // The kubeconfig still names what it named before this write. The
+        // lists were cleared and the watches stopped: go back as a Cancel does
+        // (#711), without the overlay.
+        origin.written = writtenBefore;
+        app.connecting = null;
+        await this.#returnTo(origin, epoch);
         return;
       }
       if (epoch !== this.#switchEpoch) return;
