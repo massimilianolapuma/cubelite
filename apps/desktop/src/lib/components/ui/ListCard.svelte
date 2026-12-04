@@ -5,6 +5,7 @@
 	import ListStateBlock from './ListStateBlock.svelte';
 	import PinToggle from './PinToggle.svelte';
 	import type { ListState } from '#lib/list-state.ts';
+	import { scrollHints } from '#lib/list-scroll.ts';
 	import type { ChipView } from '#lib/status-chips.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { lists } from '#lib/stores/lists.svelte.ts';
@@ -14,13 +15,15 @@
 	// pin and group toggles, the list's own tools, status chips, then either the
 	// rows under a sticky column header or the list's state (§8.2). The header
 	// stays put; only the rows scroll, sideways too when the columns need more
-	// room than the card has (the name column then stays in view).
+	// room than the card has (the name column then stays in view, and the edges
+	// show that the list scrolls: #679).
 	let {
 		title,
 		list,
 		nouns,
 		columns,
-		state,
+		// Not `state` here: that would shadow the `$state` rune.
+		state: shows,
 		shown,
 		total,
 		groupable = true,
@@ -64,9 +67,67 @@
 	} = $props();
 
 	const grouping = $derived(lists.groupByNamespace);
-	const counted = $derived(state.kind === 'ready' || state.kind === 'filtered');
+	const counted = $derived(shows.kind === 'ready' || shows.kind === 'filtered');
 	const count = $derived(shown === total ? `${total}` : `${shown} of ${total}`);
 	const width = $derived(minWidth ?? 220 + 92 * (columns.length - 1));
+
+	// The scroller's own bar can sit below the window (the content card scrolls
+	// the whole list), so a column cut at its edge would read as clipped (#679).
+	// While columns are hidden on the right, the list's right edge fades into the
+	// card; once it has scrolled, a line marks the edge the columns pass under:
+	// the right edge of the column that stays (`.list-sticky`), or the
+	// scroller's left edge in a list with none (app.css, `.list-fade-*`).
+	let hiddenStart = $state(false);
+	let hiddenEnd = $state(false);
+	// Where the edges lie in the frame: the start edge's left, the scroller's
+	// vertical bar (left uncovered), the column header's height (the edges'
+	// part above it is drawn above the header) and the rows' height (not the
+	// empty card below them, nor the scroller's horizontal bar).
+	let startX = $state(0);
+	let barY = $state(0);
+	let headHeight = $state(0);
+	let fadeHeight = $state(0);
+	let scroller = $state<HTMLElement | null>(null);
+
+	function measure(el: HTMLElement) {
+		const rows = el.firstElementChild;
+		const head = el.querySelector<HTMLElement>('.list-head');
+		const trailing = head ? parseFloat(getComputedStyle(head).paddingRight) || 0 : 0;
+		const hints = scrollHints({ scrollLeft: el.scrollLeft, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth, trailing });
+		hiddenStart = hints.start;
+		hiddenEnd = hints.end;
+		const box = el.getBoundingClientRect();
+		const sticky = head?.querySelector('.list-sticky');
+		startX = sticky ? sticky.getBoundingClientRect().right - box.left : 0;
+		barY = Math.max(0, el.offsetWidth - el.clientWidth);
+		headHeight = head?.offsetHeight ?? 0;
+		fadeHeight = Math.min(el.clientHeight, rows instanceof HTMLElement ? rows.offsetHeight : el.clientHeight);
+	}
+
+	// Scrolling, and any change of size: the window, the docked panel, the
+	// sidebar, rows arriving.
+	function watch(el: HTMLElement) {
+		scroller = el;
+		const update = () => measure(el);
+		update();
+		el.addEventListener('scroll', update, { passive: true });
+		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+		observer?.observe(el);
+		if (el.firstElementChild) observer?.observe(el.firstElementChild);
+		return () => {
+			el.removeEventListener('scroll', update);
+			observer?.disconnect();
+			scroller = null;
+		};
+	}
+
+	// Columns shown or hidden change what the rows need without resizing the box
+	// the observer watches.
+	$effect(() => {
+		void columns;
+		void width;
+		if (scroller) measure(scroller);
+	});
 </script>
 
 <!-- No min-h-0: when the window is too short for the header and a few rows, the
@@ -117,22 +178,46 @@
 
 	{@render notice?.()}
 
-	{#if state.kind === 'ready'}
-		<!-- @container: what must stay in view while the columns scroll sideways (group
-		     headers, a secret's keys) is sized to the scroller, 100cqw. At least three rows tall. -->
+	{#if shows.kind === 'ready'}
+		<!-- At least three rows tall. The frame holds the scroller and its two edges,
+		     which stay put while the columns scroll under them. -->
 		<div
-			class="@container min-h-[calc(var(--row-h)*3+2rem)] flex-1 overflow-auto"
-			data-testid="list-scroller"
-			style="--list-cols: {columns.join(' ')};"
+			class="relative isolate flex min-h-[calc(var(--row-h)*3+2rem)] flex-1 flex-col"
+			style="--list-head-h: {headHeight}px;"
 		>
-			<div class="flex flex-col gap-0.5" style="min-width: {width}px;">
-				<div class={LIST_HEAD}>
-					{@render head()}
+			<!-- @container: what must stay in view while the columns scroll sideways (group
+			     headers, a secret's keys) is sized to the scroller, 100cqw. -->
+			<div
+				class="@container flex-1 overflow-auto"
+				data-testid="list-scroller"
+				data-hidden-start={hiddenStart ? '' : undefined}
+				data-hidden-end={hiddenEnd ? '' : undefined}
+				style="--list-cols: {columns.join(' ')};"
+				{@attach watch}
+			>
+				<div class="flex flex-col gap-0.5" style="min-width: {width}px;">
+					<div class={LIST_HEAD}>
+						{@render head()}
+					</div>
+					{@render children()}
 				</div>
-				{@render children()}
 			</div>
+			<div
+				class="list-fade-start"
+				data-testid="list-fade-start"
+				data-shown={hiddenStart}
+				aria-hidden="true"
+				style="left: {startX}px; height: {fadeHeight}px;"
+			></div>
+			<div
+				class="list-fade-end"
+				data-testid="list-fade-end"
+				data-shown={hiddenEnd}
+				aria-hidden="true"
+				style="right: {barY}px; height: {fadeHeight}px;"
+			></div>
 		</div>
 	{:else}
-		<ListStateBlock {state} plural={nouns[1]} {busy} {onRetry} {onClear} />
+		<ListStateBlock state={shows} plural={nouns[1]} {busy} {onRetry} {onClear} />
 	{/if}
 </section>

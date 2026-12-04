@@ -58,11 +58,12 @@ const FIELD_EDGE = "inset-ring inset-ring-outline-strong";
 export const SEARCH_FIELD = `focus-ring h-(--chip-h) w-56 max-w-full min-w-0 rounded-full bg-surface-container-high ${FIELD_EDGE} px-4 type-body-sm text-text placeholder:text-text-subtle`;
 
 /**
- * Column header of a list: stays at the top of the card's scroller. Its cells
- * and the rows share the card's `--list-cols` tracks.
+ * Column header of a list: stays at the top of the card's scroller, above what
+ * scrolls under it, `LIST_PINNED` included. Its cells and the rows share the
+ * card's `--list-cols` tracks.
  */
 export const LIST_HEAD =
-  "list-head sticky top-0 z-10 grid grid-cols-(--list-cols) items-center gap-x-3 bg-surface-container px-3 py-2 type-label text-text-muted";
+  "list-head sticky top-0 z-[12] grid grid-cols-(--list-cols) items-center gap-x-3 bg-surface-container px-3 py-2 type-label text-text-muted";
 
 /**
  * One row of a list (Tonal §7): fixed height, rounded, no separators. `.list-row`
@@ -77,15 +78,20 @@ export const LIST_ROW =
  */
 export const LIST_ROW_ACTION = `${LIST_ROW} cursor-default`;
 
-/** Stays in view, as wide as the scroller, while the columns scroll sideways. */
-export const LIST_PINNED = "sticky left-0 w-[100cqw]";
+/**
+ * Stays in view, as wide as the scroller, while the columns scroll sideways.
+ * Above the edges of the sideways scroll (`.list-fade-*`, z 10 over the rows):
+ * it is whole, nothing of it is hidden. Under the column header (z 12).
+ */
+export const LIST_PINNED = "sticky left-0 z-[11] w-[100cqw]";
 
 /**
  * First cell of a row and of the column header: stays in view while the
  * columns scroll sideways. It takes its row's background, so the cells that
- * pass under it do not show through.
+ * pass under it do not show through. ListCard draws the edge they pass under
+ * at the right of the header's `.list-sticky` cell.
  */
-export const LIST_STICKY = "sticky left-0 z-[1] bg-inherit";
+export const LIST_STICKY = "list-sticky sticky left-0 z-[1] bg-inherit";
 
 /** A block inside the detail panel: one surface above the panel's own, in both its modes. */
 export const PANEL_CARD = "card rounded-lg bg-surface-container-top";
