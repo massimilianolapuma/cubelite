@@ -447,6 +447,46 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     discover.mockRestore();
   });
 
+  it("once staging is active and until it answers, its state is unknown, not prod's (#712)", async () => {
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+
+    const switching = clusters.switchCluster("staging");
+    // Before staging is active, the state on screen is still prod's.
+    expect(app.activeCluster).toBe("prod");
+    expect(clusters.connectionState).toBe("connected");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
+    expect(app.activeCluster).toBe("staging");
+    expect(clusters.connectionState).toBe("unknown");
+    expect(clusters.unreachableReason).toBeNull();
+
+    probe.release(up);
+    await switching;
+    expect(clusters.connectionState).toBe("connected");
+  });
+
+  it("a Cancel puts prod's state back at once, before its lists have reloaded (#712)", async () => {
+    clusters.connectionState = "unreachable";
+    clusters.unreachableReason = "prod was down";
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
+    expect(clusters.connectionState).toBe("unknown");
+
+    const prodPods = hold<PodInfo[]>();
+    vi.mocked(listPods).mockImplementationOnce(() => prodPods.promise);
+    const returning = clusters.cancelSwitch();
+    expect(app.activeCluster).toBe("prod");
+    expect(clusters.connectionState).toBe("unreachable");
+    expect(clusters.unreachableReason).toBe("prod was down");
+
+    prodPods.release([podOf("prod")]);
+    probe.release(down);
+    await Promise.all([returning, switching]);
+    expectBackOnProd();
+  });
+
   it("C: cancelled while staging's lists load, it returns to prod and staging's late lists are dropped", async () => {
     const stagingPods = hold<PodInfo[]>();
     vi.mocked(listPods).mockImplementationOnce(() => stagingPods.promise);

@@ -46,11 +46,16 @@ test("Cancel while a cluster does not answer goes back to the cluster you were o
   // The switch has made staging active and cleared prod-aks's lists.
   await expect(chip(/^staging/)).toBeVisible();
   await expect(page.getByText("api-0", { exact: true })).toHaveCount(0);
+  // staging has not answered: the chip does not carry prod-aks's Connected (#712).
+  const linkState = page.getByTestId("connection-state");
+  await expect(linkState).toHaveText("Connecting");
+  if (process.env.SHOT_712) await page.screenshot({ path: process.env.SHOT_712 });
 
   await overlay.getByRole("button", { name: "Cancel" }).click();
 
   await expect(overlay).toHaveCount(0);
   await expect(chip(/^prod-aks/)).toBeVisible();
+  await expect(linkState).toHaveText("Connected");
   await expect(page.getByText("api-0", { exact: true })).toBeVisible();
   await expect(page.getByText("Cluster unreachable")).toHaveCount(0);
   // The kubeconfig names prod-aks again.

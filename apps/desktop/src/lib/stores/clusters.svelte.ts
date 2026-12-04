@@ -55,6 +55,9 @@ interface SwitchOrigin {
   cleared: boolean;
   /** resetForClusterSwitch() ran since: the return puts `session` back. */
   reset: boolean;
+  /** Its connection state and reason, shown again at once on a return (#712). */
+  state: ConnectionState;
+  reason: string | null;
 }
 
 class ClustersStore {
@@ -149,7 +152,15 @@ class ClustersStore {
     const epoch = ++this.#switchEpoch;
     const origin: SwitchOrigin = this.#origin
       ? { ...this.#origin }
-      : { cluster: app.activeCluster, session: app.clusterSession(), written: null, cleared: false, reset: false };
+      : {
+          cluster: app.activeCluster,
+          session: app.clusterSession(),
+          written: null,
+          cleared: false,
+          reset: false,
+          state: this.connectionState,
+          reason: this.unreachableReason,
+        };
     this.#origin = origin;
     let landed = false;
     app.connecting = name;
@@ -179,6 +190,10 @@ class ClustersStore {
       }
       if (epoch !== this.#switchEpoch) return;
       app.activeCluster = name;
+      // Nothing is known of the target until its probe or load answers: the
+      // state on screen must not stay the previous cluster's (#712).
+      this.connectionState = "unknown";
+      this.unreachableReason = null;
       // Before any Table load (the open view reloads on this change): loads
       // wait for it to pick the served version (resource-kinds §5.4).
       void dynamic.discover(name);
@@ -356,6 +371,9 @@ class ClustersStore {
       app.activeCluster = from;
       void dynamic.discover(from);
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === from }));
+      // Its state as it was, until its reload says otherwise (#712).
+      this.connectionState = origin.state;
+      this.unreachableReason = origin.reason;
     }
     if (origin.reset) app.restoreClusterSession(origin.session);
     // The kubeconfig names `from` again, once the target's write has landed.
