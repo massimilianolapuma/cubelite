@@ -172,6 +172,8 @@ class ResourcesStore {
   #overviewSeq = 0;
   #watchIds: string[] = [];
   #unlisteners: UnlistenFn[] = [];
+  /** Bumped by stopWatching(): a start it overtook drops what it opens (#693). */
+  #watchGen = 0;
   #reloadTimer: ReturnType<typeof setTimeout> | null = null;
   #refreshTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -566,28 +568,41 @@ class ResourcesStore {
   /** Start backend watches + event listeners for the active cluster/namespace. */
   async startWatching(): Promise<void> {
     await this.stopWatching();
+    const gen = this.#watchGen;
     const kc = app.kubeconfigPath;
     const cluster = app.activeCluster;
     if (!kc || !cluster) return;
 
     const onEvent = (): void => this.#scheduleReload();
-    this.#unlisteners = await Promise.all([
+    const unlisteners = await Promise.all([
       listen("resource-updated", onEvent),
       listen("resource-deleted", onEvent),
     ]);
+    // Stopped (or restarted) meanwhile: what opens now belongs to nobody.
+    if (gen !== this.#watchGen) {
+      for (const un of unlisteners) un();
+      return;
+    }
+    this.#unlisteners = unlisteners;
 
     const ns = app.namespace ?? undefined;
     const results = await Promise.allSettled([
       watchResources(kc, "pod", ns, cluster),
       watchResources(kc, "deployment", ns, cluster),
     ]);
-    this.#watchIds = results
+    const ids = results
       .filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled")
       .map((r) => r.value);
+    if (gen !== this.#watchGen) {
+      await Promise.allSettled(ids.map((id) => unwatchResources(id)));
+      return;
+    }
+    this.#watchIds = ids;
   }
 
   /** Tear down watches + listeners (must run before set_context). */
   async stopWatching(): Promise<void> {
+    this.#watchGen++;
     for (const un of this.#unlisteners) un();
     this.#unlisteners = [];
     const ids = this.#watchIds;

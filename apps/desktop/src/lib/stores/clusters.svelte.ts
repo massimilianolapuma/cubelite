@@ -29,6 +29,25 @@ import { toasts } from "./toasts.svelte";
 
 export type ConnectionState = "unknown" | "connected" | "unreachable";
 
+/** The unreachable screen's reason after a Cancel with no cluster to go back to (#693). */
+const CONNECTION_CANCELLED = "Connection cancelled";
+
+/**
+ * Where a switch started from: what its Cancel goes back to (#693). A switch
+ * that preempts another switch, or the return from a cancelled one, keeps
+ * this origin, so Cancel goes back to the cluster that was last settled.
+ */
+interface SwitchOrigin {
+  /** The cluster to go back to; null when there was none (first connect). */
+  cluster: string | null;
+  /** Its namespace filter. */
+  namespace: string | null;
+  /** A context write went out since: the kubeconfig may name another context. */
+  wrote: boolean;
+  /** The lists were cleared since: the return clears what loaded meanwhile. */
+  cleared: boolean;
+}
+
 class ClustersStore {
   contexts = $state<ContextInfo[]>([]);
   loading = $state(false);
@@ -83,6 +102,23 @@ class ClustersStore {
    * one to time out (#308). Stale switches drop their results silently.
    */
   #switchEpoch = 0;
+  /** Origin of the switch or return in flight; null when none is. */
+  #origin: SwitchOrigin | null = null;
+  /** The last context write sent, settled or not: each write waits for the one before. */
+  #contextWrites: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Write `name` as the kubeconfig's current-context once every write sent
+   * before it has settled, so writes land in the order they were sent: a
+   * Cancel writing the old context back cannot be overtaken by the write it
+   * undoes, nor overtake the write of a switch started after it.
+   */
+  #writeContext(name: string): Promise<void> {
+    const kubeconfig = app.kubeconfigPath || undefined;
+    const write = this.#contextWrites.then(() => setContext(name, kubeconfig));
+    this.#contextWrites = write.catch(() => undefined);
+    return write;
+  }
 
   /**
    * Switch the active cluster (rail click / palette / ⌘1–5).
@@ -94,6 +130,10 @@ class ClustersStore {
   async switchCluster(name: string): Promise<void> {
     if (app.connecting === name) return;
     const epoch = ++this.#switchEpoch;
+    const origin: SwitchOrigin = this.#origin
+      ? { ...this.#origin }
+      : { cluster: app.activeCluster, namespace: app.namespace, wrote: false, cleared: false };
+    this.#origin = origin;
     app.connecting = name;
     // A scale still held in the debounce was made on the cluster being left:
     // drop it at the click, before any await lets its timer fire (#682).
@@ -102,12 +142,15 @@ class ClustersStore {
       await resources.stopWatching();
       if (epoch !== this.#switchEpoch) return;
       resources.clear();
+      origin.cleared = true;
       // Forward sessions target pods of the old cluster — tear them down.
       void portforward.stopAll();
       // Log sessions are pod-scoped too — same story.
       void logPanel.closeAll();
       try {
-        await setContext(name, app.kubeconfigPath || undefined);
+        const write = this.#writeContext(name);
+        origin.wrote = true;
+        await write;
       } catch (e) {
         if (epoch !== this.#switchEpoch) return;
         toasts.push(`Failed to switch context: ${errorMessage(e)}`, "err");
@@ -137,6 +180,7 @@ class ClustersStore {
       this.unreachableReason = ok ? null : resources.error;
       if (ok) {
         await resources.startWatching();
+        if (epoch !== this.#switchEpoch) return;
         resources.applyRefreshInterval();
         // Once per connect, in the background (#527).
         void integrations.detect(name);
@@ -144,6 +188,7 @@ class ClustersStore {
     } finally {
       if (epoch === this.#switchEpoch) {
         app.connecting = null;
+        this.#origin = null;
       }
     }
   }
@@ -245,10 +290,65 @@ class ClustersStore {
     }
   }
 
-  /** Abort the in-flight switch (overlay Cancel / backdrop click). */
-  cancelSwitch(): void {
-    this.#switchEpoch++;
+  /**
+   * Cancel the in-flight switch (overlay Cancel, Esc) and go back to the
+   * cluster it started from, whatever point it had reached (#693): that
+   * cluster active again with its namespace, its context written back to the
+   * kubeconfig if the switch had written the target's, its lists reloaded and
+   * its watches and auto-refresh restarted. With no cluster to go back to,
+   * the target stays, unreachable, for Retry. Resolves once the return is done;
+   * a switch started meanwhile preempts it. No-op when no switch is in flight.
+   */
+  cancelSwitch(): Promise<void> {
+    const origin = this.#origin;
+    if (app.connecting === null || origin === null) return Promise.resolve();
+    const epoch = ++this.#switchEpoch;
     app.connecting = null;
+    return this.#returnTo(origin, epoch);
+  }
+
+  async #returnTo(origin: SwitchOrigin, epoch: number): Promise<void> {
+    const from = origin.cluster;
+    // A switch started during the return goes back to `from` too if cancelled;
+    // the context write below puts the kubeconfig back on it.
+    this.#origin = { ...origin, wrote: from === null && origin.wrote };
+    try {
+      if (from === null) {
+        // Nothing to go back to: the target stays, on the unreachable screen.
+        if (app.activeCluster === null) return;
+        resources.stopAutoRefresh();
+        this.connectionState = "unreachable";
+        this.unreachableReason = CONNECTION_CANCELLED;
+        await resources.stopWatching();
+        return;
+      }
+      // Drops what the target loaded and the loads still running for it.
+      if (origin.cleared) resources.clear();
+      if (app.activeCluster !== from) {
+        app.activeCluster = from;
+        void dynamic.discover(from);
+        this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === from }));
+      }
+      app.namespace = origin.namespace;
+      const written = origin.wrote
+        ? this.#writeContext(from).catch((e: unknown) => {
+            if (epoch === this.#switchEpoch) toasts.push(`Failed to switch context back to ${from}: ${errorMessage(e)}`, "err");
+          })
+        : Promise.resolve();
+      // As retry() does, without waiting for the context write.
+      const ok = await resources.load();
+      if (epoch === this.#switchEpoch) {
+        this.connectionState = ok ? "connected" : "unreachable";
+        this.unreachableReason = ok ? null : resources.error;
+        if (ok) {
+          await resources.startWatching();
+          if (epoch === this.#switchEpoch) resources.applyRefreshInterval();
+        }
+      }
+      await written;
+    } finally {
+      if (epoch === this.#switchEpoch) this.#origin = null;
+    }
   }
 
   /** Re-probe the active cluster (Retry on the unreachable screen). */
