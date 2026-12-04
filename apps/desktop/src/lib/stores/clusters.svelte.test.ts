@@ -818,6 +818,37 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     expect(watchedClusters()).toEqual(["lab-693", "lab-693"]);
   });
 
+  it("a switch whose context write fails says why and leaves prod loaded and watched (#711)", async () => {
+    toasts.items = [];
+    vi.mocked(setContext).mockRejectedValueOnce(new Error("context not found"));
+
+    await clusters.switchCluster("staging");
+
+    expect(toasts.items.map((t) => [t.message, t.tone])).toContainEqual([
+      "Failed to switch context: context not found",
+      "err",
+    ]);
+    // The kubeconfig was not changed, so nothing is written back.
+    expect(contextWrites()).toEqual(["staging"]);
+    expectBackOnProd();
+  });
+
+  it("a write that fails after a written one it preempted writes prod back (#711)", async () => {
+    const probe = hold<Health>();
+    vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
+    const toStaging = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(probeCluster).toHaveBeenCalledTimes(1));
+
+    vi.mocked(setContext).mockRejectedValueOnce(new Error("context not found"));
+    await clusters.switchCluster("lab-693");
+    probe.release(up);
+    await toStaging;
+
+    // staging was written and lab's write failed: the kubeconfig names staging, so prod is written back.
+    expect(contextWrites()).toEqual(["staging", "lab-693", "prod"]);
+    expectBackOnProd();
+  });
+
   it("a write back that fails says so in a toast", async () => {
     toasts.items = [];
     vi.mocked(setContext).mockImplementation(async (name) => {
