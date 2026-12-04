@@ -149,6 +149,24 @@ describe("TopBar", () => {
     expect(last.querySelector("svg")).toHaveAttribute("data-glyph", "err");
   });
 
+  it("says Connecting, not the previous cluster's state, while the active cluster is still connecting (#712)", () => {
+    app.activeCluster = "staging";
+    app.connecting = "staging";
+    clusters.connectionState = "unknown";
+    render(TopBar);
+    const state = screen.getByTestId("connection-state");
+    expect(state).toHaveTextContent("Connecting");
+    expect(state).not.toHaveTextContent("Connected");
+    expect(state.querySelector("svg")).toHaveAttribute("data-glyph", "unknown");
+  });
+
+  it("keeps the state of the cluster on screen while a switch away from it has not changed it yet (#712)", () => {
+    app.connecting = "staging";
+    render(TopBar);
+    expect(screen.getByText("prod-aks")).toBeInTheDocument();
+    expect(screen.getByTestId("connection-state")).toHaveTextContent("Connected");
+  });
+
   it("carries the Kubernetes version the status bar used to show", () => {
     health.byContext = {
       "prod-aks": { ...health.for("prod-aks"), state: "connected", version: "v1.30.2" },

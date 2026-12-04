@@ -78,7 +78,13 @@
 		unreachable: { glyph: 'err', tone: 'text-error', word: 'Unreachable' },
 		unknown: { glyph: 'unknown', tone: 'text-text-subtle', word: 'Not connected' }
 	};
-	const linkState = $derived(connection[clusters.connectionState]);
+	// The cluster on screen is the one being connected to: nothing is known of it yet (#712).
+	const connectingLook = { glyph: 'unknown', tone: 'text-text-subtle', word: 'Connecting' } as const;
+	const linkState = $derived(
+		app.connecting !== null && app.connecting === app.activeCluster
+			? connectingLook
+			: connection[clusters.connectionState]
+	);
 
 	async function copyServer(server: string) {
 		try {
