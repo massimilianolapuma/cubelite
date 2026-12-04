@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Secret or ConfigMap value is read and copied on the cluster it was clicked on (#690). A copy that ends after you switch cluster, change namespace or leave the view no longer ends silently: a toast says the key and its object were copied, names the cluster when it is no longer on screen, and for a Secret says when the clipboard is cleared; a copy that fails then says why in a toast.
 - A Secret's `.env` save that ends after you switch cluster no longer reads as the new cluster's: its toast names the cluster the Secret was read from, whether the file was saved or not, and while it runs it no longer holds Save on the cluster you switched to (#689).
 - The namespace chip in the top bar shows a namespace of up to about 16 characters whole from a 1100 px window, in both densities: its "Namespace" label gives way first (still read out by a screen reader), where the value used to be cut, `kube-system` reading "kube-sy…" (#683).
+- Dependency audit (#706): `cookie` 0.18.3 (RUSTSEC-2026-0594), `kube` 4.2.1 (RUSTSEC-2026-0600; CubeLite uses rustls, not the affected `openssl-tls`) and `url` 2.5.9 (RUSTSEC-2026-0592) in the Rust lockfile; `cross-spawn` 7.1.2 in the pnpm lockfile, which closes its Windows command and argument injection advisories (GHSA-m6qr-m48x-3xhh). `cross-spawn` reaches the tree only through `eslint`.
 
 ### Security
 
