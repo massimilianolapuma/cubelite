@@ -13,7 +13,7 @@
 		>
 			<LoaderCircle class="h-4 w-4 animate-spin text-primary" aria-hidden="true" />
 			<span class="type-body text-text">Connecting to {app.connecting}…</span>
-			<Button variant="text" onclick={() => clusters.cancelSwitch()}>Cancel</Button>
+			<Button variant="text" onclick={() => void clusters.cancelSwitch()}>Cancel</Button>
 		</div>
 	</div>
 {/if}

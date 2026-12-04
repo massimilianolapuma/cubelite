@@ -126,7 +126,7 @@
 			// The connecting overlay sits above everything else; Esc cancels the switch.
 			if (app.connecting !== null) {
 				event.preventDefault();
-				clusters.cancelSwitch();
+				void clusters.cancelSwitch();
 				return;
 			}
 			if (app.closeTopOverlay()) {
