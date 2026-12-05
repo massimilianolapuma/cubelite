@@ -134,7 +134,7 @@ impl KubeClient {
                 template,
             });
         }
-        revisions.sort_by(|a, b| b.number.cmp(&a.number));
+        revisions.sort_by_key(|r| std::cmp::Reverse(r.number));
         Ok(Read {
             deployment,
             revisions,
