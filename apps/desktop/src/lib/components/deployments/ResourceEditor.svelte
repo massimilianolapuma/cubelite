@@ -3,10 +3,10 @@
 	import Button from '#lib/components/ui/Button.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
+	import ChangeGrid from '#lib/components/ui/ChangeGrid.svelte';
 	import ResourceEditorFields from './ResourceEditorFields.svelte';
 	import ResourceFindings from './ResourceFindings.svelte';
 	import ResourceNodes from './ResourceNodes.svelte';
-	import { EMPTY } from '#lib/empty.ts';
 	import {
 		changeLabel,
 		editableContainers,
@@ -54,6 +54,16 @@
 
 	const containers = $derived(ed.facts === null ? [] : editableContainers(ed.facts));
 	const nodes = $derived(ed.evaluation === null ? null : nodeRows(ed.evaluation));
+	// Step 2: the change, in the grid the comparison of two revisions shares (#663).
+	const changeRows = $derived(
+		(ed.evaluation?.changes ?? []).map((change) => ({
+			key: `${change.container}/${change.resource}.${change.field}`,
+			container: change.container,
+			label: changeLabel(change),
+			before: change.before,
+			after: change.after
+		}))
+	);
 
 	// Step 2: what the dry run answered (the last check of the drafts until it does).
 	const findings = $derived(ed.evaluation?.findings ?? []);
@@ -215,26 +225,7 @@
 			{:else if ed.facts !== null && ed.step === 'review'}
 				{#if ed.evaluation !== null}
 					<div class="{PANEL_CARD} flex flex-col gap-1.5 px-3 py-2.5">
-						<!-- One grid for the list (each row a subgrid): container, label and values
-						     each start on one line down the list. -->
-						<ul
-							role="list"
-							aria-label="Changes"
-							class="grid grid-cols-[minmax(0,1fr)_max-content_max-content] gap-x-3 gap-y-1"
-						>
-							{#each ed.evaluation.changes as change (`${change.container}/${change.resource}.${change.field}`)}
-								<li
-									class="col-span-3 grid grid-cols-subgrid items-baseline"
-									data-change="{change.container}/{change.resource}.{change.field}"
-								>
-									<span class="type-data-sm min-w-0 break-words text-text">{change.container}</span>
-									<span class="type-body-sm text-text-muted">{changeLabel(change)}</span>
-									<span class="type-data-sm whitespace-nowrap text-text">
-										{change.before ?? EMPTY} → <span class="font-semibold">{change.after ?? EMPTY}</span>
-									</span>
-								</li>
-							{/each}
-						</ul>
+						<ChangeGrid rows={changeRows} />
 						<p class="type-body-sm text-text-muted">(nothing else changes)</p>
 					</div>
 				{/if}

@@ -8,6 +8,9 @@
 	import ReplicaStepper from '#lib/components/deployments/ReplicaStepper.svelte';
 	import ReadOnlyNotice from '#lib/components/ReadOnlyNotice.svelte';
 	import OverrideBanner from '#lib/components/deployments/OverrideBanner.svelte';
+	import HistorySection from '#lib/components/deployments/HistorySection.svelte';
+	import RevisionModal from '#lib/components/deployments/RevisionModal.svelte';
+	import { rolloutHistory } from '#lib/stores/rolloutHistory.svelte.ts';
 	import ContainerResourceRows from '#lib/components/resources/ContainerResourceRows.svelte';
 	import { containerRows } from '#lib/container-usage.ts';
 	import Button from '#lib/components/ui/Button.svelte';
@@ -204,6 +207,9 @@
 			</div>
 		{/if}
 
+		<!-- The revisions, and what each changed (#663 §3.1). -->
+		<HistorySection {deployment} />
+
 		<MetricsSection namespace={deployment.namespace} workload={{ kind: 'deployment', name: deployment.name }} />
 
 		<div>
@@ -252,6 +258,11 @@
 		</Button>
 	{/snippet}
 </Drawer>
+
+<!-- The comparison a History row opens (#663 §3.2): after the panel, so its backdrop covers the panel too. -->
+{#if rolloutHistory.opened !== null}
+	<RevisionModal />
+{/if}
 
 {#if yamlOpen}
 	<YamlModal
