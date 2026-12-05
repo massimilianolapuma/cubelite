@@ -13,7 +13,7 @@
 
 mod apply;
 pub mod evaluate;
-mod facts;
+pub(crate) mod facts;
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub mod manager;
