@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CubeLite social preview</title>
+<!-- GitHub social preview, 1280×640. Rendered to social-preview.png (see README.md). -->
+<style>
+  @font-face { font-family: "Space Grotesk"; font-weight: 600; src: url("../../apps/desktop/node_modules/@fontsource/space-grotesk/files/space-grotesk-latin-600-normal.woff2"); }
+  @font-face { font-family: "Inter"; font-weight: 400; src: url("../../apps/desktop/node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2"); }
+  @font-face { font-family: "Inter"; font-weight: 500; src: url("../../apps/desktop/node_modules/@fontsource/inter/files/inter-latin-500-normal.woff2"); }
+  * { margin: 0; box-sizing: border-box; }
+  html, body { width: 1280px; height: 640px; overflow: hidden; }
+  body {
+    position: relative;
+    background:
+      radial-gradient(640px 480px at 18% 40%, rgb(110 150 245 / 0.22), transparent 70%),
+      radial-gradient(520px 420px at 92% 100%, rgb(52 210 150 / 0.10), transparent 70%),
+      #07111c;
+    color: #e6edf7;
+    font-family: "Inter", system-ui, sans-serif;
+  }
+  .copy { position: absolute; left: 72px; top: 0; bottom: 0; width: 470px; display: flex; flex-direction: column; justify-content: center; }
+  .icon { width: 112px; height: 112px; filter: drop-shadow(0 12px 32px rgb(0 0 0 / 0.5)); }
+  h1 { margin-top: 28px; font-family: "Space Grotesk", sans-serif; font-weight: 600; font-size: 84px; line-height: 1; letter-spacing: -0.02em; }
+  .tagline { margin-top: 20px; font-size: 28px; line-height: 1.3; font-weight: 500; color: #c8d4e6; }
+  .facts { margin-top: 28px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .facts span { font-size: 16px; font-weight: 500; color: #a9b8cf; padding: 6px 12px; border-radius: 999px; background: rgb(255 255 255 / 0.06); border: 1px solid rgb(255 255 255 / 0.10); }
+  .shot {
+    position: absolute; left: 590px; top: 64px;
+    width: 960px; height: 600px;
+    border-radius: 18px; overflow: hidden;
+    border: 1px solid rgb(255 255 255 / 0.14);
+    box-shadow: 0 30px 80px rgb(0 0 0 / 0.55), 0 0 0 8px rgb(255 255 255 / 0.03);
+  }
+  .shot img { display: block; width: 1440px; height: 900px; transform: scale(0.6667); transform-origin: 0 0; }
+</style>
+</head>
+<body>
+  <div class="copy">
+    <img class="icon" src="../../apps/desktop/src-tauri/icons/icon.png" alt="">
+    <h1>CubeLite</h1>
+    <p class="tagline">All your Kubernetes clusters in one fast desktop app.</p>
+    <div class="facts"><span>macOS · Windows · Linux</span><span>Local-first</span><span>No telemetry</span></div>
+  </div>
+  <div class="shot"><img src="app.png" alt=""></div>
+</body>
+</html>

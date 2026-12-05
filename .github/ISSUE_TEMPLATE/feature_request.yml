@@ -1,0 +1,45 @@
+name: Feature request
+description: Something CubeLite could do, or do better.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The task, and what gets in the way today.
+      placeholder: When a rollout is stuck I open three views to find out why.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help
+      description: How you picture it working. A sketch or a screenshot of another tool is welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do now instead
+      description: kubectl, another app, a script…
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where
+      options:
+        - Cluster list, switching or connection
+        - Resource lists or details
+        - Logs, shell or port-forward
+        - Secrets or ConfigMaps
+        - Editing or applying YAML
+        - Preferences or kubeconfig files
+        - Installing or updating
+        - Somewhere else
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send
+      options:
+        - label: I searched the open issues and this one is not there yet.
+          required: true
