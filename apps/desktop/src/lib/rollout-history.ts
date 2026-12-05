@@ -6,7 +6,7 @@
  */
 
 import { EMPTY } from "./empty";
-import { parseImageRef } from "./image-ref";
+import { parseImageRef, shortDigest } from "./image-ref";
 import type { DeploymentHistory, DiffHunk, DiffLine, FieldChange, RevisionComparison, RevisionInfo } from "./tauri";
 
 /** Rows the History section shows before "Show N older". */
@@ -24,8 +24,13 @@ export interface ComparisonTarget {
   opened: number;
   from: number;
   to: number;
-  /** `current`: an older revision against what runs now; `before`: the current one against the one before it. */
-  relation: "current" | "before";
+  /**
+   * `current`: an older revision against what runs now; `before`: the current
+   * one against the one before it; `newest`: an older revision against the
+   * newest, when none is marked current (the deployment's revision is missing
+   * or names a revision not kept).
+   */
+  relation: "current" | "before" | "newest";
 }
 
 /** One row of a change grid: a field of a container, or a container without changes. */
@@ -52,7 +57,11 @@ export function imageChangeText(before: string | null, after: string | null): st
     const a = parseImageRef(before);
     const b = parseImageRef(after);
     if (a.repository === b.repository && a.version !== null && b.version !== null) {
-      return `${a.version} → ${b.version}`;
+      if (a.version !== b.version) return `${a.version} → ${b.version}`;
+      // The same tag, another image: the digests tell them apart.
+      if (a.tag !== null && b.tag !== null && a.digest !== null && b.digest !== null) {
+        return `${a.tag}@${shortDigest(a.digest)} → ${b.tag}@${shortDigest(b.digest)}`;
+      }
     }
   }
   return `${before ?? EMPTY} → ${after ?? EMPTY}`;
@@ -153,7 +162,11 @@ export function revisionCount(n: number): string {
 /** The note under the list: how many old revisions Kubernetes keeps, and whether older ones went. */
 export function historyNote(history: DeploymentHistory): string {
   const limit = history.history_limit;
-  const old = history.revisions.filter((r) => !r.current).length;
+  // Without a revision marked current, the newest stands for it, as in the comparison.
+  const marked = history.revisions.some((r) => r.current);
+  const old = marked
+    ? history.revisions.filter((r) => !r.current).length
+    : Math.max(0, history.revisions.length - 1);
   let note =
     limit <= 0
       ? "Kubernetes keeps no old revisions of this deployment."
@@ -201,24 +214,29 @@ export function comparisonTarget(history: DeploymentHistory, opened: number): Co
   const revisions = history.revisions;
   const index = revisions.findIndex((r) => r.revision === opened);
   if (index < 0) return null;
-  const current = revisions.find((r) => r.current) ?? revisions[0];
-  if (current.revision !== opened) return { opened, from: opened, to: current.revision, relation: "current" };
+  const marked = revisions.find((r) => r.current);
+  const current = marked ?? revisions[0];
+  if (current.revision !== opened) {
+    return { opened, from: opened, to: current.revision, relation: marked ? "current" : "newest" };
+  }
   const before = revisions[index + 1];
   return before === undefined ? null : { opened, from: before.revision, to: opened, relation: "before" };
 }
 
 /** `Compared with revision 7, current`. */
 export function comparedWithLine(target: ComparisonTarget): string {
-  return target.relation === "current"
-    ? `Compared with revision ${target.to}, current`
-    : `Compared with revision ${target.from}, before it`;
+  if (target.relation === "current") return `Compared with revision ${target.to}, current`;
+  if (target.relation === "newest") return `Compared with revision ${target.to}, the newest`;
+  return `Compared with revision ${target.from}, before it`;
 }
 
 /** What the modal says when the two templates are the same. */
 export function sameTemplateSentence(target: ComparisonTarget): string {
-  return target.relation === "current"
-    ? `Revision ${target.opened} has the same pod template as the current one.`
-    : `Revision ${target.opened} has the same pod template as revision ${target.from}.`;
+  if (target.relation === "current") return `Revision ${target.opened} has the same pod template as the current one.`;
+  if (target.relation === "newest") {
+    return `Revision ${target.opened} has the same pod template as revision ${target.to}, the newest.`;
+  }
+  return `Revision ${target.opened} has the same pod template as revision ${target.from}.`;
 }
 
 /** The comparison's field changes as grid rows, container by container; a container without changes says so. */

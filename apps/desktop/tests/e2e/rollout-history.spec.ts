@@ -3,7 +3,7 @@
 // for default/api from API_HISTORY and API_COMPARISONS (tauri-mock.ts).
 import { type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
-import { tauriMockScript } from "./tauri-mock";
+import { LONG_ENV, tauriMockScript } from "./tauri-mock";
 
 type Overrides = Parameters<typeof tauriMockScript>[0];
 
@@ -68,6 +68,9 @@ test("History lists the revisions newest first, and expands the older ones in pl
 
   await section.getByRole("button", { name: "Show 2 older" }).click();
   await expect(section.locator("[data-revision]")).toHaveCount(6);
+  // The button went: the focus is on the first row it showed.
+  await expect(row(section, 3)).toBeFocused();
+  await expect(row(section, 3)).toHaveAccessibleName(/^Revision 3\b/);
   // The oldest kept has nothing before it: its line lists its images.
   await expect(row(section, 1)).toContainText("worker 2.0.7 · envoy 1.28");
 });
@@ -82,6 +85,8 @@ test("a revision opens its comparison with the current one, and Close gives the 
   const dialog = page.getByRole("dialog", { name: "Revision 5 · api" });
   await expect(dialog).toBeVisible();
   await expectOnTop(dialog);
+  // The keyboard is in the dialog: its title has the focus.
+  await expect(dialog.getByRole("heading", { name: "Revision 5 · api" })).toBeFocused();
   await expect(dialog.getByTestId("revision-context")).toContainText("default · prod-aks · 3 days ago");
   await expect(dialog).toContainText("Compared with revision 7, current");
 
@@ -96,10 +101,32 @@ test("a revision opens its comparison with the current one, and Close gives the 
   await expect(changes.locator('[data-change="worker/Memory limit"]')).toContainText("384Mi → 512Mi");
   await expect(changes.locator('[data-change="init:envoy"]')).toContainText("envoy init (unchanged)");
 
+  // A long variable name wraps in its column: every value keeps its room.
+  const widths = await changes.locator("li").evaluateAll((items) =>
+    items.map((li) => (li.lastElementChild as HTMLElement).getBoundingClientRect().width),
+  );
+  for (const width of widths) expect(width).toBeGreaterThan(160);
+  await expect(changes.locator(`[data-change="worker/Env ${LONG_ENV}"]`)).toContainText("false → true");
+
   const yaml = dialog.getByRole("region", { name: "Other differences in the pod template" });
   await expect(yaml).toContainText("spec.template.metadata.annotations");
   await expect(yaml.locator('[data-op="removed"]')).toHaveText('− prometheus.io/scrape: "false"');
-  await expect(yaml.locator('[data-op="added"]')).toHaveText('+ prometheus.io/scrape: "true"');
+  await expect(yaml.locator('[data-op="added"]').first()).toHaveText(/^\+ checksum\/config: /);
+  await expect(yaml.locator('[data-op="added"]').last()).toHaveText('+ prometheus.io/scrape: "true"');
+  // A long line wraps inside its card, nothing cut at the edge; what wraps starts after the sign.
+  const card = yaml.locator("[data-hunk-path]").first();
+  const fit = await card.evaluate((el) => {
+    const pre = el.querySelector("pre")!;
+    const line = el.querySelector<HTMLElement>('[data-op="added"]')!;
+    const box = el.getBoundingClientRect();
+    const rects = [...line.getClientRects()];
+    return {
+      overflow: pre.scrollWidth - pre.clientWidth,
+      inside: rects.every((r) => r.right <= box.right + 0.5),
+      wrapped: line.getBoundingClientRect().height > parseFloat(getComputedStyle(line).lineHeight) * 1.5,
+    };
+  });
+  expect(fit).toEqual({ overflow: 0, inside: true, wrapped: true });
 
   // Read only for now: the rollback comes with the review step.
   await expect(dialog.getByRole("button", { name: /Roll back/ })).toHaveCount(0);
@@ -127,10 +154,49 @@ test("the current revision's row compares it with the one before it, without a r
   await expect(dialog.getByRole("region", { name: "Other differences in the pod template" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: /Roll back/ })).toHaveCount(0);
 
-  // Esc closes the comparison before the panel under it.
+  // Esc closes the comparison before the panel under it, the focus back on the row.
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("dialog", { name: "api" })).toBeVisible();
+  await expect(row(section, 7)).toBeFocused();
+});
+
+test("a switch whose context write fails while the history loads: the history reads again", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(tauriMockScript());
+  await page.addInitScript(() => {
+    type Internals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+    const w = window as unknown as { __TAURI_INTERNALS__: Internals; __historyReads: number };
+    const invoke = w.__TAURI_INTERNALS__.invoke.bind(w.__TAURI_INTERNALS__);
+    const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    w.__historyReads = 0;
+    w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      // The history answers while the switch runs; the switch then fails its write.
+      if (cmd === "deployment_history") {
+        w.__historyReads += 1;
+        await later(300);
+      }
+      if (cmd === "set_context" && args?.contextName === "staging") {
+        await later(1200);
+        throw new Error("kubeconfig is read-only");
+      }
+      return invoke(cmd, args);
+    };
+  });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("cubelite.onboardingSeen", "true");
+    window.localStorage.setItem("cubelite.theme", '"dark"');
+  });
+  await page.goto("/");
+  await page.getByRole("complementary").getByText("Deployments", { exact: true }).click();
+  await page.getByRole("button", { name: /^api/ }).first().click();
+  const section = page.getByRole("dialog", { name: "api" }).getByRole("region", { name: "History" });
+  // The first read is in flight: switch now (the second cluster of the rail).
+  await page.keyboard.press("Control+Digit2");
+  await expect(page.getByText("Failed to switch context")).toBeVisible();
+  // Back on prod-aks, the panel open: its history is read again and shown.
+  await expect(row(section, 7)).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __historyReads: number }).__historyReads)).toBe(2);
 });
 
 test("a user who may not list ReplicaSets reads why in the section", async ({ page }) => {

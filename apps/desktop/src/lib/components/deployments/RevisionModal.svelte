@@ -45,17 +45,37 @@
 	const SIGN = { context: ' ', removed: '−', added: '+' } as const;
 	const TONE = { context: 'text-text-muted', removed: 'text-error', added: 'text-success' } as const;
 
-	// Closing gives the focus back to the row that opened the comparison.
-	const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+	// The focus goes to the title when a comparison opens (another row opened
+	// with the modal up included), so the keyboard is in the dialog; closing gives
+	// it back to the row of the comparison shown.
+	let heading = $state<HTMLElement | null>(null);
+	let shownRevision: number | null = null;
+	$effect(() => {
+		const opened = target?.opened ?? null;
+		const h = heading;
+		if (opened === null) return;
+		shownRevision = opened;
+		if (h !== null) queueMicrotask(() => h.focus());
+	});
 	onDestroy(() => {
+		const revision = shownRevision;
 		queueMicrotask(() => {
-			if (opener !== null && opener.isConnected) opener.focus();
+			if (revision === null) return;
+			document.querySelector<HTMLElement>(`[data-section="history"] [data-revision="${revision}"]`)?.focus();
 		});
 	});
 </script>
 
 {#if target !== null}
-	<Modal {title} width={720} placement="top" onClose={() => store.closeRevision()} scrollLabel="The comparison">
+	<Modal
+		{title}
+		width={720}
+		placement="top"
+		focusableTitle
+		bind:heading
+		onClose={() => store.closeRevision()}
+		scrollLabel="The comparison"
+	>
 		<div class="flex flex-col gap-4">
 			<div class="flex flex-col gap-0.5">
 				<p class="type-body-sm text-text-muted" data-testid="revision-context">
@@ -97,8 +117,9 @@
 									{#each group.hunks as lines, h (h)}
 										{#if h > 0}<div class="type-data-sm text-text-subtle" aria-hidden="true">…</div>{/if}
 										<!-- The sign says what the colour says: never the colour alone. -->
-										<pre class="type-data-sm overflow-x-auto">{#each lines as line, l (l)}<span
-													class="block {TONE[line.op]}"
+										<!-- A long line wraps; what wraps lines up after the sign (hanging indent). -->
+										<pre class="type-data-sm break-words whitespace-pre-wrap">{#each lines as line, l (l)}<span
+													class="block pl-[2ch] -indent-[2ch] {TONE[line.op]}"
 													data-op={line.op}>{SIGN[line.op]} {line.text}</span
 												>{/each}</pre>
 									{/each}

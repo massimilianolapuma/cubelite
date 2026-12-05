@@ -52,6 +52,16 @@ describe("imageChangeText", () => {
     );
   });
 
+  it("shows short digests when the tags are the same and the digests differ", () => {
+    const a = `sha256:${"a".repeat(64)}`;
+    const b = `sha256:${"b".repeat(64)}`;
+    expect(imageChangeText(`envoy:1.29@${a}`, `envoy:1.29@${b}`)).toBe(
+      `1.29@sha256:${"a".repeat(12)} → 1.29@sha256:${"b".repeat(12)}`,
+    );
+    // Without a digest on both sides, the references as written.
+    expect(imageChangeText("envoy:1.29", `envoy:1.29@${b}`)).toBe(`envoy:1.29 → envoy:1.29@${b}`);
+  });
+
   it("reads a missing side as empty", () => {
     expect(imageChangeText(null, "ghcr.io/x/api:2.1.5")).toBe(`${EMPTY} → ghcr.io/x/api:2.1.5`);
   });
@@ -212,6 +222,16 @@ describe("historyNote", () => {
     );
   });
 
+  it("counts the newest as the current one when none is marked", () => {
+    const unmarked = [4, 3, 2, 1].map((n) => revision(n));
+    expect(historyNote(history(unmarked, { history_limit: 3 }))).toBe(
+      "Kubernetes keeps the last 3 old revisions of this deployment; older ones were deleted.",
+    );
+    expect(historyNote(history(unmarked, { history_limit: 4 }))).toBe(
+      "Kubernetes keeps the last 4 old revisions of this deployment.",
+    );
+  });
+
   it("counts the ReplicaSets left out for want of a number", () => {
     expect(historyNote(history(seven, { without_number: 1 }))).toBe(
       "Kubernetes keeps the last 10 old revisions of this deployment. 1 ReplicaSet without a revision number is not shown.",
@@ -265,12 +285,17 @@ describe("comparisonTarget and comparedWithLine", () => {
     expect(comparisonTarget(h, 3)).toBeNull();
   });
 
-  it("takes the newest as the reference when none is marked current", () => {
-    expect(comparisonTarget(history([revision(3), revision(2)]), 2)).toEqual({
-      opened: 2,
+  it("takes the newest as the reference when none is marked current, and says so", () => {
+    const target = comparisonTarget(history([revision(3), revision(2)]), 2);
+    expect(target).toEqual({ opened: 2, from: 2, to: 3, relation: "newest" });
+    expect(comparedWithLine(target!)).toBe("Compared with revision 3, the newest");
+    expect(sameTemplateSentence(target!)).toBe("Revision 2 has the same pod template as revision 3, the newest.");
+    // The newest itself opens against the one before it.
+    expect(comparisonTarget(history([revision(3), revision(2)]), 3)).toEqual({
+      opened: 3,
       from: 2,
       to: 3,
-      relation: "current",
+      relation: "before",
     });
   });
 

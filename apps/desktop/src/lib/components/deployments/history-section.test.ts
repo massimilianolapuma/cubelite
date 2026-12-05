@@ -31,7 +31,7 @@ import {
   type RevisionInfo,
 } from "#lib/tauri.ts";
 import { app } from "#lib/stores/app.svelte.ts";
-import { rolloutHistory } from "#lib/stores/rolloutHistory.svelte.ts";
+import { HISTORY_REFRESH_MS, rolloutHistory } from "#lib/stores/rolloutHistory.svelte.ts";
 
 const history = vi.mocked(deploymentHistory);
 const compare = vi.mocked(compareRevisions);
@@ -174,10 +174,13 @@ describe("HistorySection", () => {
     await settle();
     expect(history).toHaveBeenCalledWith("/k", "default", "api", "prod-aks");
     expect(within(section()).getByText("7 revisions")).toBeInTheDocument();
-    const rows = within(section()).getAllByRole("button", { name: /^\d/ });
+    // Each row is named as a revision, not by a bare number.
+    const rows = within(section()).getAllByRole("button", { name: /^Revision \d/ });
     expect(rows.map((r) => r.getAttribute("data-revision"))).toEqual(["7", "6", "5", "4"]);
     await fireEvent.click(within(section()).getByRole("button", { name: "Show 3 older" }));
-    expect(within(section()).getAllByRole("button", { name: /^\d/ })).toHaveLength(7);
+    expect(within(section()).getAllByRole("button", { name: /^Revision \d/ })).toHaveLength(7);
+    // The button went: the focus goes to the first row it showed.
+    await waitFor(() => expect(row(3)).toHaveFocus());
     expect(within(section()).queryByRole("button", { name: /Show \d older/ })).toBeNull();
   });
 
@@ -198,6 +201,59 @@ describe("HistorySection", () => {
     expect(row(4)).toHaveTextContent("was 2");
     // The exact time is the title of the relative one.
     expect(within(current).getByText("2 h ago")).toHaveAttribute("title");
+  });
+
+  it("keeps the time in its column: the pods still running follow the number", async () => {
+    history.mockResolvedValueOnce(SEVEN);
+    render(HistorySection, { props: { deployment: dep() } });
+    await settle();
+    for (const n of [7, 6, 5, 4]) {
+      const line = row(n)!.querySelector("[data-row-head]")!;
+      expect(line.lastElementChild).toHaveAttribute("data-time");
+    }
+    const head = row(5)!.querySelector("[data-row-head]")!;
+    const pods = within(row(5)!).getByText("2 pods running");
+    const time = head.querySelector("[data-time]")!;
+    expect(pods.compareDocumentPosition(time) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("clamps a long change cause to two lines, the whole of it as the title", async () => {
+    history.mockResolvedValueOnce(SEVEN);
+    render(HistorySection, { props: { deployment: dep() } });
+    await settle();
+    const cause = row(6)!.querySelector("[data-cause]")!;
+    expect(cause).toHaveClass("line-clamp-2");
+    expect(cause).toHaveAttribute("title", "raise worker pool");
+  });
+
+  it("reads again once a switch that dropped its answer is cancelled", async () => {
+    let answer!: (h: DeploymentHistory) => void;
+    history.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    render(HistorySection, { props: { deployment: dep() } });
+    await settle();
+    app.connecting = "staging";
+    answer(SEVEN);
+    await settle();
+    expect(row(7)).toBeNull();
+    history.mockResolvedValueOnce(SEVEN);
+    app.connecting = null;
+    await settle();
+    await waitFor(() => expect(row(7)).not.toBeNull());
+    expect(history).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads again while an older revision runs pods, once the rollout's numbers settle", async () => {
+    history.mockResolvedValue(SEVEN);
+    const view = render(HistorySection, { props: { deployment: dep({ updated_replicas: 1, available_replicas: 3 }) } });
+    await settle();
+    expect(history).toHaveBeenCalledTimes(1);
+    // The same numbers in a new object: nothing moved.
+    await view.rerender({ deployment: dep({ updated_replicas: 1, available_replicas: 3 }) });
+    await view.rerender({ deployment: dep({ updated_replicas: 2, available_replicas: 3 }) });
+    await view.rerender({ deployment: dep({ updated_replicas: 3, available_replicas: 3 }) });
+    await new Promise((r) => setTimeout(r, HISTORY_REFRESH_MS / 2));
+    expect(history).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2), { timeout: HISTORY_REFRESH_MS * 2 });
   });
 
   it("says how many old revisions Kubernetes keeps", async () => {
@@ -332,6 +388,31 @@ describe("RevisionModal: the comparison of a revision", () => {
     await fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
     await settle();
     expect(within(dialog).getByRole("list", { name: "Changes" })).toBeInTheDocument();
+  });
+
+  it("takes the focus to its title when it opens", async () => {
+    await open(5);
+    const dialog = screen.getByRole("dialog", { name: "Revision 5 · api" });
+    await waitFor(() => expect(within(dialog).getByRole("heading", { name: "Revision 5 · api" })).toHaveFocus());
+  });
+
+  it("wraps long YAML lines after their sign", async () => {
+    await open(5);
+    const line = screen.getByRole("region", { name: "Other differences in the pod template" }).querySelector('[data-op="added"]')!;
+    expect(line.closest("pre")).toHaveClass("whitespace-pre-wrap");
+    expect(line).toHaveClass("pl-[2ch]", "-indent-[2ch]");
+  });
+
+  it("gives the focus back to the row of the comparison shown, not the first one opened", async () => {
+    await open(5);
+    compare.mockResolvedValueOnce({ ...COMPARISON, from: 4 });
+    // Another row opened while the comparison is open.
+    await fireEvent.click(row(4)!);
+    await settle();
+    const dialog = screen.getByRole("dialog", { name: "Revision 4 · api" });
+    await fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
+    await settle();
+    await waitFor(() => expect(row(4)).toHaveFocus());
   });
 
   it("closes with Close and gives the focus back to the row", async () => {

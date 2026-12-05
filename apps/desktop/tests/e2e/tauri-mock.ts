@@ -319,6 +319,9 @@ export const API_HISTORY: DeploymentHistory = {
   without_number: 0,
 };
 
+/** An environment variable whose name is longer than the comparison's label column. */
+export const LONG_ENV = "FEATURE_FLAG_ENABLE_THE_EXPERIMENTAL_CHECKOUT_PIPELINE_FOR_EVERY_REGION";
+
 const API_CONTAINERS = [
   { name: "worker", init: false },
   { name: "envoy", init: true },
@@ -339,12 +342,16 @@ export const API_COMPARISONS: Record<string, RevisionComparison> = {
       fieldChange({ kind: "env", label: "Env WORKERS", after: "8" }),
       fieldChange({ kind: "env", label: "Env API_KEY", after: "secret api-credentials · API_KEY" }),
       fieldChange({ kind: "resources", label: "Memory limit", before: "384Mi", after: "512Mi" }),
+      // A long name: the values keep their room beside it.
+      fieldChange({ kind: "env", label: `Env ${LONG_ENV}`, before: "false", after: "true" }),
     ],
     other: [
       {
         path: "spec.template.metadata.annotations",
         lines: [
           { op: "context", text: "cluster-autoscaler.kubernetes.io/safe-to-evict: \"true\"" },
+          // A long line wraps inside its card.
+          { op: "added", text: `checksum/config: ${"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".repeat(2)}` },
           { op: "removed", text: "prometheus.io/scrape: \"false\"" },
           { op: "added", text: "prometheus.io/scrape: \"true\"" },
         ],

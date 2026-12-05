@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import Button from '#lib/components/ui/Button.svelte';
 	import Loading from '#lib/components/ui/Loading.svelte';
 	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
@@ -45,9 +45,41 @@
 		void app.activeCluster;
 		void app.kubeconfigPath;
 		void app.namespace;
+		// A switch that ends on this cluster (Cancel, a failed context write):
+		// an answer dropped while it ran is asked again.
+		void app.connecting;
 		untrack(() => void store.show(subject));
 	});
 	onDestroy(() => store.close());
+
+	// The rollout's numbers, by value: while an older revision still runs pods,
+	// its "N pods running" follows them, read again once they settle.
+	const rollout = $derived(
+		[
+			deployment.updated_replicas,
+			deployment.available_replicas,
+			deployment.ready_replicas,
+			deployment.total_replicas,
+			deployment.observed_generation
+		].join('|')
+	);
+	let lastRollout: string | null = null;
+	$effect(() => {
+		const now = rollout;
+		untrack(() => {
+			if (lastRollout !== null && lastRollout !== now) store.refreshSoon();
+			lastRollout = now;
+		});
+	});
+
+	let list = $state<HTMLElement | null>(null);
+	/** Show the older rows, the focus on the first of them: the button goes away. */
+	async function showOlder() {
+		const first = shown.length;
+		expanded = true;
+		await tick();
+		list?.querySelectorAll<HTMLElement>('[data-revision]')[first]?.focus();
+	}
 
 	const history = $derived(store.history);
 	let expanded = $state(false);
@@ -73,17 +105,20 @@
 {#snippet rowBody(r: RevisionInfo)}
 	{@const was = wasText(r)}
 	{@const pods = podsRunning(r)}
-	<span class="flex items-center gap-2">
+	<span class="flex items-center gap-2" data-row-head>
 		<!-- The glyph's room is kept on every row, so the numbers line up. -->
 		<span class="flex w-2.5 shrink-0 justify-center">
 			{#if r.current}<StatusGlyph state="ok" class="text-success" />{/if}
 		</span>
-		<span class="type-data text-text">{r.revision}</span>
+		<!-- The space after the hidden word starts the line, so it takes no room. -->
+		<span class="type-data text-text"><span class="sr-only">Revision</span> {r.revision}</span>
 		{#if r.current}<span class="type-body-sm font-semibold text-text">current</span>{/if}
 		{#if was}<span class="type-body-sm text-text-muted">{was}</span>{/if}
-		<span class="flex-1"></span>
-		<span class="type-body-sm shrink-0 text-text-muted" title={exactTime(r.created)}>{relativeTime(r.created, now)}</span>
-		{#if pods}<span class="type-body-sm shrink-0 font-semibold text-text">{pods}</span>{/if}
+		{#if pods}<span class="type-body-sm font-semibold text-text">{pods}</span>{/if}
+		<!-- The time last, right-aligned on every row: one column down the list. -->
+		<span class="type-body-sm ml-auto shrink-0 pl-2 text-text-muted" title={exactTime(r.created)} data-time
+			>{relativeTime(r.created, now)}</span
+		>
 	</span>
 	<span class="type-data-sm block min-w-0 pl-4.5 break-words text-text-muted" data-summary>
 		{#each summaryLine(r) as part, i (i)}
@@ -94,7 +129,10 @@
 		{/each}
 	</span>
 	{#if r.change_cause}
-		<span class="type-body-sm block min-w-0 pl-4.5 break-words text-text-muted" data-cause>"{r.change_cause}"</span>
+		<!-- Two lines at most in the row; the comparison shows it whole. -->
+		<span class="type-body-sm line-clamp-2 min-w-0 pl-4.5 break-words text-text-muted" title={r.change_cause} data-cause
+			>"{r.change_cause}"</span
+		>
 	{/if}
 {/snippet}
 
@@ -114,7 +152,7 @@
 		{#if revisions.length === 0}
 			<p class="type-body-sm text-text-muted">No revision is recorded for this deployment yet.</p>
 		{:else}
-			<div class="flex flex-col gap-0.5">
+			<div class="flex flex-col gap-0.5" bind:this={list}>
 				{#each shown as r (r.revision)}
 					{#if single}
 						<div class="{PANEL_CARD} flex flex-col gap-0.5 px-3 py-2" data-revision={r.revision}>
@@ -134,7 +172,10 @@
 				{/each}
 			</div>
 			{#if hidden > 0}
-				<Button variant="text" size="inline" class="mt-1" onclick={() => (expanded = true)}>Show {hidden} older</Button>
+				<!-- The words line up with the cards' edge; the pill reaches out past it. -->
+				<div class="mt-1 -ml-3.5">
+					<Button variant="text" size="inline" onclick={() => void showOlder()}>Show {hidden} older</Button>
+				</div>
 			{/if}
 			<p class="type-body-sm mt-2 text-text-muted" data-history-note>
 				{single ? ONLY_CURRENT : historyNote(history)}

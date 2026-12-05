@@ -6,7 +6,7 @@ vi.mock("#lib/tauri.ts", () => ({
 }));
 
 import { compareRevisions, deploymentHistory, type DeploymentHistory, type RevisionComparison, type RevisionInfo } from "#lib/tauri.ts";
-import { rolloutHistory } from "./rolloutHistory.svelte";
+import { HISTORY_REFRESH_MS, rolloutHistory } from "./rolloutHistory.svelte";
 import { app } from "./app.svelte";
 
 const KC = "/home/u/.kube/config";
@@ -109,6 +109,7 @@ describe("rolloutHistory: the history of the panel's deployment", () => {
     late.resolve(HISTORY);
     await load;
     expect(rolloutHistory.history).toBeNull();
+    expect(rolloutHistory.loading).toBe(false);
   });
 
   it("drops an answer that lands while a switch to another cluster runs", async () => {
@@ -119,6 +120,43 @@ describe("rolloutHistory: the history of the panel's deployment", () => {
     late.resolve(HISTORY);
     await load;
     expect(rolloutHistory.history).toBeNull();
+  });
+
+  it("reads again by itself once a switch is cancelled, after dropping the answer that landed during it", async () => {
+    const late = deferred<DeploymentHistory>();
+    history.mockReturnValueOnce(late.promise);
+    const load = rolloutHistory.show(API);
+    app.connecting = "staging";
+    late.resolve(HISTORY);
+    await load;
+    expect(rolloutHistory.history).toBeNull();
+    // Not stuck loading: Retry and the next show() are not refused.
+    expect(rolloutHistory.loading).toBe(false);
+    // The panel shows the deployment again while the switch runs: nothing is read yet.
+    await rolloutHistory.show(API);
+    expect(history).toHaveBeenCalledTimes(1);
+    // Cancel: the switch ends on the same cluster, and the section shows it again.
+    app.connecting = null;
+    history.mockResolvedValueOnce(HISTORY);
+    await rolloutHistory.show(API);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(rolloutHistory.history).toEqual(HISTORY);
+  });
+
+  it("reads again after a context write that failed, the error dropped the same way", async () => {
+    const late = deferred<DeploymentHistory>();
+    history.mockReturnValueOnce(late.promise);
+    const load = rolloutHistory.show(API);
+    app.connecting = "staging";
+    late.reject(new Error("connection refused"));
+    await load;
+    expect(rolloutHistory.error).toBeNull();
+    expect(rolloutHistory.loading).toBe(false);
+    // The write failed: the switch gives up, the cluster never changed.
+    app.connecting = null;
+    history.mockResolvedValueOnce(HISTORY);
+    await rolloutHistory.show(API);
+    expect(rolloutHistory.history).toEqual(HISTORY);
   });
 
   it("drops an answer that lands after a namespace switch", async () => {
@@ -254,9 +292,95 @@ describe("rolloutHistory: a revision opened", () => {
     expect(rolloutHistory.comparison).toBeNull();
   });
 
+  it("compares again after a switch that was cancelled while the comparison ran", async () => {
+    const late = deferred<RevisionComparison>();
+    compare.mockReturnValueOnce(late.promise);
+    const load = rolloutHistory.openRevision(5);
+    app.connecting = "staging";
+    late.resolve(COMPARISON);
+    await load;
+    expect(rolloutHistory.comparison).toBeNull();
+    expect(rolloutHistory.comparisonLoading).toBe(false);
+    app.connecting = null;
+    history.mockResolvedValueOnce(HISTORY);
+    compare.mockResolvedValueOnce(COMPARISON);
+    await rolloutHistory.show(API);
+    await vi.waitFor(() => expect(rolloutHistory.comparison).toEqual(COMPARISON));
+    expect(rolloutHistory.opened?.opened).toBe(5);
+  });
+
+  it("compares again with the new current revision when a read brings one", async () => {
+    compare.mockResolvedValueOnce(COMPARISON);
+    await rolloutHistory.openRevision(5);
+    const eight: DeploymentHistory = {
+      ...HISTORY,
+      revisions: [revision(8, true), ...HISTORY.revisions.map((r) => ({ ...r, current: false }))],
+    };
+    history.mockResolvedValueOnce(eight);
+    compare.mockResolvedValueOnce({ ...COMPARISON, to: 8 });
+    await rolloutHistory.show({ ...API, revision: 8 });
+    await vi.waitFor(() => expect(rolloutHistory.comparison?.to).toBe(8));
+    expect(compare).toHaveBeenLastCalledWith(KC, "default", "api", 5, 8, "prod");
+    expect(rolloutHistory.opened).toEqual({ opened: 5, from: 5, to: 8, relation: "current" });
+  });
+
+  it("keeps the comparison when a read changes nothing it compares", async () => {
+    compare.mockResolvedValueOnce(COMPARISON);
+    await rolloutHistory.openRevision(5);
+    history.mockResolvedValueOnce({ ...HISTORY });
+    rolloutHistory.refreshSoon();
+    await rolloutHistory.retry();
+    expect(compare).toHaveBeenCalledTimes(1);
+  });
+
   it("opens nothing for a revision without anything to compare with", async () => {
     await rolloutHistory.openRevision(3);
     expect(compare).not.toHaveBeenCalled();
     expect(rolloutHistory.opened).toBeNull();
+  });
+});
+
+describe("rolloutHistory: the pods an older revision still runs", () => {
+  const draining: DeploymentHistory = {
+    ...HISTORY,
+    revisions: [revision(7, true), { ...revision(6), replicas: 2, ready_replicas: 2 }, revision(5)],
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads again once the rollout settles for a moment, the last change only", async () => {
+    history.mockResolvedValueOnce(draining);
+    await rolloutHistory.show(API);
+    history.mockResolvedValue(HISTORY);
+    rolloutHistory.refreshSoon();
+    vi.advanceTimersByTime(HISTORY_REFRESH_MS / 2);
+    rolloutHistory.refreshSoon();
+    vi.advanceTimersByTime(HISTORY_REFRESH_MS - 1);
+    expect(history).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(history).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(rolloutHistory.history).toEqual(HISTORY));
+  });
+
+  it("stops once no older revision runs pods", async () => {
+    history.mockResolvedValueOnce(HISTORY);
+    await rolloutHistory.show(API);
+    rolloutHistory.refreshSoon();
+    vi.advanceTimersByTime(HISTORY_REFRESH_MS * 2);
+    expect(history).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets a pending read when the panel closes", async () => {
+    history.mockResolvedValueOnce(draining);
+    await rolloutHistory.show(API);
+    rolloutHistory.refreshSoon();
+    rolloutHistory.close();
+    vi.advanceTimersByTime(HISTORY_REFRESH_MS * 2);
+    expect(history).toHaveBeenCalledTimes(1);
   });
 });

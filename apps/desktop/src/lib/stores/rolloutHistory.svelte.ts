@@ -2,8 +2,11 @@
  * The rollout history of the deployment the panel shows (#663 §3.1, §7.2),
  * and the revision opened from it (§3.2). Bound to the cluster it was read
  * on (#685): an answer that lands after a cluster or namespace switch, after
- * the panel closed or after another deployment was shown, is dropped. The
- * history is read again when the deployment's revision changes.
+ * the panel closed or after another deployment was shown, is dropped. One
+ * dropped while a switch runs is asked again once the switch ends on the same
+ * cluster (Cancel, a context write that failed). The history is read again
+ * when the deployment's revision changes, and while an older revision still
+ * runs pods, once the rollout's numbers settle (HISTORY_REFRESH_MS).
  */
 
 import { compareRevisions, deploymentHistory, type DeploymentHistory, type RevisionComparison } from "#lib/tauri.ts";
@@ -22,6 +25,9 @@ export interface HistorySubject {
    */
   revision?: number | null;
 }
+
+/** Quiet time after the last change of a draining rollout before the history is read again. */
+export const HISTORY_REFRESH_MS = 1_000;
 
 class RolloutHistoryStore {
   history = $state.raw<DeploymentHistory | null>(null);
@@ -47,6 +53,12 @@ class RolloutHistoryStore {
   #seq = 0;
   /** Bumped by every comparison, close of the modal and close of the panel. */
   #compareSeq = 0;
+  /**
+   * An answer was dropped while a switch ran, the cluster still the same: the
+   * next show() on it, once the switch is over, asks again.
+   */
+  #stale = false;
+  #refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** The cluster the history was read on: the modal's header names it. */
   get cluster(): string | null {
@@ -75,6 +87,12 @@ class RolloutHistoryStore {
       this.#key = key;
       this.#ref = ref;
       this.#filter = app.namespace;
+    } else if (this.#stale) {
+      // Asked again once the switch is over; until then nothing would land.
+      if (!onScreen(ref)) return;
+      this.#stale = false;
+      // A comparison dropped with it is asked again too.
+      if (this.opened !== null && this.comparison === null && !this.comparisonLoading) void this.#compare();
     } else if (subject.revision === this.#revision && (this.history !== null || this.loading || this.error !== null)) {
       return;
     }
@@ -95,9 +113,31 @@ class RolloutHistoryStore {
     await this.#read();
   }
 
+  /** Older revisions still run pods: the "N pods running" of their rows moves with the rollout. */
+  get draining(): boolean {
+    return this.history?.revisions.some((r) => !r.current && r.replicas > 0) ?? false;
+  }
+
+  /**
+   * The deployment's rollout moved: while an older revision still runs pods,
+   * read the history again once the numbers stay put for HISTORY_REFRESH_MS
+   * (the last change wins). Nothing once no older revision runs pods.
+   */
+  refreshSoon(): void {
+    if (!this.draining) return;
+    if (this.#refreshTimer !== null) clearTimeout(this.#refreshTimer);
+    this.#refreshTimer = setTimeout(() => {
+      this.#refreshTimer = null;
+      if (this.draining && !this.loading) void this.#read();
+    }, HISTORY_REFRESH_MS);
+  }
+
   /** The panel closed: drop everything, and any answer still on its way. */
   close(): void {
     ++this.#seq;
+    if (this.#refreshTimer !== null) clearTimeout(this.#refreshTimer);
+    this.#refreshTimer = null;
+    this.#stale = false;
     this.closeRevision();
     this.history = null;
     this.error = null;
@@ -146,16 +186,41 @@ class RolloutHistoryStore {
     const seq = ++this.#seq;
     this.loading = true;
     this.error = null;
+    let history: DeploymentHistory | null = null;
+    let error: string | null = null;
     try {
-      const history = await deploymentHistory(ref.kubeconfig, subject.namespace, subject.name, ref.cluster);
-      if (seq !== this.#seq || !this.#inPlace(ref)) return;
-      this.history = history;
+      history = await deploymentHistory(ref.kubeconfig, subject.namespace, subject.name, ref.cluster);
     } catch (e) {
-      if (seq !== this.#seq || !this.#inPlace(ref)) return;
-      this.history = null;
-      this.error = errorMessage(e);
+      error = errorMessage(e);
     }
+    if (seq !== this.#seq) return;
     this.loading = false;
+    if (!this.#inPlace(ref)) {
+      // A switch runs, or the filter changed: nothing of it lands, and the
+      // next show() asks again instead of waiting for this read.
+      this.#stale = true;
+      return;
+    }
+    this.history = history;
+    this.error = error;
+    if (history !== null) this.#followCurrent(history);
+  }
+
+  /**
+   * A read changed what the open comparison compares (a new current revision):
+   * compare again, the modal open; closed when its revision is no longer kept.
+   */
+  #followCurrent(history: DeploymentHistory): void {
+    const opened = this.opened;
+    if (opened === null) return;
+    const target = comparisonTarget(history, opened.opened);
+    if (target === null) {
+      this.closeRevision();
+      return;
+    }
+    if (target.from === opened.from && target.to === opened.to && target.relation === opened.relation) return;
+    this.opened = target;
+    void this.#compare();
   }
 
   async #compare(): Promise<void> {
@@ -166,8 +231,10 @@ class RolloutHistoryStore {
     const seq = ++this.#compareSeq;
     this.comparisonLoading = true;
     this.comparisonError = null;
+    let comparison: RevisionComparison | null = null;
+    let error: string | null = null;
     try {
-      const comparison = await compareRevisions(
+      comparison = await compareRevisions(
         ref.kubeconfig,
         subject.namespace,
         subject.name,
@@ -175,14 +242,19 @@ class RolloutHistoryStore {
         target.to,
         ref.cluster,
       );
-      if (seq !== this.#compareSeq || !this.#inPlace(ref)) return;
-      this.comparison = comparison;
     } catch (e) {
-      if (seq !== this.#compareSeq || !this.#inPlace(ref)) return;
-      this.comparison = null;
-      this.comparisonError = errorMessage(e);
+      error = errorMessage(e);
     }
+    if (seq !== this.#compareSeq) return;
     this.comparisonLoading = false;
+    if (!this.#inPlace(ref)) {
+      // Asked again with the history, once the switch is over.
+      this.comparison = null;
+      this.#stale = true;
+      return;
+    }
+    this.comparison = comparison;
+    this.comparisonError = error;
   }
 }
 

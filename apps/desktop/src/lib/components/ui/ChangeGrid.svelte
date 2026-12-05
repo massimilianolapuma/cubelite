@@ -16,7 +16,8 @@
 		label?: string;
 		/**
 		 * Values that can be long (image references, an environment variable's
-		 * reference) wrap in the last column; short ones (amounts) keep to one line.
+		 * reference) wrap in the last column, and a label longer than 16rem wraps
+		 * in its own; short ones (amounts) keep to one line.
 		 */
 		wrap?: boolean;
 	} = $props();
@@ -29,7 +30,7 @@
 	role="list"
 	aria-label={label}
 	class="grid gap-x-3 gap-y-1 {wrap
-		? 'grid-cols-[minmax(0,max-content)_max-content_minmax(0,1fr)]'
+		? 'grid-cols-[minmax(0,max-content)_fit-content(16rem)_minmax(0,1fr)]'
 		: 'grid-cols-[minmax(0,1fr)_max-content_max-content]'}"
 >
 	{#each rows as row (row.key)}
@@ -40,7 +41,9 @@
 			{#if row.unchanged}
 				<span class="type-body-sm col-span-2 text-text-muted">(unchanged)</span>
 			{:else}
-				<span class="type-body-sm text-text-muted">{row.label}</span>
+				<!-- In wrap mode a long label (an environment variable's name) wraps at 16rem:
+				     the values beside it keep their room. -->
+				<span class="type-body-sm text-text-muted {wrap ? 'min-w-0 wrap-anywhere' : ''}">{row.label}</span>
 				<span class="type-data-sm text-text {wrap ? 'min-w-0 break-words' : 'whitespace-nowrap'}">
 					{row.before ?? EMPTY} → <span class="font-semibold">{row.after ?? EMPTY}</span>
 				</span>
