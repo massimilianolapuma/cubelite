@@ -1,6 +1,6 @@
 # A Deployment's rollout history, and rollback to an earlier revision — design (#663)
 
-Status: for approval · 2026-12-05 · desktop and core · issue #663
+Status: approved by the user, 2026-12-05 · desktop and core · issue #663
 
 ## 1. Intent
 
