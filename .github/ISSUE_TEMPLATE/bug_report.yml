@@ -1,0 +1,92 @@
+name: Bug report
+description: Something in CubeLite does not work as it should.
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Before you paste logs or YAML, **remove tokens, certificates, keys and Secret values**: this issue is public.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+      placeholder: Switching to a second cluster leaves the Pods list empty, though `kubectl get pods` lists them.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the Pods list on cluster A
+        2. Press Ctrl+2 to switch to cluster B
+        3. …
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where
+      options:
+        - Cluster list, switching or connection
+        - Resource lists or details
+        - Logs, shell or port-forward
+        - Secrets or ConfigMaps
+        - Editing or applying YAML
+        - Preferences or kubeconfig files
+        - Installing or updating
+        - Somewhere else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CubeLite version
+      description: The release you installed, as named on the Releases page.
+      placeholder: "0.12.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      placeholder: macOS 15.2, Windows 11 24H2, Ubuntu 24.04…
+  - type: dropdown
+    id: cluster
+    attributes:
+      label: Kind of cluster
+      description: If the bug is about one cluster.
+      options:
+        - AKS
+        - EKS
+        - GKE
+        - OpenShift
+        - k3s, kind, minikube or another local cluster
+        - Other
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: An error message, a screenshot, or what the app logged. Nothing secret.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send
+      options:
+        - label: I searched the open issues and this one is not there yet.
+          required: true
+        - label: What I pasted holds no token, certificate, key or Secret value.
+          required: true
