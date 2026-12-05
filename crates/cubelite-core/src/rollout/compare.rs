@@ -61,6 +61,23 @@ pub fn compare_templates(before: &Value, after: &Value) -> Compared {
     for (list, init) in CONTAINER_LISTS {
         let old = containers(before_spec, list);
         let new = containers(after_spec, list);
+        // The containers' order, which no container of its own shows.
+        let order = |list: &[(String, &Value)], other: &[(String, &Value)]| -> Vec<Value> {
+            list.iter()
+                .filter(|(n, _)| other.iter().any(|(m, _)| m == n))
+                .map(|(n, _)| Value::String(n.clone()))
+                .collect()
+        };
+        let (old_order, new_order) = (order(&old, &new), order(&new, &old));
+        if old_order != new_order {
+            out.other_fields += 1;
+            push_hunks(
+                &mut out.hunks,
+                &format!("spec.template.spec.{list} (order)"),
+                Some(&Value::Sequence(old_order)),
+                Some(&Value::Sequence(new_order)),
+            );
+        }
         for name in union(
             new.iter().map(|(n, _)| n.as_str()),
             old.iter().map(|(n, _)| n.as_str()),
@@ -71,9 +88,18 @@ pub fn compare_templates(before: &Value, after: &Value) -> Compared {
                 name: name.to_string(),
                 init,
             });
+            let rows_from = out.changes.len();
             compare_container(&mut out, name, init, b, a);
+            // A difference of a row key the rows do not show whole stays in the YAML.
+            let kept = match (b, a) {
+                (Some(b), Some(a)) => unshown_keys(b, a, &out.changes[rows_from..]),
+                _ => Vec::new(),
+            };
             let path = format!("spec.template.spec.{list}[{name}]");
-            let (b_rest, a_rest) = (b.map(without_rows), a.map(without_rows));
+            let (b_rest, a_rest) = (
+                b.map(|c| without_rows(c, &kept)),
+                a.map(|c| without_rows(c, &kept)),
+            );
             if b_rest != a_rest {
                 push_hunks(&mut out.hunks, &path, b_rest.as_ref(), a_rest.as_ref());
             }
@@ -147,6 +173,12 @@ pub fn compare_templates(before: &Value, after: &Value) -> Compared {
         }
     }
 
+    // Whatever else differs (a container without a name): never "the same".
+    if out.changes.is_empty() && out.hunks.is_empty() && before != after {
+        out.other_fields += 1;
+        push_hunks(&mut out.hunks, "spec.template", Some(before), Some(after));
+    }
+
     // Hunks in path order: metadata, then the spec, as a YAML reads.
     out.hunks.sort_by_key(|h| path_rank(&h.path));
     out
@@ -156,9 +188,9 @@ pub fn compare_templates(before: &Value, after: &Value) -> Compared {
 fn path_rank(path: &str) -> u8 {
     if path.starts_with("spec.template.metadata.") {
         0
-    } else if path.starts_with("spec.template.spec.containers[") {
+    } else if path.starts_with("spec.template.spec.containers") {
         1
-    } else if path.starts_with("spec.template.spec.initContainers[") {
+    } else if path.starts_with("spec.template.spec.initContainers") {
         2
     } else {
         3
@@ -228,13 +260,124 @@ fn differing_keys(before: Option<&Value>, after: Option<&Value>) -> Vec<String> 
         .collect()
 }
 
-/// A container without the keys shown as rows.
-fn without_rows(container: &Value) -> Value {
+/// A container without the keys shown as rows, except those in `keep`.
+fn without_rows(container: &Value, keep: &[&str]) -> Value {
     let mut rest: Mapping = container.as_mapping().cloned().unwrap_or_default();
     for key in ROW_KEYS {
-        rest.shift_remove(key);
+        if !keep.contains(&key) {
+            rest.shift_remove(key);
+        }
     }
     Value::Mapping(rest)
+}
+
+/// The kind of row a row key of a container gives.
+fn row_kind(key: &str) -> ChangeKind {
+    match key {
+        "image" => ChangeKind::Image,
+        "env" => ChangeKind::Env,
+        "resources" => ChangeKind::Resources,
+        "ports" => ChangeKind::Ports,
+        "command" => ChangeKind::Command,
+        _ => ChangeKind::Args,
+    }
+}
+
+/// The row keys of a container whose difference the rows (`rows`, this
+/// container's) do not show whole: they stay in its YAML, so a difference is
+/// never silent. A host port, a resource claim, the order of the variables or
+/// a repeated name, a field a row does not read (`optional: false`).
+fn unshown_keys(before: &Value, after: &Value, rows: &[FieldChange]) -> Vec<&'static str> {
+    ROW_KEYS
+        .into_iter()
+        .filter(|key| {
+            let (b, a) = (before.get(*key), after.get(*key));
+            if b == a {
+                return false;
+            }
+            let kind = row_kind(key);
+            let shown = rows.iter().any(|r| r.kind == kind);
+            !shown
+                || match *key {
+                    "resources" => {
+                        let rest =
+                            |v: Option<&Value>| v.map(|v| without_keys(v, &["requests", "limits"]));
+                        rest(b) != rest(a)
+                    }
+                    "ports" => port_extras(b) != port_extras(a),
+                    "env" => !env_shown(b, a, rows),
+                    _ => false,
+                }
+        })
+        .collect()
+}
+
+/// A mapping without `keys`.
+fn without_keys(value: &Value, keys: &[&str]) -> Value {
+    let mut rest: Mapping = value.as_mapping().cloned().unwrap_or_default();
+    for key in keys {
+        rest.shift_remove(*key);
+    }
+    Value::Mapping(rest)
+}
+
+/// What each port has beyond what the ports row reads (`hostPort`, `hostIP`).
+fn port_extras(ports: Option<&Value>) -> Vec<Value> {
+    ports
+        .and_then(Value::as_sequence)
+        .map(|items| {
+            items
+                .iter()
+                .map(|p| without_keys(p, &["name", "containerPort", "protocol"]))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The rows show the whole difference of two `env` lists: no repeated name,
+/// the variables both have in the same order, and each of them that differs
+/// has its row.
+fn env_shown(before: Option<&Value>, after: Option<&Value>, rows: &[FieldChange]) -> bool {
+    let vars = |v: Option<&Value>| -> Vec<(String, Value)> {
+        v.and_then(Value::as_sequence)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|i| {
+                        let name = i.get("name").and_then(Value::as_str).unwrap_or_default();
+                        (name.to_string(), i.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (b, a) = (vars(before), vars(after));
+    let unique = |list: &[(String, Value)]| {
+        list.iter()
+            .enumerate()
+            .all(|(i, (n, _))| !list[..i].iter().any(|(m, _)| m == n))
+    };
+    if !unique(&b) || !unique(&a) {
+        return false;
+    }
+    let common = |list: &[(String, Value)], other: &[(String, Value)]| -> Vec<String> {
+        list.iter()
+            .filter(|(n, _)| other.iter().any(|(m, _)| m == n))
+            .map(|(n, _)| n.clone())
+            .collect()
+    };
+    if common(&b, &a) != common(&a, &b) {
+        return false;
+    }
+    b.iter()
+        .all(|(name, item)| match a.iter().find(|(m, _)| m == name) {
+            Some((_, other)) if other != item => {
+                let label = format!("Env {name}");
+                rows.iter()
+                    .any(|r| r.kind == ChangeKind::Env && r.label == label)
+            }
+            _ => true,
+        })
 }
 
 /// The YAML of a value; empty for none.
@@ -842,6 +985,167 @@ mod tests {
             .all(|h| h.path == "spec.template.metadata.annotations"));
         assert_eq!(hunks[0].lines.len(), 2 + 3);
         assert_eq!(hunks[1].lines.len(), 3 + 2);
+    }
+
+    /// The keys of api's container hunk, from its `+` and `-` lines.
+    fn container_hunk(compared: &Compared) -> Vec<String> {
+        compared
+            .hunks
+            .iter()
+            .filter(|h| h.path == "spec.template.spec.containers[api]")
+            .flat_map(|h| h.lines.iter())
+            .filter(|l| l.op != DiffOp::Context)
+            .map(|l| l.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_host_port_alone_is_kept_in_the_yaml() {
+        let port = |host: u16| json!([{ "name": "api", "image": "a", "ports": [{ "containerPort": 8080, "hostPort": host }] }]);
+        let compared = compare_templates(
+            &template(port(80), json!({})),
+            &template(port(81), json!({})),
+        );
+        assert_eq!(compared.changes, vec![]);
+        assert_eq!(compared.other_fields, 1);
+        let lines = container_hunk(&compared);
+        assert!(
+            lines.iter().any(|l| l.contains("hostPort: 80")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("hostPort: 81")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_host_ip_beside_a_port_row_is_kept_too() {
+        let before = template(
+            json!([{ "name": "api", "image": "a", "ports": [{ "containerPort": 8080 }, { "containerPort": 9090, "hostIP": "10.0.0.1" }] }]),
+            json!({}),
+        );
+        let after = template(
+            json!([{ "name": "api", "image": "a", "ports": [{ "containerPort": 8081 }, { "containerPort": 9090, "hostIP": "10.0.0.2" }] }]),
+            json!({}),
+        );
+        let compared = compare_templates(&before, &after);
+        assert_eq!(compared.changes.len(), 1);
+        assert_eq!(compared.changes[0].kind, ChangeKind::Ports);
+        assert!(container_hunk(&compared)
+            .iter()
+            .any(|l| l.contains("10.0.0.2")));
+    }
+
+    #[test]
+    fn resource_claims_are_kept_in_the_yaml() {
+        let claims = |name: &str| json!([{ "name": "api", "image": "a", "resources": { "limits": { "memory": "1Gi" }, "claims": [{ "name": name }] } }]);
+        let compared = compare_templates(
+            &template(claims("gpu-a"), json!({})),
+            &template(claims("gpu-b"), json!({})),
+        );
+        assert_eq!(compared.changes, vec![]);
+        assert_eq!(compared.other_fields, 1);
+        assert!(container_hunk(&compared)
+            .iter()
+            .any(|l| l.contains("gpu-b")));
+    }
+
+    #[test]
+    fn env_order_and_a_repeated_name_are_kept_in_the_yaml() {
+        let env = |vars: serde_json::Value| {
+            template(
+                json!([{ "name": "api", "image": "a", "env": vars }]),
+                json!({}),
+            )
+        };
+        let a = json!({ "name": "A", "value": "1" });
+        let b = json!({ "name": "B", "value": "2" });
+
+        let reordered = compare_templates(&env(json!([a, b])), &env(json!([b, a])));
+        assert_eq!(reordered.changes, vec![]);
+        assert_eq!(reordered.other_fields, 1);
+        assert!(!container_hunk(&reordered).is_empty());
+
+        // Kubernetes uses the last of a repeated name: the row shows the first.
+        let repeated = compare_templates(
+            &env(json!([a, { "name": "A", "value": "x" }])),
+            &env(json!([a, { "name": "A", "value": "y" }])),
+        );
+        assert_eq!(repeated.changes, vec![]);
+        assert!(container_hunk(&repeated)
+            .iter()
+            .any(|l| l.contains("value: y")));
+
+        // A row for one variable does not hide the reordering of the others.
+        let both = compare_templates(
+            &env(json!([a, b, { "name": "C", "value": "3" }])),
+            &env(json!([b, a, { "name": "C", "value": "4" }])),
+        );
+        assert_eq!(both.changes.len(), 1);
+        assert!(!container_hunk(&both).is_empty());
+    }
+
+    #[test]
+    fn a_variable_read_from_a_secret_is_kept_by_reference_only() {
+        let env = |optional: Option<bool>| {
+            let mut key = json!({ "name": "api-credentials", "key": "API_KEY" });
+            if let Some(o) = optional {
+                key["optional"] = json!(o);
+            }
+            template(
+                json!([{ "name": "api", "image": "a", "env": [{ "name": "API_KEY", "valueFrom": { "secretKeyRef": key } }] }]),
+                json!({}),
+            )
+        };
+        // `optional: false` reads as no flag in the row: the YAML says it.
+        let compared = compare_templates(&env(None), &env(Some(false)));
+        assert_eq!(compared.changes, vec![]);
+        let lines = container_hunk(&compared);
+        assert!(
+            lines.iter().any(|l| l.contains("optional: false")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn differences_the_rows_show_whole_stay_out_of_the_yaml() {
+        let before = template(
+            json!([{ "name": "api", "image": "a", "env": [{ "name": "A", "value": "1" }], "resources": { "limits": { "memory": "1Gi" } }, "ports": [{ "containerPort": 80 }] }]),
+            json!({}),
+        );
+        let after = template(
+            json!([{ "name": "api", "image": "b", "env": [{ "name": "A", "value": "2" }], "resources": { "limits": { "memory": "2Gi" } }, "ports": [{ "containerPort": 81 }] }]),
+            json!({}),
+        );
+        let compared = compare_templates(&before, &after);
+        assert_eq!(compared.changes.len(), 4);
+        assert_eq!(compared.hunks, vec![]);
+        assert_eq!(compared.other_fields, 0);
+    }
+
+    #[test]
+    fn templates_that_differ_always_show_a_difference() {
+        // The order of the containers: no row, no key of theirs differs.
+        let api = json!({ "name": "api", "image": "a" });
+        let envoy = json!({ "name": "envoy", "image": "e" });
+        let compared = compare_templates(
+            &template(json!([api, envoy]), json!({})),
+            &template(json!([envoy, api]), json!({})),
+        );
+        assert_eq!(compared.changes, vec![]);
+        assert_eq!(compared.hunks.len(), 1);
+        assert_eq!(
+            compared.hunks[0].path,
+            "spec.template.spec.containers (order)"
+        );
+        assert_eq!(compared.other_fields, 1);
+
+        // A container without a name is no container of the comparison.
+        let unnamed = |image: &str| template(json!([{ "image": image }]), json!({}));
+        let compared = compare_templates(&unnamed("a"), &unnamed("b"));
+        assert_eq!(compared.hunks.len(), 1);
+        assert_eq!(compared.hunks[0].path, "spec.template");
     }
 
     #[test]
