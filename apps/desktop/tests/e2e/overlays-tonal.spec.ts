@@ -545,3 +545,14 @@ for (const theme of ["dark", "light"] as const) {
     });
   }
 }
+
+test("Preferences names the installed version above the update row, as selectable text (#721)", async ({ page }) => {
+  await boot(page);
+  await page.getByLabel("Preferences").click();
+  const region = page.getByRole("region", { name: "Updates" });
+  const line = region.getByText("CubeLite 0.12.0 installed");
+  await expect(line).toBeVisible();
+  await expect(line).toHaveCSS("user-select", "text");
+  await line.scrollIntoViewIfNeeded();
+  if (process.env.SHOT_721) await region.screenshot({ path: process.env.SHOT_721 });
+});

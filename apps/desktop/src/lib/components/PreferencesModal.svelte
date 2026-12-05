@@ -76,6 +76,8 @@
 	});
 
 	let updateChecked = $state(false);
+	// The version shown above the update row, so a bug report can name it (#721).
+	void updater.loadInstalled();
 
 	async function checkForUpdates() {
 		updateChecked = true;
@@ -412,6 +414,10 @@
 
 		<section class={group} aria-labelledby="prefs-updates">
 			<h3 id="prefs-updates" class={groupHeading}>Updates</h3>
+			<!-- Outside the live region: opening Preferences does not announce it. -->
+			{#if updater.installed}
+				<p class="type-body-sm -mt-2 select-text text-text-muted">CubeLite {updater.installed} installed</p>
+			{/if}
 			<!-- The action first, its outcome beside it: the row reads left to right. -->
 			<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
 				{#if updater.status === 'available' || updater.status === 'downloading' || updater.status === 'ready'}

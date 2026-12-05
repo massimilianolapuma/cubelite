@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockCheck, mockRelaunch } = vi.hoisted(() => ({
+const { mockCheck, mockRelaunch, mockGetVersion } = vi.hoisted(() => ({
   mockCheck: vi.fn(),
   mockRelaunch: vi.fn(async () => {}),
+  mockGetVersion: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/plugin-updater", () => ({
@@ -10,6 +11,9 @@ vi.mock("@tauri-apps/plugin-updater", () => ({
 }));
 vi.mock("@tauri-apps/plugin-process", () => ({
   relaunch: mockRelaunch,
+}));
+vi.mock("@tauri-apps/api/app", () => ({
+  getVersion: mockGetVersion,
 }));
 
 import { updater } from "./updater.svelte";
@@ -231,5 +235,37 @@ describe("updater.dismiss", () => {
     expect(updater.status).toBe("idle");
     expect(updater.version).toBeNull();
     expect(updater.error).toBeNull();
+  });
+});
+
+describe("updater.loadInstalled (#721)", () => {
+  beforeEach(() => {
+    updater.installed = null;
+  });
+
+  it("reads the installed version once", async () => {
+    mockGetVersion.mockResolvedValue("0.12.0");
+    await updater.loadInstalled();
+    await updater.loadInstalled();
+    expect(updater.installed).toBe("0.12.0");
+    expect(mockGetVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays unknown when the version cannot be read, and asks again next time", async () => {
+    mockGetVersion.mockRejectedValueOnce(new Error("no app plugin"));
+    await updater.loadInstalled();
+    expect(updater.installed).toBeNull();
+    mockGetVersion.mockResolvedValueOnce("0.12.0");
+    await updater.loadInstalled();
+    expect(updater.installed).toBe("0.12.0");
+  });
+
+  it("is not cleared by a check, a failed check or a dismiss", async () => {
+    mockGetVersion.mockResolvedValue("0.12.0");
+    await updater.loadInstalled();
+    mockCheck.mockRejectedValueOnce(new Error("offline"));
+    await updater.checkForUpdates(false);
+    updater.dismiss();
+    expect(updater.installed).toBe("0.12.0");
   });
 });

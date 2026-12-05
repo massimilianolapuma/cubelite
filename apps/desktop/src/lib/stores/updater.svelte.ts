@@ -7,6 +7,7 @@
  */
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { getVersion } from "@tauri-apps/api/app";
 import { errorMessage } from "#lib/errors.ts";
 
 export type UpdaterStatus = "idle" | "checking" | "available" | "downloading" | "ready" | "error";
@@ -15,6 +16,8 @@ class UpdaterStore {
   status = $state<UpdaterStatus>("idle");
   version = $state<string | null>(null);
   error = $state<string | null>(null);
+  /** The version running now, from tauri.conf.json; null until read (#721). */
+  installed = $state<string | null>(null);
 
   #update: Update | null = null;
   #checking = false;
@@ -26,6 +29,19 @@ class UpdaterStore {
    * the download resolves, silently reviving an update the user declined.
    */
   #generation = 0;
+
+  /**
+   * Read the installed version once. A failure leaves it unknown, and the
+   * next call asks again; nothing is shown in the meantime.
+   */
+  async loadInstalled(): Promise<void> {
+    if (this.installed !== null) return;
+    try {
+      this.installed = await getVersion();
+    } catch {
+      // Unknown: Preferences shows no version line.
+    }
+  }
 
   /**
    * Check for an update. `silent` gates how a failure surfaces: a startup
