@@ -3,3 +3,6 @@ contact_links:
   - name: User guide
     url: https://github.com/massimilianolapuma/cubelite/blob/main/docs/guide/README.md
     about: Installing, the first steps, the features and the FAQ.
+  - name: Report a vulnerability
+    url: https://github.com/massimilianolapuma/cubelite/security/advisories/new
+    about: Privately, not in a public issue.
