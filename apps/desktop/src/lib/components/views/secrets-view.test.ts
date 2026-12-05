@@ -281,6 +281,23 @@ describe("SecretsView (#661)", () => {
     expect(document.body).not.toHaveTextContent(VALUES.DB_PASSWORD);
   });
 
+  it("a new kubeconfig list drops shown values and closes the .env confirmation, with the same cluster on screen (#695)", async () => {
+    await renderView();
+    await fireEvent.click(within(row("DB_USER")).getByRole("button", { name: "Reveal DB_USER" }));
+    await within(row("DB_USER")).findByText(VALUES.DB_USER);
+    await fireEvent.click(screen.getByRole("button", { name: "Download api-credentials as .env" }));
+    expect(screen.getByRole("dialog", { name: "Download api-credentials as .env" })).toBeInTheDocument();
+
+    serve([apiCredentials(), helmRelease]);
+    app.kubeconfigPath = "/home/u/.kube/config:/home/u/.kube/added";
+    await vi.waitFor(() => expect(vi.mocked(tauri.listSecrets)).toHaveBeenCalledTimes(2));
+    await screen.findByRole("group", { name: "Keys of api-credentials" });
+    expect(app.activeCluster).toBe("prod");
+    expect(document.body).not.toHaveTextContent(VALUES.DB_USER);
+    expect(within(row("DB_USER")).getByRole("button", { name: "Reveal DB_USER" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("leaving the view drops the value, and an answer after it is thrown away", async () => {
     const view = await renderView();
     const late = deferred<RevealedSecretValue>();

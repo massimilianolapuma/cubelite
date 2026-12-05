@@ -272,6 +272,20 @@ describe("ConfigMapsView (#668)", () => {
     expect(document.body).not.toHaveTextContent(VALUES.FEATURE_FLAGS);
   });
 
+  it("a new kubeconfig list drops shown values, with the same cluster on screen (#695)", async () => {
+    await renderView();
+    await fireEvent.click(show("LOG_LEVEL"));
+    await within(row("LOG_LEVEL")).findByText(VALUES.LOG_LEVEL);
+
+    serve([appConfig()]);
+    app.kubeconfigPath = "/home/u/.kube/config:/home/u/.kube/added";
+    await vi.waitFor(() => expect(vi.mocked(tauri.listConfigMaps)).toHaveBeenCalledTimes(2));
+    await screen.findByRole("group", { name: "Keys of app-config" });
+    expect(app.activeCluster).toBe("prod");
+    expect(document.body).not.toHaveTextContent(VALUES.LOG_LEVEL);
+    expect(show("LOG_LEVEL")).toBeInTheDocument();
+  });
+
   it("leaving the view drops the value, and an answer after it is thrown away", async () => {
     const view = await renderView();
     await fireEvent.click(show("LOG_LEVEL"));
