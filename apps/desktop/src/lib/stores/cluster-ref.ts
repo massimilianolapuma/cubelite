@@ -26,7 +26,8 @@ export function activeClusterRef(): ClusterRef | null {
  * another one running. A switch keeps the old cluster active until its
  * context is set, but its lists are being cleared and the user has moved on.
  * The kubeconfig list is not compared: adding a file in Preferences leaves
- * the same cluster on screen.
+ * the same cluster on screen. The Secret and ConfigMap views still drop the
+ * values they show on a new list, which can repoint the context (#695).
  */
 export function onScreen(ref: ClusterRef): boolean {
   return app.activeCluster === ref.cluster && (app.connecting === null || app.connecting === ref.cluster);

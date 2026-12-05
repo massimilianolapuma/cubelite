@@ -64,8 +64,12 @@
 		copies.destroy();
 	});
 
+	// A new kubeconfig list drops what is shown too, with the same cluster on
+	// screen: it can make the active context name another cluster (#543), and
+	// values read from the old one must not stay under it (#695). Tracked here,
+	// not only through loadKind's read of the path.
 	$effect(() => {
-		void [app.namespace, app.activeCluster];
+		void [app.namespace, app.activeCluster, app.kubeconfigPath];
 		untrack(() => {
 			reveal.reset();
 			copies.reset();
