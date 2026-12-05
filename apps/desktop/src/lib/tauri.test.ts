@@ -31,6 +31,8 @@ import {
   evaluateResources,
   applyResources,
   clearResourcesOverride,
+  deploymentHistory,
+  compareRevisions,
   revealSecretValue,
   copySecretValue,
   exportSecretEnv,
@@ -775,5 +777,37 @@ describe("copyConfigMapValue (#668)", () => {
       context: null,
     });
     expect(format).toBe("base64");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A deployment's rollout history (#663)
+// ---------------------------------------------------------------------------
+
+describe("rollout history", () => {
+  it("deploymentHistory names the deployment and the context it reads from", async () => {
+    const history = { revisions: [], history_limit: 10, paused: false, resource_version: "1", without_number: 0 };
+    mockedInvoke.mockResolvedValueOnce(history);
+    const result = await deploymentHistory("/k", "default", "api", "prod");
+    expect(mockedInvoke).toHaveBeenCalledWith("deployment_history", {
+      kubeconfigPath: "/k",
+      namespace: "default",
+      name: "api",
+      context: "prod",
+    });
+    expect(result).toEqual(history);
+  });
+
+  it("compareRevisions sends both revision numbers, the opened one first", async () => {
+    mockedInvoke.mockResolvedValueOnce({ from: 5, to: 7, containers: [], changes: [], other: [] });
+    await compareRevisions("/k", "default", "api", 5, 7);
+    expect(mockedInvoke).toHaveBeenCalledWith("compare_revisions", {
+      kubeconfigPath: "/k",
+      namespace: "default",
+      name: "api",
+      from: 5,
+      to: 7,
+      context: null,
+    });
   });
 });

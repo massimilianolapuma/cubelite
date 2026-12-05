@@ -263,6 +263,12 @@ export type DeploymentInfo = {
   manager?: ManagerInfo;
   /** The active override mark; null when there is none or it is stale. */
   resources_override?: OverrideInfo | null;
+  /**
+   * The current revision (`deployment.kubernetes.io/revision`): null until the
+   * controller numbers it, absent in a payload from an older core. The
+   * history reloads when it changes.
+   */
+  revision?: number | null;
 };
 
 export type ContextInfo = {
@@ -1016,6 +1022,111 @@ export function clearResourcesOverride(
     kubeconfigPath,
     namespace,
     name,
+    context: context ?? null,
+  });
+}
+
+// --- A deployment's rollout history (deployment_history, compare_revisions; #663) ---
+
+/** One image of a revision's template; `init` for init containers, native sidecars included. */
+export type ContainerImage = { container: string; init: boolean; image: string };
+/** A container of the templates compared: regular ones first, then init ones. */
+export type ContainerRef = { name: string; init: boolean };
+export type ChangeKind = "container" | "image" | "env" | "resources" | "ports" | "command" | "args";
+/**
+ * One field of one container that differs: `before` is the older side (the
+ * revision opened), `after` the newer. Null is not set. A `valueFrom` variable
+ * reads as its reference (`secret api-credentials · API_KEY`), never a value.
+ * A `container` change is a container in one template only, its image as the values.
+ */
+export type FieldChange = {
+  container: string;
+  init: boolean;
+  kind: ChangeKind;
+  /** `Image`, `Env LOG_LEVEL`, `Memory limit`, `Ports`, `Command`, `Args`, `Container`. */
+  label: string;
+  before: string | null;
+  after: string | null;
+};
+export type DiffOp = "context" | "removed" | "added";
+export type DiffLine = { op: DiffOp; text: string };
+/** A unified YAML diff of the value at `path`, three lines of context; a path can have several. */
+export type DiffHunk = { path: string; lines: DiffLine[] };
+/** What a revision changed from the one before it. */
+export type RevisionSummary = {
+  changes: FieldChange[];
+  /** Containers whose probes changed. */
+  probes: string[];
+  /** Other fields of the template that changed. */
+  other_fields: number;
+};
+export type RevisionInfo = {
+  revision: number;
+  replica_set: string;
+  /** RFC 3339 creation time of its ReplicaSet (first creation: a rollback keeps it); empty when unknown. */
+  created: string;
+  change_cause: string | null;
+  /** Its numbers before rollbacks brought it back (`revision-history`). */
+  earlier_numbers: number[];
+  images: ContainerImage[];
+  /** Pods it runs now. */
+  replicas: number;
+  ready_replicas: number;
+  current: boolean;
+  /** Null for the oldest revision kept. */
+  summary: RevisionSummary | null;
+};
+export type DeploymentHistory = {
+  /** Newest first. */
+  revisions: RevisionInfo[];
+  /** `spec.revisionHistoryLimit`, 10 when unset. */
+  history_limit: number;
+  paused: boolean;
+  resource_version: string;
+  /** ReplicaSets it controls without a readable revision number: not listed. */
+  without_number: number;
+};
+/** Revision `from` (left of each arrow) compared with `to`. */
+export type RevisionComparison = {
+  from: number;
+  to: number;
+  /** Every container of either template, so the unchanged ones can be named. */
+  containers: ContainerRef[];
+  changes: FieldChange[];
+  /** Every other difference of the pod template, `pod-template-hash` left out. */
+  other: DiffHunk[];
+};
+
+/** The revisions of a deployment, newest first. Rejects with a message ready to show. */
+export function deploymentHistory(
+  kubeconfigPath: string,
+  namespace: string,
+  name: string,
+  context?: string,
+): Promise<DeploymentHistory> {
+  return invoke<DeploymentHistory>("deployment_history", {
+    kubeconfigPath,
+    namespace,
+    name,
+    context: context ?? null,
+  });
+}
+
+/** Revision `from` of a deployment compared with revision `to`. Rejects with a message ready to show. */
+export function compareRevisions(
+  kubeconfigPath: string,
+  namespace: string,
+  name: string,
+  from: number,
+  to: number,
+  context?: string,
+): Promise<RevisionComparison> {
+  return invoke<RevisionComparison>("compare_revisions", {
+    kubeconfigPath,
+    namespace,
+    name,
+    from,
+    to,
     context: context ?? null,
   });
 }

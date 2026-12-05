@@ -8,7 +8,10 @@ pub mod kubernetes;
 pub mod limits;
 pub mod prometheus;
 pub mod prometheus_cluster;
+pub mod rollout;
 pub mod secrets;
+#[cfg(test)]
+mod ts_parity;
 mod vault;
 mod web_ui;
 pub mod write_guard;
