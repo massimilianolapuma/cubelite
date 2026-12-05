@@ -441,12 +441,17 @@ for (const compact of [false, true]) {
     await page.getByRole("dialog", { name: "api-0" }).getByRole("button", { name: "Delete" }).click();
     const del = page.getByRole("dialog", { name: "Delete Pod" });
     expect(await tall(del.getByRole("button", { name: "Delete Pod" }))).toBe(48);
-    // The secondary action sits level with it.
-    const centre = async (name: string) => {
-      const b = (await del.getByRole("button", { name }).boundingBox())!;
-      return b.y + b.height / 2;
-    };
-    expect(Math.abs((await centre("Cancel")) - (await centre("Delete Pod")))).toBeLessThan(1);
+    // The secondary action sits level with it. The dialog pops in (a 6 px rise):
+    // read once it has landed, and both buttons in the same frame (#710).
+    await del.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)).then(() => null));
+    const offset = await del.evaluate((el) => {
+      const centre = (name: string) => {
+        const b = [...el.querySelectorAll("button")].find((x) => x.textContent?.trim() === name)!.getBoundingClientRect();
+        return b.top + b.height / 2;
+      };
+      return Math.abs(centre("Cancel") - centre("Delete Pod"));
+    });
+    expect(offset).toBeLessThan(1);
     await del.getByRole("button", { name: "Cancel" }).click();
 
     // The YAML editor's Apply is that dialog's one primary action (#632).
