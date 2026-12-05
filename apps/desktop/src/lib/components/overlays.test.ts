@@ -539,6 +539,35 @@ describe("PreferencesModal", () => {
 });
 
 describe("PreferencesModal updates", () => {
+  it("names the installed version above the update row, out of the live region (#721)", () => {
+    updater.installed = "0.12.0";
+    for (const status of ["idle", "downloading", "error"] as const) {
+      updater.status = status;
+      updater.version = status === "downloading" ? "0.13.0" : null;
+      updater.error = status === "error" ? "offline" : null;
+      try {
+        const view = render(PreferencesModal);
+        const region = screen.getByRole("region", { name: "Updates" });
+        const line = within(region).getByText("CubeLite 0.12.0 installed");
+        expect(line.closest("[aria-live]")).toBeNull();
+        expect(line).toHaveClass("select-text");
+        view.unmount();
+      } finally {
+        updater.status = "idle";
+        updater.version = null;
+        updater.error = null;
+      }
+    }
+    updater.installed = null;
+  });
+
+  it("says nothing about the installed version while it is unknown", () => {
+    updater.installed = null;
+    render(PreferencesModal);
+    const region = screen.getByRole("region", { name: "Updates" });
+    expect(region).not.toHaveTextContent("installed");
+  });
+
   it("keeps 'Install update' on its button while downloading and says so beside it", () => {
     updater.status = "downloading";
     updater.version = "0.11.0";

@@ -1178,6 +1178,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     async invoke(cmd, args) {
       if (cmd.startsWith("plugin:path|")) return "/home/test";
       if (cmd === "plugin:dialog|open") return ["/home/test/.kube/extra.yaml"];
+      if (cmd === "plugin:app|version") return "0.12.0";
       if (cmd === "plugin:event|listen") {
         const eventId = callbackId++;
         const handlers = eventListeners[args.event] ?? (eventListeners[args.event] = new Map());
