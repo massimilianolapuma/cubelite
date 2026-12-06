@@ -100,7 +100,13 @@ Metrics …
   click. While the write runs, the button is pending.
 - On success, a toast reads "aks-pool1-1 cordoned: it takes no new pods." or "aks-pool1-1
   uncordoned: it takes new pods again.", with the cluster named only when it is not on screen
-  (`elsewhere()`, #685). The list and the panel follow from the node watch.
+  (`elsewhere()`, #685).
+- There is no node watch. After the write, when its cluster is on screen and the view is Nodes,
+  the Nodes list is read again, so the list and the panel follow. About 2 s later the nodes are
+  read a second time, under the same condition: the node lifecycle controller adds or removes the
+  `node.kubernetes.io/unschedulable` taint shortly after the write, so the first read can show the
+  new state without its taint. The button stays pending until the list shows the node in its new
+  state; a failed read, or a bound of 5 s, ends it all the same.
 - On a refusal, a toast gives the cluster's words. For RBAC it gives the sentence "You are not
   allowed to change nodes on prod-aks." (the `write_error` mapping of #650).
 - On a read-only cluster, both buttons carry the lock reason (`blockedReason`, #662), and the
@@ -273,7 +279,8 @@ New module `nodes/` (maintenance), tested against the mock API server.
     read-only cluster: it writes nothing.
   - Wrappers go in `tauri.ts`.
 - **Stores.**
-  - `stores/nodeMaintenance.svelte.ts` holds the pending cordon writes.
+  - `stores/nodeMaintenance.svelte.ts` holds the pending cordon writes and reads the nodes after
+    each (§4).
   - `stores/drains.svelte.ts` holds the drains by cluster and node: plan, run state, and listeners
     on `drain-progress:{id}`.
 - **Components.**
