@@ -76,10 +76,9 @@ class ClustersStore {
    * window never loads them) it comes from the saved choices.
    */
   identityFor(contextName: string): IdentityColor {
-    return (
-      this.identityColors[contextName] ??
-      assignIdentityColors([contextName], settings.identityColors.value)[contextName]
-    );
+    // Own properties only: a context may be named "constructor" (#609).
+    if (Object.hasOwn(this.identityColors, contextName)) return this.identityColors[contextName];
+    return assignIdentityColors([contextName], settings.identityColors.value)[contextName];
   }
 
   /** User override of a context's identity color (persisted). */
