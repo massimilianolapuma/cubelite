@@ -1204,6 +1204,36 @@ export function isRollbackChanged(e: unknown): boolean {
   return typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === "changed";
 }
 
+// ── Node maintenance (#664) ─────────────────────────────────────────────────
+
+export type NodeWriteFailureKind = "not_allowed" | "failed";
+/** Why a cordon or an uncordon was not written; `not_allowed`: RBAC refused it, and the message names the cluster. */
+export type NodeWriteFailure = { kind: NodeWriteFailureKind; message: string };
+
+/**
+ * Cordon the node `name` (`schedulable` false: it takes no new pods) or
+ * uncordon it (true). A write: refused on a read-only cluster (#662).
+ * Rejects with a {@link NodeWriteFailure}.
+ */
+export function setNodeSchedulable(
+  kubeconfigPath: string,
+  name: string,
+  schedulable: boolean,
+  context?: string,
+): Promise<void> {
+  return invoke("set_node_schedulable", {
+    kubeconfigPath,
+    name,
+    schedulable,
+    context: context ?? null,
+  });
+}
+
+/** RBAC refused a cordon or an uncordon; matched on `kind`, never the text. */
+export function isNodeWriteNotAllowed(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === "not_allowed";
+}
+
 // ---------------------------------------------------------------------------
 // Any resource kind: discovery, Table lists and YAML (resource-kinds design)
 // ---------------------------------------------------------------------------

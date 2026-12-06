@@ -35,6 +35,8 @@ import {
   compareRevisions,
   isRollbackChanged,
   rollbackDeployment,
+  isNodeWriteNotAllowed,
+  setNodeSchedulable,
   revealSecretValue,
   copySecretValue,
   exportSecretEnv,
@@ -835,5 +837,27 @@ describe("rollout history", () => {
       to: 7,
       context: null,
     });
+  });
+});
+
+describe("node maintenance (#664)", () => {
+  it("setNodeSchedulable sends the node, the state to write and the context", async () => {
+    mockedInvoke.mockResolvedValueOnce(null);
+    await setNodeSchedulable("/k", "aks-pool1-1", false, "prod-aks");
+    expect(mockedInvoke).toHaveBeenCalledWith("set_node_schedulable", {
+      kubeconfigPath: "/k",
+      name: "aks-pool1-1",
+      schedulable: false,
+      context: "prod-aks",
+    });
+  });
+
+  it("isNodeWriteNotAllowed matches the kind, never the text", () => {
+    const message = "You are not allowed to change nodes on prod-aks.";
+    expect(isNodeWriteNotAllowed({ kind: "not_allowed", message })).toBe(true);
+    expect(isNodeWriteNotAllowed({ kind: "failed", message })).toBe(false);
+    expect(isNodeWriteNotAllowed({ kind: "read_only", context: "prod-aks", message })).toBe(false);
+    expect(isNodeWriteNotAllowed(message)).toBe(false);
+    expect(isNodeWriteNotAllowed(null)).toBe(false);
   });
 });

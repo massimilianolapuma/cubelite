@@ -6,6 +6,7 @@ pub mod integrations;
 pub mod kubeconfig_watch;
 pub mod kubernetes;
 pub mod limits;
+pub mod nodes;
 pub mod prometheus;
 pub mod prometheus_cluster;
 pub mod rollout;
