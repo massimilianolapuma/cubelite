@@ -99,6 +99,8 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     // A deployment's rollout history (#663): its revisions, two compared.
     ("deployment_history", Kind::Read),
     ("compare_revisions", Kind::Read),
+    // The rollback to one of them, its dry run included, as apply_resources.
+    ("rollback_deployment", Kind::Write),
     // Changes to the cluster.
     ("apply_resource_yaml", Kind::Write),
     ("resource_facts", Kind::Read),
@@ -300,13 +302,14 @@ mod tests {
 
     const PROD: &str = "aks-prod-01-emm";
 
-    const WRITES: [&str; 7] = [
+    const WRITES: [&str; 8] = [
         "apply_resource_yaml",
         "delete_pod",
         "restart_deployment",
         "scale_deployment",
         "apply_resources",
         "clear_resources_override",
+        "rollback_deployment",
         "start_exec",
     ];
 

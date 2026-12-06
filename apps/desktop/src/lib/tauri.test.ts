@@ -33,6 +33,8 @@ import {
   clearResourcesOverride,
   deploymentHistory,
   compareRevisions,
+  isRollbackChanged,
+  rollbackDeployment,
   revealSecretValue,
   copySecretValue,
   exportSecretEnv,
@@ -796,6 +798,30 @@ describe("rollout history", () => {
       context: "prod",
     });
     expect(result).toEqual(history);
+  });
+
+  it("rollbackDeployment sends the revision, the version the review was built on and the dry run", async () => {
+    const outcome = { revision: 5, new_revision: 8, dry_run: true };
+    mockedInvoke.mockResolvedValueOnce(outcome);
+    const result = await rollbackDeployment("/k", "default", "api", 5, "812", true, "prod");
+    expect(mockedInvoke).toHaveBeenCalledWith("rollback_deployment", {
+      kubeconfigPath: "/k",
+      namespace: "default",
+      name: "api",
+      revision: 5,
+      resourceVersion: "812",
+      dryRun: true,
+      context: "prod",
+    });
+    expect(result).toEqual(outcome);
+  });
+
+  it("isRollbackChanged matches the kind, never the text", () => {
+    const message = "The deployment changed while you were reviewing. Check the changes again.";
+    expect(isRollbackChanged({ kind: "changed", message })).toBe(true);
+    expect(isRollbackChanged({ kind: "failed", message })).toBe(false);
+    expect(isRollbackChanged(message)).toBe(false);
+    expect(isRollbackChanged(null)).toBe(false);
   });
 
   it("compareRevisions sends both revision numbers, the opened one first", async () => {

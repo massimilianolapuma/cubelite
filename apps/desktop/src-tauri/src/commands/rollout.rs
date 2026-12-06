@@ -1,9 +1,35 @@
 //! Tauri commands for a Deployment's rollout history (#663 §7.2): its
-//! revisions, and two of them compared. Both read only; each takes the
-//! `context` it reads from, as every command bound to a cluster does (#685).
+//! revisions, two of them compared (both read only), and the rollback to one
+//! of them (a write, its dry run included). Each takes the `context` it goes
+//! to, as every command bound to a cluster does (#685); the write guard
+//! classifies them by name (#662).
 
-use cubelite_core::rollout::{DeploymentHistory, RevisionComparison};
+use cubelite_core::rollout::{
+    DeploymentHistory, RevisionComparison, RollbackError, RollbackOutcome,
+};
 use cubelite_core::{KubeClient, KubeconfigError};
+use serde::Serialize;
+
+/// Why a rollback was not written, as the webview receives it: it matches
+/// `kind`, never the text. `changed`: build the review again.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RollbackFailure {
+    /// The deployment changed since the review was built.
+    Changed { message: String },
+    /// Refused here or by the cluster.
+    Failed { message: String },
+}
+
+impl From<RollbackError> for RollbackFailure {
+    fn from(e: RollbackError) -> Self {
+        let message = e.to_string();
+        match e {
+            RollbackError::Changed => RollbackFailure::Changed { message },
+            RollbackError::Failed(_) => RollbackFailure::Failed { message },
+        }
+    }
+}
 
 /// The sentence to show: a client error's reason alone, without the
 /// error-kind prefix.
@@ -52,15 +78,38 @@ pub async fn compare_revisions(
         .map_err(reason)
 }
 
+/// Roll `namespace/name` back to `revision`, if it is still at
+/// `resource_version`; with `dry_run` the cluster only checks it.
+#[tauri::command]
+pub async fn rollback_deployment(
+    kubeconfig_path: String,
+    namespace: String,
+    name: String,
+    revision: u64,
+    resource_version: String,
+    dry_run: bool,
+    context: Option<String>,
+) -> Result<RollbackOutcome, RollbackFailure> {
+    let client = client(&kubeconfig_path, context.as_deref())
+        .await
+        .map_err(|message| RollbackFailure::Failed { message })?;
+    client
+        .rollback_deployment(&namespace, &name, revision, &resource_version, dry_run)
+        .await
+        .map_err(RollbackFailure::from)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
     use cubelite_core::rollout::{
         ChangeKind, ContainerImage, ContainerRef, DiffHunk, DiffLine, DiffOp, FieldChange,
-        RevisionInfo, RevisionSummary,
+        OverrideChange, OverrideEdit, OverrideField, RevisionInfo, RevisionSummary,
+        RollbackOutcome,
     };
     use cubelite_core::DeploymentInfo;
+    use cubelite_core::{ResourceField, ResourceName};
 
     use super::*;
     use crate::commands::ts_parity::{keys, names, ts_fields, ts_union};
@@ -87,7 +136,21 @@ mod tests {
             lines: vec![line.clone()],
         };
         let summary = RevisionSummary::default();
-        let cases: [(&str, BTreeSet<String>); 10] = [
+        let field = OverrideField {
+            container: "api".into(),
+            resource: ResourceName::Memory,
+            field: ResourceField::Limit,
+            value: None,
+            edit: OverrideEdit::Raised,
+        };
+        let mark = OverrideChange {
+            applies: false,
+            fields: vec![field.clone()],
+        };
+        let changed = RollbackFailure::Changed {
+            message: "m".into(),
+        };
+        let cases: [(&str, BTreeSet<String>); 15] = [
             ("DeploymentHistory", keys(&DeploymentHistory::default())),
             ("RevisionInfo", keys(&RevisionInfo::default())),
             ("RevisionSummary", keys(&summary)),
@@ -98,6 +161,16 @@ mod tests {
             ("DiffLine", keys(&line)),
             ("RevisionComparison", keys(&RevisionComparison::default())),
             ("DeploymentInfo", keys(&DeploymentInfo::default())),
+            ("OverrideField", keys(&field)),
+            ("OverrideChange", keys(&mark)),
+            ("RollbackOutcome", keys(&RollbackOutcome::default())),
+            ("RollbackFailure", keys(&changed)),
+            (
+                "RollbackFailure",
+                keys(&RollbackFailure::Failed {
+                    message: "m".into(),
+                }),
+            ),
         ];
         for (name, serde) in cases {
             assert_eq!(ts_fields(name), serde, "{name}");
@@ -123,5 +196,31 @@ mod tests {
             ts_union("DiffOp"),
             names(&[DiffOp::Context, DiffOp::Removed, DiffOp::Added])
         );
+        use OverrideEdit::*;
+        let edits = [Raised, Lowered, Set, Removed, Changed];
+        for edit in edits {
+            match edit {
+                Raised | Lowered | Set | Removed | Changed => {}
+            }
+        }
+        assert_eq!(ts_union("OverrideEdit"), names(&edits));
+    }
+
+    #[test]
+    fn a_rollback_failure_is_matched_on_its_kind() {
+        assert_eq!(
+            serde_json::to_value(RollbackFailure::from(RollbackError::Changed)).expect("json"),
+            serde_json::json!({
+                "kind": "changed",
+                "message": "The deployment changed while you were reviewing. Check the changes again."
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(RollbackFailure::from(RollbackError::Failed("no".into())))
+                .expect("json"),
+            serde_json::json!({ "kind": "failed", "message": "no" })
+        );
+        let kinds: BTreeSet<String> = ["changed", "failed"].map(String::from).into();
+        assert_eq!(ts_union("RollbackFailureKind"), kinds);
     }
 }

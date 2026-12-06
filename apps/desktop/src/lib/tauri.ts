@@ -1153,6 +1153,42 @@ export function compareRevisions(
   });
 }
 
+/** A rollback written, or checked by a dry run; `new_revision` is the number it takes. */
+export type RollbackOutcome = { revision: number; new_revision: number; dry_run: boolean };
+export type RollbackFailureKind = "changed" | "failed";
+/** Why a rollback was not written; `changed`: the deployment moved since the review was built. */
+export type RollbackFailure = { kind: RollbackFailureKind; message: string };
+
+/**
+ * Roll a deployment back to `revision`, if it is still at `resourceVersion`
+ * (the version its review was built on); `dryRun` only checks it. A write:
+ * refused on a read-only cluster (#662). Rejects with a {@link RollbackFailure}.
+ */
+export function rollbackDeployment(
+  kubeconfigPath: string,
+  namespace: string,
+  name: string,
+  revision: number,
+  resourceVersion: string,
+  dryRun: boolean,
+  context?: string,
+): Promise<RollbackOutcome> {
+  return invoke<RollbackOutcome>("rollback_deployment", {
+    kubeconfigPath,
+    namespace,
+    name,
+    revision,
+    resourceVersion,
+    dryRun,
+    context: context ?? null,
+  });
+}
+
+/** The rollback was refused because the deployment changed under the review; matched on `kind`. */
+export function isRollbackChanged(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === "changed";
+}
+
 // ---------------------------------------------------------------------------
 // Any resource kind: discovery, Table lists and YAML (resource-kinds design)
 // ---------------------------------------------------------------------------
