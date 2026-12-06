@@ -52,6 +52,23 @@
 	let height = $state(0);
 	const pinned = $derived(height === 0 || height >= 400);
 
+	// Where the pinned actions start, for the toasts to stand above them, not
+	// over their buttons (#636). The row moves with the panel's height (the
+	// window, the log panel) and its own (its buttons wrap), and the window's
+	// bottom edge it is measured from moves with the window.
+	let actions = $state<HTMLElement | null>(null);
+	let actionsHeight = $state(0);
+	let windowHeight = $state(0);
+	$effect(() => {
+		void height;
+		void actionsHeight;
+		void windowHeight;
+		layout.panelActionsInset = actions
+			? Math.max(0, Math.round(window.innerHeight - actions.getBoundingClientRect().top))
+			: 0;
+		return () => (layout.panelActionsInset = 0);
+	});
+
 	// Opening moves focus to the heading; closing gives it back to the row of
 	// the object shown, unless the user has meanwhile moved on to something
 	// else. The heading exists only once the portal has rendered, which is
@@ -145,9 +162,16 @@
 		</div>
 
 		{#if footer && pinned}
-			<footer class="flex flex-wrap items-center gap-2 px-4 py-3" data-pinned="true">
+			<footer
+				bind:this={actions}
+				bind:clientHeight={actionsHeight}
+				class="flex flex-wrap items-center gap-2 px-4 py-3"
+				data-pinned="true"
+			>
 				{@render footer()}
 			</footer>
 		{/if}
 	</div>
 </Portal>
+
+<svelte:window bind:innerHeight={windowHeight} />

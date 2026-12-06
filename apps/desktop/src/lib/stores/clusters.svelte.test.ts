@@ -64,6 +64,7 @@ import { app } from "./app.svelte";
 import { settings } from "./settings.svelte";
 import { toasts } from "./toasts.svelte";
 import { installLocalStorageMock } from "./storage-mock";
+import { assignIdentityColors, isIdentityColor } from "#lib/cluster-identity.ts";
 
 const contexts: ContextInfo[] = [
   { name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true },
@@ -94,6 +95,20 @@ beforeEach(() => {
   clusters.connectionState = "unknown";
   clusters.unreachableReason = null;
   resources.clear();
+});
+
+describe("identityFor (#609)", () => {
+  it("returns a palette colour for a context named like an Object.prototype key", () => {
+    for (const name of ["constructor", "toString", "__proto__"]) {
+      expect(isIdentityColor(clusters.identityFor(name)), name).toBe(true);
+    }
+  });
+
+  it("returns the assigned colour of such a context once the contexts are known", () => {
+    clusters.identityColors = assignIdentityColors(["constructor", "__proto__"]);
+    expect(clusters.identityFor("constructor")).toBe(clusters.identityColors.constructor);
+    expect(clusters.identityFor("__proto__")).toBe(clusters.identityColors["__proto__"]);
+  });
 });
 
 describe("refresh", () => {
