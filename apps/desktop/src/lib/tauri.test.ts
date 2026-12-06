@@ -874,15 +874,14 @@ describe("node maintenance (#664)", () => {
     });
   });
 
-  it("startDrain sends its id, the cordon, the reviewed pods with their UIDs and the context", async () => {
+  it("startDrain sends its id, the reviewed pods with their UIDs and the context: the cordon is the backend's call", async () => {
     mockedInvoke.mockResolvedValueOnce("d1");
     const pods = [{ namespace: "default", name: "api", uid: "u1" }];
-    await expect(startDrain("/k", "d1", "aks-pool1-1", true, pods, "prod-aks")).resolves.toBe("d1");
+    await expect(startDrain("/k", "d1", "aks-pool1-1", pods, "prod-aks")).resolves.toBe("d1");
     expect(mockedInvoke).toHaveBeenCalledWith("start_drain", {
       kubeconfigPath: "/k",
       drainId: "d1",
       name: "aks-pool1-1",
-      cordon: true,
       pods,
       context: "prod-aks",
     });

@@ -14,7 +14,7 @@ mod plan;
 pub use cordon::{schedulable_patch, NodeWriteError};
 pub use drain::{
     CordonStep, DrainEnd, DrainProgress, DrainStop, DrainTarget, DrainTiming, PodDrainState,
-    PodProgress, CONCURRENCY,
+    PodProgress, PodRef, CONCURRENCY,
 };
 pub use plan::{
     drain_group, drain_pod, matching_budgets, node_pool, room, BudgetInfo, DrainGroup, DrainPlan,

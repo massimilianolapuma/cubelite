@@ -1403,8 +1403,10 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         const node = fixtures.nodes.find((n) => n.name === args.name);
         const progress = {
           node: args.name,
-          cordon: { state: args.cordon ? "pending" : "already" },
+          // The node as it is now decides the cordon, as in the core.
+          cordon: { state: node && node.unschedulable ? "already" : "pending" },
           pods: args.pods.map((p) => ({ namespace: p.namespace, name: p.name, state: "waiting" })),
+          arrived: [],
           end: null,
         };
         const emit = () => window.__emitTauriEvent?.("drain-progress:" + id, JSON.parse(JSON.stringify(progress)));

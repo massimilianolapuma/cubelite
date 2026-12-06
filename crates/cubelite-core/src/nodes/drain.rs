@@ -2,6 +2,11 @@
 //! evict the reviewed pods through the Eviction API, so the disruption
 //! budgets are honoured, and follow each pod until it is gone.
 //!
+//! - Whether to cordon is read from the node when the drain starts, not
+//!   taken from the review: a node uncordoned since is cordoned again.
+//! - Once cordoned, the node's pods are listed again: an evictable pod that
+//!   was not in the review is named as arrived, left alone (the review is
+//!   the safety), and keeps the drain from ending drained.
 //! - Each eviction carries the pod's UID as a precondition: a namesake
 //!   recreated meanwhile is not evicted.
 //! - A 429 (a budget allows no disruption now) is retried every
@@ -20,15 +25,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::Pod;
+use k8s_openapi::api::core::v1::{Node, Pod};
 use k8s_openapi::api::policy::v1::Eviction;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{DeleteOptions, ObjectMeta, Preconditions};
-use kube::api::{Api, PostParams};
+use kube::api::{Api, ListParams, PostParams};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
 
 use super::cordon::NodeWriteError;
+use super::plan::drain_group;
 use crate::limits::facts::{api_message, api_status_is};
 use crate::KubeClient;
 
@@ -134,12 +140,24 @@ pub enum CordonStep {
     },
 }
 
+/// A pod by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodRef {
+    /// Its namespace.
+    pub namespace: String,
+    /// Its name.
+    pub name: String,
+}
+
 /// How a drain ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DrainEnd {
     /// Every pod is gone.
     Drained,
+    /// Every reviewed pod is gone, but pods that arrived after the review
+    /// are still there.
+    Arrived,
     /// Stopped by the user.
     Stopped,
     /// The timeout came with pods still there.
@@ -157,6 +175,9 @@ pub struct DrainProgress {
     pub cordon: CordonStep,
     /// The pods to evict, in the order given.
     pub pods: Vec<PodProgress>,
+    /// Evictable pods found on the node once cordoned that the review did
+    /// not show: not evicted, still there.
+    pub arrived: Vec<PodRef>,
     /// How it ended; `None` while it runs.
     pub end: Option<DrainEnd>,
 }
@@ -306,15 +327,20 @@ impl<F: Fn(&DrainProgress)> Run<'_, F> {
             // The semaphore is never closed.
             let Ok(slot) = slot else { return };
             self.tracker.set(index, PodDrainState::Evicting);
-            // A request in flight finishes, stopped or not.
-            let answer = api
-                .create_subresource::<_, serde_json::Value>(
-                    "eviction",
-                    &target.name,
-                    &PostParams::default(),
-                    &body,
-                )
-                .await;
+            // Neither Stop nor the timeout waits for an API call that hangs.
+            let params = PostParams::default();
+            let evict = api.create_subresource::<_, serde_json::Value>(
+                "eviction",
+                &target.name,
+                &params,
+                &body,
+            );
+            let answer = tokio::select! {
+                biased;
+                () = self.stop.stopped() => return,
+                () = tokio::time::sleep_until(self.deadline) => return,
+                answer = evict => answer,
+            };
             drop(slot);
             match answer {
                 Ok(_) => break,
@@ -363,7 +389,12 @@ impl<F: Fn(&DrainProgress)> Run<'_, F> {
                 let Ok(_slot) = self.slots.acquire().await else {
                     return;
                 };
-                api.get_opt(&target.name).await
+                tokio::select! {
+                    biased;
+                    () = self.stop.stopped() => return,
+                    () = tokio::time::sleep_until(self.deadline) => return,
+                    read = api.get_opt(&target.name) => read,
+                }
             };
             match read {
                 Ok(None) => break,
@@ -377,15 +408,15 @@ impl<F: Fn(&DrainProgress)> Run<'_, F> {
 }
 
 impl KubeClient {
-    /// Drain the node `node`: cordon it first when `cordon` is true, then
-    /// evict `targets` (the reviewed pods), each with its UID as a
-    /// precondition, and follow each until it is gone. `report` is called
-    /// with the whole progress on every change, the first time before any
-    /// request; the last progress is returned, with its end.
+    /// Drain the node `node`: cordon it first unless it is cordoned now,
+    /// name the evictable pods that arrived after the review, then evict
+    /// `targets` (the reviewed pods), each with its UID as a precondition,
+    /// and follow each until it is gone. `report` is called with the whole
+    /// progress on every change, the first time before any request; the last
+    /// progress is returned, with its end.
     pub async fn drain(
         &self,
         node: &str,
-        cordon: bool,
         targets: Vec<DrainTarget>,
         timing: DrainTiming,
         stop: &DrainStop,
@@ -401,11 +432,7 @@ impl KubeClient {
             tracker: Tracker {
                 progress: Mutex::new(DrainProgress {
                     node: node.to_string(),
-                    cordon: if cordon {
-                        CordonStep::Pending
-                    } else {
-                        CordonStep::Already
-                    },
+                    cordon: CordonStep::Pending,
                     pods: targets
                         .iter()
                         .map(|t| PodProgress {
@@ -414,6 +441,7 @@ impl KubeClient {
                             state: PodDrainState::Waiting,
                         })
                         .collect(),
+                    arrived: Vec::new(),
                     end: None,
                 }),
                 report: &report,
@@ -421,7 +449,16 @@ impl KubeClient {
         };
         run.tracker.update(|_| {});
 
-        if cordon {
+        // The node as it is now: one uncordoned since the review is cordoned
+        // again. A node that cannot be read is cordoned all the same.
+        let nodes: Api<Node> = Api::all(self.client());
+        let cordoned = matches!(
+            nodes.get_opt(node).await,
+            Ok(Some(n)) if n.spec.as_ref().and_then(|s| s.unschedulable).unwrap_or(false)
+        );
+        if cordoned {
+            run.tracker.update(|p| p.cordon = CordonStep::Already);
+        } else {
             let step = match self.set_node_schedulable(node, false).await {
                 Ok(()) => CordonStep::Done,
                 Err(e) => cordon_step(e),
@@ -439,6 +476,11 @@ impl KubeClient {
             }
         }
 
+        let arrived = self.arrived(node, &targets).await;
+        if !arrived.is_empty() {
+            run.tracker.update(|p| p.arrived = arrived);
+        }
+
         futures::future::join_all(
             targets
                 .iter()
@@ -450,10 +492,12 @@ impl KubeClient {
         run.tracker.update(|p| {
             let all_gone = p.pods.iter().all(|p| p.state == PodDrainState::Gone);
             let settled = p.pods.iter().all(|p| p.state.settled());
-            p.end = Some(if all_gone {
+            p.end = Some(if all_gone && p.arrived.is_empty() {
                 DrainEnd::Drained
             } else if stop.is_stopped() {
                 DrainEnd::Stopped
+            } else if all_gone {
+                DrainEnd::Arrived
             } else if settled {
                 DrainEnd::Refused
             } else {
@@ -461,6 +505,28 @@ impl KubeClient {
             });
         });
         run.tracker.snapshot()
+    }
+
+    /// The evictable pods on `node` that the review did not show (by UID).
+    /// A list that fails names none: the reviewed pods are drained as shown.
+    async fn arrived(&self, node: &str, targets: &[DrainTarget]) -> Vec<PodRef> {
+        let pods: Api<Pod> = Api::all(self.client());
+        let params = ListParams::default().fields(&format!("spec.nodeName={node}"));
+        let Ok(list) = pods.list(&params).await else {
+            return Vec::new();
+        };
+        list.items
+            .iter()
+            .filter(|p| drain_group(p).evicted())
+            .filter(|p| {
+                let uid = p.metadata.uid.as_deref().unwrap_or_default();
+                !targets.iter().any(|t| t.uid == uid)
+            })
+            .map(|p| PodRef {
+                namespace: p.metadata.namespace.clone().unwrap_or_default(),
+                name: p.metadata.name.clone().unwrap_or_default(),
+            })
+            .collect()
     }
 }
 
@@ -472,7 +538,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::test_support::{mock_client, requests, Seen};
+    use crate::test_support::{mock_client, mock_client_or_hang, requests, Seen};
 
     fn status(code: u16, reason: &str, message: &str) -> Value {
         json!({ "kind": "Status", "apiVersion": "v1", "status": "Failure",
@@ -523,10 +589,16 @@ mod tests {
     /// stamped with the paused clock's time since the start.
     #[derive(Default)]
     struct Cluster {
+        /// The node is not cordoned when the drain starts: it asks for the cordon.
+        schedulable: bool,
+        /// What a list of the node's pods answers after the cordon.
+        on_node: Vec<Value>,
         evictions: HashMap<String, Vec<(StatusCode, Value)>>,
         polls_left: HashMap<String, u32>,
         /// After the eviction, a namesake with another UID answers the reads.
         replaced: Vec<String>,
+        /// Requests ("METHOD /path") never answered: an API call that hangs.
+        hang: Vec<String>,
         evicted: Vec<String>,
         times: Vec<(String, Duration)>,
     }
@@ -536,15 +608,38 @@ mod tests {
     fn serve(
         shared: Shared,
         start: Instant,
-    ) -> impl Fn(&Method, &str) -> (StatusCode, Value) + Send + 'static {
+    ) -> impl Fn(&Method, &str) -> Option<(StatusCode, Value)> + Send + 'static {
         move |method, uri| {
+            let path = uri.split('?').next().unwrap_or_default();
+            let hangs = shared
+                .lock()
+                .expect("cluster")
+                .hang
+                .contains(&format!("{method} {path}"));
+            (!hangs).then(|| answer(&shared, start, method, uri))
+        }
+    }
+
+    fn answer(shared: &Shared, start: Instant, method: &Method, uri: &str) -> (StatusCode, Value) {
+        {
             let mut c = shared.lock().expect("cluster");
             c.times.push((format!("{method} {uri}"), start.elapsed()));
             let path = uri.split('?').next().unwrap_or_default();
             if path.starts_with("/api/v1/nodes/") {
+                if *method == Method::PATCH {
+                    c.schedulable = false;
+                }
                 return (
                     StatusCode::OK,
-                    json!({ "metadata": { "name": "aks-pool1-1" } }),
+                    json!({ "metadata": { "name": "aks-pool1-1" },
+                            "spec": { "unschedulable": !c.schedulable } }),
+                );
+            }
+            if path == "/api/v1/pods" {
+                let items = Value::Array(c.on_node.clone());
+                return (
+                    StatusCode::OK,
+                    json!({ "kind": "PodList", "apiVersion": "v1", "metadata": {}, "items": items }),
                 );
             }
             let Some(rest) = path.strip_prefix("/api/v1/namespaces/default/pods/") else {
@@ -590,32 +685,32 @@ mod tests {
         took: Duration,
     }
 
+    /// A node that is not cordoned yet.
+    fn schedulable() -> Cluster {
+        Cluster {
+            schedulable: true,
+            ..Cluster::default()
+        }
+    }
+
     async fn run(
         cluster: Cluster,
-        cordon: bool,
         targets: Vec<DrainTarget>,
         stop: DrainStop,
         stop_after: Option<StopWhen>,
     ) -> Run {
         let start = Instant::now();
         let shared: Shared = Arc::new(Mutex::new(cluster));
-        let (client, server) = mock_client(serve(shared.clone(), start));
+        let (client, server) = mock_client_or_hang(serve(shared.clone(), start));
         let reports = Mutex::new(Vec::new());
         let stopper = stop.clone();
         let last = client
-            .drain(
-                "aks-pool1-1",
-                cordon,
-                targets,
-                DrainTiming::default(),
-                &stop,
-                |p| {
-                    reports.lock().expect("reports").push(p.clone());
-                    if stop_after.as_ref().is_some_and(|f| f(p)) {
-                        stopper.stop();
-                    }
-                },
-            )
+            .drain("aks-pool1-1", targets, DrainTiming::default(), &stop, |p| {
+                reports.lock().expect("reports").push(p.clone());
+                if stop_after.as_ref().is_some_and(|f| f(p)) {
+                    stopper.stop();
+                }
+            })
             .await;
         let took = start.elapsed();
         let seen = requests(client, server).await;
@@ -643,7 +738,6 @@ mod tests {
     async fn an_eviction_is_a_policy_v1_eviction_with_the_pod_s_uid() {
         let r = run(
             Cluster::default(),
-            false,
             vec![target("api")],
             DrainStop::new(),
             None,
@@ -677,17 +771,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_node_is_cordoned_before_any_eviction() {
-        let r = run(
-            Cluster::default(),
-            true,
-            vec![target("api")],
-            DrainStop::new(),
-            None,
-        )
-        .await;
-        assert_eq!(r.seen[0].method, Method::PATCH);
+        let r = run(schedulable(), vec![target("api")], DrainStop::new(), None).await;
+        // The node as it is now decides, not as it was in the review.
+        assert_eq!(r.seen[0].method, Method::GET);
         assert!(r.seen[0].uri.starts_with("/api/v1/nodes/aks-pool1-1"));
-        assert_eq!(r.seen[0].body, json!({ "spec": { "unschedulable": true } }));
+        assert_eq!(r.seen[1].method, Method::PATCH);
+        assert!(r.seen[1].uri.starts_with("/api/v1/nodes/aks-pool1-1"));
+        assert_eq!(r.seen[1].body, json!({ "spec": { "unschedulable": true } }));
         assert_eq!(r.reports[0].cordon, CordonStep::Pending);
         assert_eq!(
             states(&r.reports[0]),
@@ -702,8 +792,7 @@ mod tests {
     async fn a_refused_cordon_evicts_nothing() {
         // The mock answers the PATCH as any other node path: make it refuse.
         let start = Instant::now();
-        let shared: Shared = Arc::new(Mutex::new(Cluster::default()));
-        let inner = serve(shared, start);
+        let shared: Shared = Arc::new(Mutex::new(schedulable()));
         let (client, server) = mock_client(move |method, uri| {
             if *method == Method::PATCH {
                 (
@@ -711,13 +800,12 @@ mod tests {
                     status(403, "Forbidden", "nodes \"aks-pool1-1\" is forbidden: User \"dev\" cannot patch resource \"nodes\""),
                 )
             } else {
-                inner(method, uri)
+                answer(&shared, start, method, uri)
             }
         });
         let last = client
             .drain(
                 "aks-pool1-1",
-                true,
                 vec![target("api")],
                 DrainTiming::default(),
                 &DrainStop::new(),
@@ -739,14 +827,7 @@ mod tests {
             vec![budget_refusal(), budget_refusal(), accepted()],
         );
         cluster.polls_left.insert("worker".into(), 2);
-        let r = run(
-            cluster,
-            false,
-            vec![target("worker")],
-            DrainStop::new(),
-            None,
-        )
-        .await;
+        let r = run(cluster, vec![target("worker")], DrainStop::new(), None).await;
 
         let posts: Vec<Duration> = r
             .times
@@ -777,14 +858,7 @@ mod tests {
     async fn a_new_uid_under_the_name_is_gone() {
         let mut cluster = Cluster::default();
         cluster.replaced.push("web-0".into());
-        let r = run(
-            cluster,
-            false,
-            vec![target("web-0")],
-            DrainStop::new(),
-            None,
-        )
-        .await;
+        let r = run(cluster, vec![target("web-0")], DrainStop::new(), None).await;
         assert_eq!(states(&r.last), [("web-0", &PodDrainState::Gone)]);
         assert_eq!(r.last.end, Some(DrainEnd::Drained));
     }
@@ -808,7 +882,6 @@ mod tests {
         );
         let r = run(
             cluster,
-            false,
             vec![target("gone"), target("replaced")],
             DrainStop::new(),
             None,
@@ -834,7 +907,6 @@ mod tests {
         );
         let r = run(
             cluster,
-            false,
             vec![target("cache-1"), target("api")],
             DrainStop::new(),
             None,
@@ -862,14 +934,7 @@ mod tests {
         cluster
             .evictions
             .insert("worker".into(), vec![budget_refusal()]);
-        let r = run(
-            cluster,
-            false,
-            vec![target("worker")],
-            DrainStop::new(),
-            None,
-        )
-        .await;
+        let r = run(cluster, vec![target("worker")], DrainStop::new(), None).await;
         assert_eq!(r.last.end, Some(DrainEnd::TimedOut));
         assert!(
             matches!(
@@ -888,14 +953,7 @@ mod tests {
     async fn a_pod_that_never_goes_times_out_terminating() {
         let mut cluster = Cluster::default();
         cluster.polls_left.insert("stuck".into(), u32::MAX);
-        let r = run(
-            cluster,
-            false,
-            vec![target("stuck")],
-            DrainStop::new(),
-            None,
-        )
-        .await;
+        let r = run(cluster, vec![target("stuck")], DrainStop::new(), None).await;
         assert_eq!(r.last.end, Some(DrainEnd::TimedOut));
         assert_eq!(states(&r.last), [("stuck", &PodDrainState::Terminating)]);
         assert_eq!(r.took, Duration::from_secs(600));
@@ -910,7 +968,6 @@ mod tests {
         // Stopped as soon as the budget held the pod back once.
         let r = run(
             cluster,
-            false,
             vec![target("worker")],
             DrainStop::new(),
             Some(Box::new(|p| {
@@ -933,7 +990,6 @@ mod tests {
         cluster.polls_left.insert("slow".into(), u32::MAX);
         let r = run(
             cluster,
-            false,
             vec![target("slow"), target("next")],
             DrainStop::new(),
             Some(Box::new(|p| p.pods[0].state == PodDrainState::Terminating)),
@@ -947,7 +1003,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn at_most_5_requests_are_in_flight() {
         let targets: Vec<DrainTarget> = (0..12).map(|i| target(&format!("p{i}"))).collect();
-        let r = run(Cluster::default(), false, targets, DrainStop::new(), None).await;
+        let r = run(Cluster::default(), targets, DrainStop::new(), None).await;
         let most = r
             .reports
             .iter()
@@ -971,19 +1027,204 @@ mod tests {
             name: "../../nodes/x".into(),
             uid: "u".into(),
         };
-        let r = run(Cluster::default(), false, vec![bad], DrainStop::new(), None).await;
+        let r = run(Cluster::default(), vec![bad], DrainStop::new(), None).await;
         assert!(
             matches!(&r.last.pods[0].state, PodDrainState::Refused { message } if message.starts_with("Invalid name"))
         );
-        assert!(r.seen.is_empty());
+        // Only the node and its pods are read: nothing goes to the crafted path.
+        assert!(
+            r.seen.iter().all(|s| s.method == Method::GET),
+            "{:?}",
+            r.seen.iter().map(|s| &s.uri).collect::<Vec<_>>()
+        );
+        assert!(r.seen.iter().all(|s| !s.uri.contains("nodes/x")));
     }
 
     #[tokio::test(start_paused = true)]
     async fn nothing_to_evict_only_cordons() {
-        let r = run(Cluster::default(), true, vec![], DrainStop::new(), None).await;
+        let r = run(schedulable(), vec![], DrainStop::new(), None).await;
         assert_eq!(r.last.end, Some(DrainEnd::Drained));
         assert_eq!(r.last.cordon, CordonStep::Done);
-        assert_eq!(r.seen.len(), 1);
+        let writes: Vec<&Method> = r
+            .seen
+            .iter()
+            .map(|s| &s.method)
+            .filter(|m| **m != Method::GET)
+            .collect();
+        assert_eq!(writes, [Method::PATCH]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_node_cordoned_already_is_not_written() {
+        let r = run(
+            Cluster::default(),
+            vec![target("api")],
+            DrainStop::new(),
+            None,
+        )
+        .await;
+        assert_eq!(r.seen[0].method, Method::GET);
+        assert!(r.seen[0].uri.starts_with("/api/v1/nodes/aks-pool1-1"));
+        assert!(r.seen.iter().all(|s| s.method != Method::PATCH));
+        assert_eq!(r.last.cordon, CordonStep::Already);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_cannot_be_read_is_cordoned_all_the_same() {
+        let start = Instant::now();
+        let shared: Shared = Arc::new(Mutex::new(Cluster::default()));
+        let (client, server) = mock_client(move |method, uri| {
+            if *method == Method::GET && uri.starts_with("/api/v1/nodes/") {
+                (
+                    StatusCode::FORBIDDEN,
+                    status(403, "Forbidden", "nodes is forbidden"),
+                )
+            } else {
+                answer(&shared, start, method, uri)
+            }
+        });
+        let last = client
+            .drain(
+                "aks-pool1-1",
+                vec![],
+                DrainTiming::default(),
+                &DrainStop::new(),
+                |_| {},
+            )
+            .await;
+        let seen = requests(client, server).await;
+        assert_eq!(seen[1].method, Method::PATCH);
+        assert_eq!(last.cordon, CordonStep::Done);
+    }
+
+    fn on_node(name: &str, owner: Option<&str>, uid: &str) -> Value {
+        let owners = match owner {
+            Some(kind) => {
+                json!([{ "apiVersion": "apps/v1", "kind": kind, "name": "o", "uid": "o", "controller": true }])
+            }
+            None => json!([]),
+        };
+        json!({ "metadata": { "name": name, "namespace": "default", "uid": uid, "ownerReferences": owners },
+                "spec": { "nodeName": "aks-pool1-1", "containers": [{ "name": "c" }] },
+                "status": { "phase": "Running" } })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pods_that_arrived_after_the_review_are_named_left_alone_and_keep_it_from_drained() {
+        let mut cluster = schedulable();
+        cluster.on_node = vec![
+            on_node("api", Some("ReplicaSet"), "uid-api"),
+            on_node("agent", Some("DaemonSet"), "uid-agent"),
+            on_node("late", Some("ReplicaSet"), "uid-late"),
+            // A namesake of a reviewed pod with another UID arrived too.
+            on_node("api-2", None, "uid-api-2-new"),
+        ];
+        let r = run(
+            cluster,
+            vec![target("api"), target("api-2")],
+            DrainStop::new(),
+            None,
+        )
+        .await;
+        let arrived: Vec<(&str, &str)> = r
+            .last
+            .arrived
+            .iter()
+            .map(|p| (p.namespace.as_str(), p.name.as_str()))
+            .collect();
+        assert_eq!(arrived, [("default", "late"), ("default", "api-2")]);
+        assert!(
+            r.seen.iter().all(|s| !s.uri.contains("/late/")),
+            "an arrival is not evicted"
+        );
+        assert_eq!(r.last.end, Some(DrainEnd::Arrived));
+        // The list comes after the cordon, across namespaces, by node.
+        let list = r
+            .seen
+            .iter()
+            .position(|s| s.uri.starts_with("/api/v1/pods?"))
+            .expect("listed");
+        assert!(r.seen[list]
+            .uri
+            .contains("fieldSelector=spec.nodeName%3Daks-pool1-1"));
+        let patch = r
+            .seen
+            .iter()
+            .position(|s| s.method == Method::PATCH)
+            .expect("cordoned");
+        assert!(patch < list);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_eviction_holds_neither_stop_nor_the_timeout() {
+        let mut cluster = Cluster::default();
+        cluster
+            .hang
+            .push("POST /api/v1/namespaces/default/pods/api/eviction".into());
+        let stop = DrainStop::new();
+        let stopper = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            stopper.stop();
+        });
+        let r = tokio::time::timeout(
+            Duration::from_secs(3600),
+            run(cluster, vec![target("api")], stop, None),
+        )
+        .await
+        .expect("Stop ends it");
+        assert_eq!(r.last.end, Some(DrainEnd::Stopped));
+        assert_eq!(r.took, Duration::from_secs(3));
+        assert_eq!(states(&r.last), [("api", &PodDrainState::Evicting)]);
+
+        let mut cluster = Cluster::default();
+        cluster
+            .hang
+            .push("POST /api/v1/namespaces/default/pods/api/eviction".into());
+        let r = tokio::time::timeout(
+            Duration::from_secs(3600),
+            run(cluster, vec![target("api")], DrainStop::new(), None),
+        )
+        .await
+        .expect("the timeout ends it");
+        assert_eq!(r.last.end, Some(DrainEnd::TimedOut));
+        assert_eq!(r.took, Duration::from_secs(600));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_read_holds_neither_stop_nor_the_timeout() {
+        let mut cluster = Cluster::default();
+        cluster
+            .hang
+            .push("GET /api/v1/namespaces/default/pods/api".into());
+        let stop = DrainStop::new();
+        let stopper = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            stopper.stop();
+        });
+        let r = tokio::time::timeout(
+            Duration::from_secs(3600),
+            run(cluster, vec![target("api")], stop, None),
+        )
+        .await
+        .expect("Stop ends it");
+        assert_eq!(r.last.end, Some(DrainEnd::Stopped));
+        assert_eq!(r.took, Duration::from_secs(3));
+        assert_eq!(states(&r.last), [("api", &PodDrainState::Terminating)]);
+
+        let mut cluster = Cluster::default();
+        cluster
+            .hang
+            .push("GET /api/v1/namespaces/default/pods/api".into());
+        let r = tokio::time::timeout(
+            Duration::from_secs(3600),
+            run(cluster, vec![target("api")], DrainStop::new(), None),
+        )
+        .await
+        .expect("the timeout ends it");
+        assert_eq!(r.last.end, Some(DrainEnd::TimedOut));
+        assert_eq!(r.took, Duration::from_secs(600));
     }
 
     #[test]
@@ -1009,6 +1250,10 @@ mod tests {
                     state: PodDrainState::Gone,
                 },
             ],
+            arrived: vec![PodRef {
+                namespace: "default".into(),
+                name: "late".into(),
+            }],
             end: Some(DrainEnd::TimedOut),
         };
         assert_eq!(
@@ -1021,6 +1266,7 @@ mod tests {
                       "refusals": 2, "seconds_left": 590, "message": "b" },
                     { "namespace": "default", "name": "api", "state": "gone" },
                 ],
+                "arrived": [{ "namespace": "default", "name": "late" }],
                 "end": "timed_out",
             })
         );

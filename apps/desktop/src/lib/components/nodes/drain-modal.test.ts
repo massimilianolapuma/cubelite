@@ -133,6 +133,7 @@ const running = (states: [string, DrainProgress["pods"][number]["state"], Partia
   node: "aks-pool1-1",
   cordon: { state: "done" },
   pods: states.map(([name, state, extra]) => ({ namespace: name === "worker-5d8-qq1" ? "payments" : "default", name, state, ...extra })),
+  arrived: [],
   end,
 });
 
@@ -446,7 +447,7 @@ describe("the end", () => {
 
   it("a refused cordon: nothing evicted, no Uncordon", async () => {
     await started();
-    emit({ node: "aks-pool1-1", cordon: { state: "not_allowed" }, pods: [{ namespace: "default", name: "api-0", state: "waiting" }], end: "refused" });
+    emit({ node: "aks-pool1-1", cordon: { state: "not_allowed" }, pods: [{ namespace: "default", name: "api-0", state: "waiting" }], arrived: [], end: "refused" });
     await vi.waitFor(() =>
       expect(status()).toHaveTextContent(
         "aks-pool1-1 was not cordoned: You are not allowed to change nodes on prod-aks. Nothing was evicted.",

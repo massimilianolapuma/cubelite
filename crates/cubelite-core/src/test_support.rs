@@ -103,14 +103,25 @@ pub(crate) struct Seen {
 pub(crate) fn mock_client(
     respond: impl Fn(&Method, &str) -> (StatusCode, serde_json::Value) + Send + 'static,
 ) -> (KubeClient, tokio::task::JoinHandle<Vec<Seen>>) {
+    mock_client_or_hang(move |method, uri| Some(respond(method, uri)))
+}
+
+/// [`mock_client`] whose `respond` may leave a request unanswered (`None`):
+/// it then hangs, as an API call that never returns, until the client is
+/// dropped.
+pub(crate) fn mock_client_or_hang(
+    respond: impl Fn(&Method, &str) -> Option<(StatusCode, serde_json::Value)> + Send + 'static,
+) -> (KubeClient, tokio::task::JoinHandle<Vec<Seen>>) {
     let (service, handle) = tower_test::mock::pair::<Request<Body>, Response<Body>>();
     let server = tokio::spawn(async move {
         let mut handle = std::pin::pin!(handle);
         let mut seen = Vec::new();
+        // The answers never given: kept, so their requests stay pending.
+        let mut hung = Vec::new();
         while let Some((request, send)) = handle.next_request().await {
             let (parts, body) = request.into_parts();
             let bytes = body.collect_bytes().await.expect("request body");
-            let (status, reply) = respond(&parts.method, &parts.uri.to_string());
+            let answer = respond(&parts.method, &parts.uri.to_string());
             seen.push(Seen {
                 method: parts.method,
                 uri: parts.uri.to_string(),
@@ -126,6 +137,10 @@ pub(crate) fn mock_client(
                     .map(str::to_string),
                 body: serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
             });
+            let Some((status, reply)) = answer else {
+                hung.push(send);
+                continue;
+            };
             let response = Response::builder()
                 .status(status)
                 .body(Body::from(serde_json::to_vec(&reply).expect("reply json")))

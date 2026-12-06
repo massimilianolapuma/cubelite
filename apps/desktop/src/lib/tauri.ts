@@ -1293,9 +1293,20 @@ export type PodProgress = {
 export type CordonStepKind = "already" | "pending" | "done" | "not_allowed" | "failed";
 /** The cordon that comes first; `message` with `failed`. */
 export type CordonStep = { state: CordonStepKind; message?: string };
-export type DrainEnd = "drained" | "stopped" | "timed_out" | "refused";
-/** A drain's progress, sent whole as `drain-progress:{id}` on every change; `end` is null while it runs. */
-export type DrainProgress = { node: string; cordon: CordonStep; pods: PodProgress[]; end: DrainEnd | null };
+/** `arrived`: every reviewed pod is gone, but pods that arrived after the review are still there. */
+export type DrainEnd = "drained" | "arrived" | "stopped" | "timed_out" | "refused";
+/**
+ * A drain's progress, sent whole as `drain-progress:{id}` on every change;
+ * `arrived`: evictable pods found once cordoned that the review did not show
+ * (not evicted); `end` is null while it runs.
+ */
+export type DrainProgress = {
+  node: string;
+  cordon: CordonStep;
+  pods: PodProgress[];
+  arrived: PodRef[];
+  end: DrainEnd | null;
+};
 /** A reviewed pod to evict: its UID is the eviction's precondition. */
 export type DrainTarget = { namespace: string; name: string; uid: string };
 
@@ -1309,8 +1320,8 @@ export function drainPlan(kubeconfigPath: string, name: string, context?: string
 }
 
 /**
- * Start the reviewed drain of `name`: cordon it first when `cordon`, then
- * evict `pods`. `drainId` is chosen by the caller, so it listens to
+ * Start the reviewed drain of `name`: cordon it first unless it is cordoned
+ * now, then evict `pods`. `drainId` is chosen by the caller, so it listens to
  * `drain-progress:{drainId}` first; it is returned. A write: refused on a
  * read-only cluster (#662). Rejects with a {@link NodeWriteFailure}.
  */
@@ -1318,11 +1329,10 @@ export function startDrain(
   kubeconfigPath: string,
   drainId: string,
   name: string,
-  cordon: boolean,
   pods: DrainTarget[],
   context?: string,
 ): Promise<string> {
-  return invoke("start_drain", { kubeconfigPath, drainId, name, cordon, pods, context: context ?? null });
+  return invoke("start_drain", { kubeconfigPath, drainId, name, pods, context: context ?? null });
 }
 
 /** Stop the drain `drainId`: no new eviction is asked. Writes nothing: allowed on a read-only cluster. */

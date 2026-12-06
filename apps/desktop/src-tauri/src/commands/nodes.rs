@@ -165,8 +165,8 @@ impl DrainState {
     }
 }
 
-/// Start the drain of `name` reviewed by the user: cordon it first when
-/// `cordon` is true, then evict `pods` (each with its reviewed UID). `drain_id`
+/// Start the drain of `name` reviewed by the user: cordon it first unless
+/// it is cordoned now, then evict `pods` (each with its reviewed UID). `drain_id`
 /// is chosen by the webview, so it listens to `drain-progress:{drain_id}`
 /// before the first progress is sent; it is returned. A write: refused on a
 /// read-only cluster (#662).
@@ -176,7 +176,6 @@ pub async fn start_drain(
     kubeconfig_path: String,
     drain_id: String,
     name: String,
-    cordon: bool,
     pods: Vec<DrainTarget>,
     context: Option<String>,
 ) -> Result<String, NodeWriteFailure> {
@@ -191,17 +190,10 @@ pub async fn start_drain(
     tauri::async_runtime::spawn(async move {
         let event = format!("drain-progress:{id}");
         client
-            .drain(
-                &name,
-                cordon,
-                pods,
-                DrainTiming::default(),
-                &stop,
-                |progress| {
-                    // Ignore emit errors: the window may have been closed.
-                    let _ = app.emit(&event, progress);
-                },
-            )
+            .drain(&name, pods, DrainTiming::default(), &stop, |progress| {
+                // Ignore emit errors: the window may have been closed.
+                let _ = app.emit(&event, progress);
+            })
             .await;
         app.state::<DrainState>().end(&id);
     });
@@ -340,7 +332,7 @@ mod tests {
         use cubelite_core::limits::Amounts;
         use cubelite_core::nodes::{
             BudgetInfo, CordonStep, DrainEnd, DrainGroup, DrainPod, DrainProgress, NodePool,
-            PlanGap, PlanPart, PodDrainState, PodOwner, PodProgress, Room,
+            PlanGap, PlanPart, PodDrainState, PodOwner, PodProgress, PodRef, Room,
         };
 
         let pod = DrainPod {
@@ -429,13 +421,25 @@ mod tests {
                 name: "p".into(),
                 state: PodDrainState::Gone,
             }],
+            arrived: vec![PodRef {
+                namespace: "n".into(),
+                name: "q".into(),
+            }],
             end: Some(DrainEnd::Drained),
         };
         assert_eq!(ts_fields("DrainProgress"), keys(&progress));
         assert_eq!(
+            ts_fields("PodRef"),
+            keys(&PodRef {
+                namespace: "n".into(),
+                name: "q".into()
+            })
+        );
+        assert_eq!(
             ts_union("DrainEnd"),
             names(&[
                 DrainEnd::Drained,
+                DrainEnd::Arrived,
                 DrainEnd::Stopped,
                 DrainEnd::TimedOut,
                 DrainEnd::Refused

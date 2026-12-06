@@ -49,6 +49,7 @@
 			node,
 			cordon: { state: plan?.cordoned ? 'already' : 'pending' },
 			pods: plan ? evictTargets(plan).map((t) => ({ namespace: t.namespace, name: t.name, state: 'waiting' })) : [],
+			arrived: [],
 			end: null
 		};
 	});

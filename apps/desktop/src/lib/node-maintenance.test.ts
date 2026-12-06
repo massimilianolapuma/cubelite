@@ -308,6 +308,7 @@ const progress = (pods: PodProgress[], end: DrainProgress["end"] = null, cordon:
   node: "aks-pool1-1",
   cordon,
   pods,
+  arrived: [],
   end,
 });
 

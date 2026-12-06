@@ -89,6 +89,7 @@ const plan = (over: Partial<DrainPlan> = {}): DrainPlan => ({
 const progress = (end: DrainProgress["end"], states: [string, string][] = [["api", "gone"]]): DrainProgress => ({
   node: "aks-pool1-1",
   cordon: { state: "done" },
+  arrived: [],
   pods: states.map(([name, state]) => ({ namespace: "default", name, state }) as DrainProgress["pods"][number]),
   end,
 });
@@ -175,12 +176,12 @@ describe("drains: the review", () => {
 });
 
 describe("drains: the run", () => {
-  it("listens before it starts, and sends the cordon and the reviewed pods with their UIDs", async () => {
+  it("listens before it starts, and sends the reviewed pods with their UIDs", async () => {
     await reviewed();
     drains.setConfirmed(true);
     await drains.start();
-    const [kc, id, node, cordon, pods, context] = vi.mocked(startDrain).mock.calls[0];
-    expect([kc, node, cordon, context]).toEqual([KC, "aks-pool1-1", true, "prod-aks"]);
+    const [kc, id, node, pods, context] = vi.mocked(startDrain).mock.calls[0];
+    expect([kc, node, context]).toEqual([KC, "aks-pool1-1", "prod-aks"]);
     expect(pods).toEqual([
       { namespace: "default", name: "api", uid: "u1" },
       { namespace: "default", name: "debug", uid: "u2" },
@@ -191,10 +192,10 @@ describe("drains: the run", () => {
     expect(vi.mocked(listen).mock.calls[0][0]).toBe(`drain-progress:${id}`);
   });
 
-  it("does not cordon a node cordoned already", async () => {
+  it("leaves the cordon to the backend, whatever the review saw: a node uncordoned since is cordoned again", async () => {
     await reviewed(plan({ cordoned: true, pods: [] }));
     await drains.start();
-    expect(vi.mocked(startDrain).mock.calls[0][3]).toBe(false);
+    expect(vi.mocked(startDrain).mock.calls[0]).toHaveLength(5);
   });
 
   it("follows its own progress only", async () => {

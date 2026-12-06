@@ -165,7 +165,7 @@ class DrainsStore {
         this.#progress(k, id, event.payload),
       );
       this.#unlisten.set(k, unlisten);
-      await startDrain(e.on.kubeconfig, id, e.node, !plan.cordoned, evictTargets(plan), e.on.cluster);
+      await startDrain(e.on.kubeconfig, id, e.node, evictTargets(plan), e.on.cluster);
     } catch (err) {
       this.#stopListening(k);
       const now = this.entries[k];
