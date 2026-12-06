@@ -130,13 +130,16 @@ test("a warning asks for Apply anyway, and so does a lone not-checked finding", 
   await expect(review.getByRole("button", { name: "Apply anyway" })).toBeEnabled();
 });
 
+/** The review's dry run: one status under the scrolling body, whose contents change (#725). */
+const dryRunStatus = (review: Locator) => review.getByRole("region", { name: "Dry run" }).getByRole("status");
+
 test("a refused dry run shows inline, offers nothing to apply and sends no apply", async ({ page }) => {
   await boot(page, { dryRunError: "You are not allowed to change this deployment." });
   const { editor } = await openEditor(page);
   await editor.getByRole("button", { name: "Raise memory limit of worker by 50%" }).click();
   await editor.getByRole("button", { name: "Review" }).click();
   const review = page.getByRole("dialog", { name: "Review · api" });
-  await expect(review.getByRole("alert")).toHaveText("You are not allowed to change this deployment.");
+  await expect(dryRunStatus(review)).toHaveText("You are not allowed to change this deployment.");
   await expect(review.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
   expect((await applies(page)).map((c) => c.dryRun)).toEqual([true]);
 });
@@ -180,12 +183,12 @@ test("at 800 × 600 a refused dry run says why in view, under a warning", async 
   await editor.getByRole("button", { name: "Review" }).click();
   const review = page.getByRole("dialog", { name: "Review · api" });
   await expect(review.getByRole("heading", { name: "Warnings (1)" })).toBeAttached();
-  const alert = review.getByRole("alert");
-  await expect(alert).toHaveText("You are not allowed to change this deployment.");
+  const refusal = dryRunStatus(review);
+  await expect(refusal).toHaveText("You are not allowed to change this deployment.");
   await expect(review.getByRole("button", { name: "Apply anyway" })).toBeDisabled();
   // As the step opens: the click on the step above may have left the body scrolled.
   await scrollBody(review).evaluate((el) => el.scrollTo(0, 0));
-  await expectInView(alert, "the refusal");
+  await expectInView(refusal, "the refusal");
 });
 
 test("each step opens at the top of its body, however far step 1 was scrolled", async ({ page }) => {
@@ -211,9 +214,9 @@ test("an API message with a long unbreakable token wraps inside the editor", asy
   await editor.getByRole("button", { name: "Raise memory limit of worker by 50%" }).click();
   await editor.getByRole("button", { name: "Review" }).click();
   const review = page.getByRole("dialog", { name: "Review · api" });
-  const alert = review.getByRole("alert");
-  await expect(alert).toContainText(token);
-  const fit = await alert.evaluate((el) => {
+  const refusal = dryRunStatus(review);
+  await expect(refusal).toContainText(token);
+  const fit = await refusal.evaluate((el) => {
     const dialog = el.closest("[role=dialog]")!.getBoundingClientRect();
     const text = el.querySelector("span:last-child")!.getBoundingClientRect();
     return { overflow: el.scrollWidth - el.clientWidth, right: text.right, dialogRight: dialog.right };
