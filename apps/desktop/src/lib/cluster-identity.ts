@@ -34,14 +34,19 @@ export function assignIdentityColors(
   saved: Record<string, string> = {},
 ): Record<string, IdentityColor> {
   const result: Record<string, IdentityColor> = {};
+  // A context may be named like an Object.prototype key ("constructor",
+  // "__proto__"): only own properties are read, and each colour is defined as
+  // an own property, since assigning "__proto__" would set the prototype (#609).
+  const put = (name: string, color: IdentityColor) =>
+    Object.defineProperty(result, name, { value: color, enumerable: true, writable: true, configurable: true });
   for (const name of names) {
-    const value = saved[name];
-    const kept = Object.hasOwn(RETIRED, value) ? RETIRED[value] : value;
-    if (isIdentityColor(kept)) result[name] = kept;
+    const value = Object.hasOwn(saved, name) ? saved[name] : undefined;
+    const kept = value !== undefined && Object.hasOwn(RETIRED, value) ? RETIRED[value] : value;
+    if (isIdentityColor(kept)) put(name, kept);
   }
   for (const name of names) {
-    if (result[name]) continue;
-    result[name] = IDENTITY_COLORS[Object.keys(result).length % IDENTITY_COLORS.length];
+    if (Object.hasOwn(result, name)) continue;
+    put(name, IDENTITY_COLORS[Object.keys(result).length % IDENTITY_COLORS.length]);
   }
   return result;
 }
