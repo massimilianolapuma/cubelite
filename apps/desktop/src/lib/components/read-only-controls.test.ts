@@ -34,6 +34,9 @@ vi.mock("#lib/tauri.ts", () => ({
   execSend: vi.fn(async () => undefined),
   stopExec: vi.fn(async () => undefined),
   startPortForward: vi.fn(async () => undefined),
+  setNodeSchedulable: vi.fn(async () => undefined),
+  listNodes: vi.fn(async () => []),
+  isNodeWriteNotAllowed: vi.fn(() => false),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
@@ -41,6 +44,7 @@ import * as tauri from "#lib/tauri.ts";
 import type { DeploymentInfo, OverrideInfo, PodInfo, TemplateContainerInfo } from "#lib/tauri.ts";
 import PodDrawer from "./pods/PodDrawer.svelte";
 import DeploymentDrawer from "./deployments/DeploymentDrawer.svelte";
+import NodeDrawer from "./nodes/NodeDrawer.svelte";
 import DeploymentTable from "./DeploymentTable.svelte";
 import OverrideBanner from "./deployments/OverrideBanner.svelte";
 import PodsView from "./views/PodsView.svelte";
@@ -62,6 +66,7 @@ const WRITES = [
   "clearResourcesOverride",
   "startExec",
   "execSend",
+  "setNodeSchedulable",
 ] as const;
 
 function expectNoWrite() {
@@ -280,6 +285,46 @@ describe("DeploymentDrawer", () => {
     await vi.advanceTimersByTimeAsync(SCALE_DEBOUNCE_MS);
     expect(tauri.scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod");
     open.mockRestore();
+  });
+});
+
+describe("NodeDrawer (#664 §4)", () => {
+  const node = (unschedulable: boolean) => ({
+    name: "aks-pool1-1",
+    status: "Ready",
+    roles: ["agent"],
+    version: "v1.30.4",
+    creation_timestamp: null,
+    unschedulable,
+    taints: [],
+  });
+
+  it("on a read-only cluster: Cordon and Uncordon say why and do nothing, under the notice", async () => {
+    setAccess("prod", "read_only");
+    for (const [unschedulable, action] of [
+      [false, "Cordon"],
+      [true, "Uncordon"],
+    ] as const) {
+      const view = render(NodeDrawer, { props: { name: "aks-pool1-1", info: node(unschedulable), onClose: vi.fn() } });
+      const footer = document.querySelector<HTMLElement>("footer")!;
+      const control = within(footer).getByRole("button", { name: action });
+      expectBlocked(control);
+      await fireEvent.click(control);
+      const notice = within(footer).getByTestId("read-only-notice");
+      expect(notice).toHaveTextContent("prod is read-only");
+      expect(notice.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      view.unmount();
+    }
+    expectNoWrite();
+  });
+
+  it("on a writable cluster: no notice, and Cordon writes", async () => {
+    render(NodeDrawer, { props: { name: "aks-pool1-1", info: node(false), onClose: vi.fn() } });
+    expect(screen.queryByTestId("read-only-notice")).toBeNull();
+    const control = screen.getByRole("button", { name: "Cordon" });
+    expectOpen(control);
+    await fireEvent.click(control);
+    expect(tauri.setNodeSchedulable).toHaveBeenCalledWith("/home/u/.kube/config", "aks-pool1-1", false, "prod");
   });
 });
 

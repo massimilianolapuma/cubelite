@@ -64,6 +64,8 @@ declare global {
     __revisionCompares?: Record<string, unknown>[];
     /** Test hook: the arguments of every `rollback_deployment` call, dry runs included, in order (#663). */
     __rollbacks?: Record<string, unknown>[];
+    /** Test hook: the arguments of every `set_node_schedulable` call, in order (#664). */
+    __nodeWrites?: Record<string, unknown>[];
   }
 }
 
@@ -780,6 +782,10 @@ export const FIXTURES = {
   rollbackDryRunError: null as string | null,
   /** When true, the first real `rollback_deployment` finds the deployment changed underneath. */
   rollbackChangedOnce: false,
+  /** When set, `set_node_schedulable` is refused with this `{ kind, message }`, as the backend would (#664). */
+  nodeWriteError: null as { kind: "not_allowed" | "failed"; message: string } | null,
+  /** How long `set_node_schedulable` takes, in ms: long enough to see it pending. */
+  nodeWriteMs: 0,
 };
 
 /** Serializable init script installing the IPC mock; `overrides` replace fixtures by key. */
@@ -1036,6 +1042,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     "apply_resources",
     "clear_resources_override",
     "rollback_deployment",
+    "set_node_schedulable",
     "start_exec",
     "exec_send",
   ];
@@ -1212,6 +1219,32 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       }
       case "list_nodes":
         return fixtures.nodes;
+      case "set_node_schedulable": {
+        // A stand-in for the core's merge patch (#664 §6.1). The node lifecycle
+        // controller adds or removes the cordon's taint; here at once.
+        (window.__nodeWrites ??= []).push(args);
+        const refuse = fixtures.nodeWriteError;
+        const node = fixtures.nodes.find((n) => n.name === args.name);
+        const write = () => {
+          if (refuse) throw refuse;
+          if (!node) throw { kind: "failed", message: 'nodes "' + args.name + '" not found' };
+          const cordon = "node.kubernetes.io/unschedulable";
+          const others = node.taints.filter((t) => t.key !== cordon);
+          node.unschedulable = !args.schedulable;
+          node.taints = args.schedulable ? others : [{ key: cordon, value: null, effect: "NoSchedule" }, ...others];
+          return null;
+        };
+        if (!fixtures.nodeWriteMs) return write();
+        return new Promise((resolve, reject) =>
+          setTimeout(() => {
+            try {
+              resolve(write());
+            } catch (e) {
+              reject(e);
+            }
+          }, fixtures.nodeWriteMs),
+        );
+      }
       case "list_daemonsets":
         return [{ name: "node-agent", namespace: "default" }];
       case "probe_cluster":
