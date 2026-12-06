@@ -11,6 +11,7 @@
 		ok: { fill: 'none', shell: 'text-text', glyph: 'text-success' },
 		done: { fill: 'none', shell: 'text-text-subtle', glyph: '' },
 		unknown: { fill: 'none', shell: 'text-text-subtle', glyph: '' },
+		busy: { fill: 'none', shell: 'text-text', glyph: 'text-text-muted' },
 		warn: {
 			fill: 'warning',
 			shell: 'rounded-full bg-warning-container px-2.5 py-0.5 text-on-warning-container',

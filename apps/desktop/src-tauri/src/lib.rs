@@ -33,7 +33,9 @@ use commands::kubernetes::{
 use commands::limits::{
     apply_resources, clear_resources_override, evaluate_resources, resource_facts,
 };
-use commands::nodes::set_node_schedulable;
+use commands::nodes::{
+    drain_plan, list_drains, set_node_schedulable, start_drain, stop_drain, DrainState,
+};
 use commands::prometheus::{
     grafana_port_forward, open_grafana_explore, open_grafana_home, open_grafana_workload,
     prometheus_auth_method, prometheus_detect, prometheus_disconnect, prometheus_metrics,
@@ -86,6 +88,7 @@ pub fn run() {
         .manage(PortForwardState::default())
         .manage(ExecState::default())
         .manage(ExecContexts::default())
+        .manage(DrainState::default())
         .manage(ElasticState::default())
         .manage(PrometheusState::default())
         .manage(ClipboardState::default())
@@ -168,6 +171,10 @@ pub fn run() {
             compare_revisions,
             rollback_deployment,
             set_node_schedulable,
+            drain_plan,
+            start_drain,
+            stop_drain,
+            list_drains,
             start_exec,
             exec_send,
             stop_exec,

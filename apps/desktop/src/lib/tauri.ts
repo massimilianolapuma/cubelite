@@ -1237,6 +1237,126 @@ export function isNodeWriteNotAllowed(e: unknown): boolean {
   return typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === "not_allowed";
 }
 
+// ── Drain (#664 §5) ──────────────────────────────────────────────────────────
+
+/** What becomes of a pod in a drain, as kubectl decides it. */
+export type DrainGroup = "recreated" | "deleted" | "finished" | "daemon_set" | "static";
+/** A pod's controller. */
+export type PodOwner = { kind: string; name: string };
+/** One pod on the node. `empty_dir`: the volumes it loses; `requests`: the room it needs elsewhere. */
+export type DrainPod = {
+  namespace: string;
+  name: string;
+  uid: string;
+  group: DrainGroup;
+  controller: PodOwner | null;
+  empty_dir: string[];
+  requests: Amounts;
+};
+/** A PodDisruptionBudget covering evicted pods; `pods`: their names, in its namespace. */
+export type BudgetInfo = {
+  namespace: string;
+  name: string;
+  disruptions_allowed: number;
+  current_healthy: number;
+  desired_healthy: number;
+  expected_pods: number;
+  min_available: string | null;
+  max_unavailable: string | null;
+  pods: string[];
+};
+/** The recreated pods' requests against the free room of the other Ready, schedulable nodes; `short` is zero where there is enough. */
+export type DrainRoom = { requested: Amounts; free: Amounts; other_nodes: number; short: Amounts };
+/** A managed cluster's node pool. */
+export type NodePool = { provider: string; name: string };
+export type PlanPart = "budgets" | "room";
+/** A part of the review that could not be read, and why. */
+export type PlanGap = { part: PlanPart; reason: string };
+/** What a drain of one node would do. */
+export type DrainPlan = {
+  node: string;
+  cordoned: boolean;
+  pods: DrainPod[];
+  budgets: BudgetInfo[];
+  room: DrainRoom | null;
+  pool: NodePool | null;
+  missing: PlanGap[];
+};
+
+export type PodDrainStateKind = "waiting" | "evicting" | "waiting_for_budget" | "terminating" | "gone" | "refused";
+/** One pod of a running drain; `refusals`, `seconds_left` with `waiting_for_budget`, `message` with it and with `refused`. */
+export type PodProgress = {
+  namespace: string;
+  name: string;
+  state: PodDrainStateKind;
+  refusals?: number;
+  seconds_left?: number;
+  message?: string;
+};
+export type CordonStepKind = "already" | "pending" | "done" | "not_allowed" | "failed";
+/** The cordon that comes first; `message` with `failed`. */
+export type CordonStep = { state: CordonStepKind; message?: string };
+/** `arrived`: every reviewed pod is gone, but pods that arrived after the review are still there. */
+export type DrainEnd = "drained" | "arrived" | "stopped" | "timed_out" | "refused";
+/**
+ * A drain's progress, sent whole as `drain-progress:{id}` on every change;
+ * `arrived`: evictable pods found once cordoned that the review did not show
+ * (not evicted); `end` is null while it runs.
+ */
+export type DrainProgress = {
+  node: string;
+  cordon: CordonStep;
+  pods: PodProgress[];
+  arrived: PodRef[];
+  end: DrainEnd | null;
+};
+/** A reviewed pod to evict: its UID is the eviction's precondition. */
+export type DrainTarget = { namespace: string; name: string; uid: string };
+
+/**
+ * What a drain of the node `name` would do. A read. Rejects with a
+ * {@link NodeWriteFailure}: `not_allowed` when the node's pods cannot be
+ * listed across namespaces (no review, so no drain), its message naming the cluster.
+ */
+export function drainPlan(kubeconfigPath: string, name: string, context?: string): Promise<DrainPlan> {
+  return invoke("drain_plan", { kubeconfigPath, name, context: context ?? null });
+}
+
+/**
+ * Start the reviewed drain of `name`: cordon it first unless it is cordoned
+ * now, then evict `pods`. `drainId` is chosen by the caller, so it listens to
+ * `drain-progress:{drainId}` first; it is returned. A write: refused on a
+ * read-only cluster (#662). Rejects with a {@link NodeWriteFailure}.
+ */
+export function startDrain(
+  kubeconfigPath: string,
+  drainId: string,
+  name: string,
+  pods: DrainTarget[],
+  context?: string,
+): Promise<string> {
+  return invoke("start_drain", { kubeconfigPath, drainId, name, pods, context: context ?? null });
+}
+
+/** A drain the backend runs, or ended within a minute; `progress` is its last, null before the first. */
+export type DrainInfo = {
+  id: string;
+  kubeconfig_path: string;
+  context: string | null;
+  node: string;
+  progress: DrainProgress | null;
+};
+
+/** The drains the backend runs, for a webview that reloaded and listens to them again. A read. */
+export function listDrains(): Promise<DrainInfo[]> {
+  return invoke("list_drains");
+}
+
+/** Stop the drain `drainId`: no new eviction is asked. Writes nothing: allowed on a read-only cluster. */
+export function stopDrain(drainId: string): Promise<void> {
+  return invoke("stop_drain", { drainId });
+}
+
 // ---------------------------------------------------------------------------
 // Any resource kind: discovery, Table lists and YAML (resource-kinds design)
 // ---------------------------------------------------------------------------

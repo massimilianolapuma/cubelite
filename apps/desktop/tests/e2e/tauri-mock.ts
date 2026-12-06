@@ -9,6 +9,9 @@ import type {
   ConfigMapInfo,
   DeploymentHistory,
   DeploymentInfo,
+  DrainInfo,
+  DrainPlan,
+  DrainPod,
   FieldChange,
   Finding,
   NodeInfo,
@@ -66,6 +69,10 @@ declare global {
     __rollbacks?: Record<string, unknown>[];
     /** Test hook: the arguments of every `set_node_schedulable` call, in order (#664). */
     __nodeWrites?: Record<string, unknown>[];
+    /** Test hook: the arguments of every `start_drain` call, in order (#664 §5). */
+    __drains?: Record<string, unknown>[];
+    /** Test hook: the ids of every `stop_drain` call, in order. */
+    __drainStops?: string[];
   }
 }
 
@@ -539,6 +546,103 @@ export const NODES: NodeInfo[] = [
   },
 ];
 
+const GiB = 1024 ** 3;
+const drainPod = (
+  namespace: string,
+  name: string,
+  group: DrainPod["group"],
+  controller: [string, string] | null,
+  more: Partial<DrainPod> = {},
+): DrainPod => ({
+  namespace,
+  name,
+  uid: `uid-${name}`,
+  group,
+  controller: controller ? { kind: controller[0], name: controller[1] } : null,
+  empty_dir: [],
+  requests: { cpu_millis: 250, memory_bytes: 0.5 * GiB },
+  ...more,
+});
+
+/**
+ * What `drain_plan` answers, by node (#664 §5.2). aks-pool1-0 has a pod of
+ * every group: recreated by their controller (one with an emptyDir), one
+ * with no controller, a finished Job's, DaemonSet pods and a static pod; a
+ * budget that allows 0 (worker-pdb) and one that allows 1 (api-pdb); the AKS
+ * pool label. aks-pool1-1, cordoned, holds only a DaemonSet pod.
+ */
+export const DRAIN_PLANS: Record<string, DrainPlan> = {
+  "aks-pool1-0": {
+    node: "aks-pool1-0",
+    cordoned: false,
+    pods: [
+      drainPod("default", "api-7c9f-m4p", "recreated", ["ReplicaSet", "api-7c9f"]),
+      drainPod("default", "api-7c9f-q8d", "recreated", ["ReplicaSet", "api-7c9f"]),
+      drainPod("default", "api-7c9f-x2k", "recreated", ["ReplicaSet", "api-7c9f"]),
+      drainPod("default", "web-0", "recreated", ["StatefulSet", "web"], { empty_dir: ["cache"] }),
+      drainPod("monitoring", "kube-state-metrics-6d9c8f7b5-wq2lp", "recreated", [
+        "ReplicaSet",
+        "kube-state-metrics-6d9c8f7b5",
+      ]),
+      drainPod("payments", "worker-5d8-qq1", "recreated", ["ReplicaSet", "worker-5d8"], {
+        requests: { cpu_millis: 1000, memory_bytes: 2 * GiB },
+      }),
+      drainPod("payments", "ledger-sync-7f6b9c4d8-z2n4k", "recreated", ["ReplicaSet", "ledger-sync-7f6b9c4d8"]),
+      drainPod("default", "debug-shell", "deleted", null),
+      drainPod("batch", "migrate-28903-kq2", "finished", ["Job", "migrate-28903"]),
+      drainPod("kube-system", "azure-ip-masq-agent-x7k2p", "daemon_set", ["DaemonSet", "azure-ip-masq-agent"]),
+      drainPod("kube-system", "kube-proxy-9fz4c", "daemon_set", ["DaemonSet", "kube-proxy"]),
+      drainPod("kube-system", "static-web-aks-pool1-0", "static", ["Node", "aks-pool1-0"]),
+    ],
+    budgets: [
+      {
+        namespace: "default",
+        name: "api-pdb",
+        disruptions_allowed: 1,
+        current_healthy: 3,
+        desired_healthy: 2,
+        expected_pods: 3,
+        min_available: null,
+        max_unavailable: "1",
+        pods: ["api-7c9f-m4p", "api-7c9f-q8d", "api-7c9f-x2k"],
+      },
+      {
+        namespace: "payments",
+        name: "worker-pdb",
+        disruptions_allowed: 0,
+        current_healthy: 2,
+        desired_healthy: 2,
+        expected_pods: 2,
+        min_available: "2",
+        max_unavailable: null,
+        pods: ["worker-5d8-qq1"],
+      },
+    ],
+    room: {
+      requested: { cpu_millis: 2500, memory_bytes: 5 * GiB },
+      free: { cpu_millis: 7900, memory_bytes: 21 * GiB },
+      other_nodes: 1,
+      short: { cpu_millis: 0, memory_bytes: 0 },
+    },
+    pool: { provider: "AKS", name: "pool1" },
+    missing: [],
+  },
+  "aks-pool1-1": {
+    node: "aks-pool1-1",
+    cordoned: true,
+    pods: [drainPod("kube-system", "kube-proxy-p2m8d", "daemon_set", ["DaemonSet", "kube-proxy"])],
+    budgets: [],
+    room: {
+      requested: { cpu_millis: 0, memory_bytes: 0 },
+      free: { cpu_millis: 3500, memory_bytes: 12 * GiB },
+      other_nodes: 1,
+      short: { cpu_millis: 0, memory_bytes: 0 },
+    },
+    pool: { provider: "AKS", name: "pool1" },
+    missing: [],
+  },
+};
+
 export const CONFIGMAPS: ConfigMapInfo[] = [
   {
     name: "app-config",
@@ -799,6 +903,20 @@ export const FIXTURES = {
   nodeWriteError: null as { kind: "not_allowed" | "failed"; message: string } | null,
   /** How long `set_node_schedulable` takes, in ms: long enough to see it pending. */
   nodeWriteMs: 0,
+  /** What `drain_plan` answers, by node; a node without one has an empty plan. */
+  drainPlans: DRAIN_PLANS,
+  /** When set, `drain_plan` is refused with this `{ kind, message }`, as the backend would. */
+  drainPlanError: null as { kind: "not_allowed" | "failed"; message: string } | null,
+  /** One step of a mock drain, in ms: each pod moves one state per step. */
+  drainStepMs: 400,
+  /** Pods a disruption budget holds back, and how many times, before it allows them. */
+  drainBudgetRefusals: { "worker-5d8-qq1": 2 } as Record<string, number>,
+  /** Steps a pod held back by a budget waits before it is asked again (5 s in the app). */
+  drainRetrySteps: 4,
+  /** Pods whose eviction is refused, with the cluster's words. */
+  drainRefusals: {} as Record<string, string>,
+  /** What `list_drains` answers: the drains a backend runs when the window (re)loads. */
+  listedDrains: [] as DrainInfo[],
   /**
    * How long after a cordon or an uncordon the node lifecycle controller adds
    * or removes the cordon's taint, in ms: the first `list_nodes` that comes at
@@ -1065,6 +1183,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     "clear_resources_override",
     "rollback_deployment",
     "set_node_schedulable",
+    "start_drain",
     "start_exec",
     "exec_send",
   ];
@@ -1082,6 +1201,50 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     if (!writeAllowed(context)) {
       throw { kind: "read_only", context, message: context + " is read-only. Make it writable from the cluster menu." };
     }
+  };
+
+  // The drains running, by id: whether Stop was pressed.
+  const drainRuns = {};
+
+  // A stand-in for the core's merge patch of a cordon or an uncordon (#664
+  // §6.1), for set_node_schedulable and for the cordon a drain starts with:
+  // the spec changes at once, the node lifecycle controller adds or removes
+  // the cordon's taint a moment later (nodeTaintLagMs). nodeWriteError
+  // refuses it, nodeWriteMs delays it, __nodeWrites records it.
+  const writeSchedulable = (args) => {
+    (window.__nodeWrites ??= []).push(args);
+    const refuse = fixtures.nodeWriteError;
+    const node = fixtures.nodes.find((n) => n.name === args.name);
+    const write = () => {
+      if (refuse) throw refuse;
+      if (!node) throw { kind: "failed", message: 'nodes "' + args.name + '" not found' };
+      node.unschedulable = !args.schedulable;
+      const cordon = "node.kubernetes.io/unschedulable";
+      taintChanges.push({
+        at: Date.now() + fixtures.nodeTaintLagMs,
+        apply: () => {
+          const others = node.taints.filter((t) => t.key !== cordon);
+          node.taints = args.schedulable ? others : [{ key: cordon, value: null, effect: "NoSchedule" }, ...others];
+        },
+      });
+      return null;
+    };
+    if (!fixtures.nodeWriteMs) {
+      try {
+        return Promise.resolve(write());
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    }
+    return new Promise((resolve, reject) =>
+      setTimeout(() => {
+        try {
+          resolve(write());
+        } catch (e) {
+          reject(e);
+        }
+      }, fixtures.nodeWriteMs),
+    );
   };
 
   const responses = (cmd, args) => {
@@ -1245,39 +1408,116 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         taintChanges = taintChanges.filter((change) => (change.at <= now ? (change.apply(), false) : true));
         return JSON.parse(JSON.stringify(fixtures.nodes));
       }
-      case "set_node_schedulable": {
-        // A stand-in for the core's merge patch (#664 §6.1): the spec changes
-        // at once. The node lifecycle controller adds or removes the cordon's
-        // taint a moment later, as on a real cluster: nodeTaintLagMs.
-        (window.__nodeWrites ??= []).push(args);
-        const refuse = fixtures.nodeWriteError;
+      case "set_node_schedulable":
+        return writeSchedulable(args);
+      case "drain_plan": {
+        if (fixtures.drainPlanError) throw fixtures.drainPlanError;
         const node = fixtures.nodes.find((n) => n.name === args.name);
-        const write = () => {
-          if (refuse) throw refuse;
-          if (!node) throw { kind: "failed", message: 'nodes "' + args.name + '" not found' };
-          node.unschedulable = !args.schedulable;
-          const cordon = "node.kubernetes.io/unschedulable";
-          taintChanges.push({
-            at: Date.now() + fixtures.nodeTaintLagMs,
-            apply: () => {
-              const others = node.taints.filter((t) => t.key !== cordon);
-              node.taints = args.schedulable
-                ? others
-                : [{ key: cordon, value: null, effect: "NoSchedule" }, ...others];
-            },
-          });
-          return null;
+        const plan = fixtures.drainPlans[args.name] ?? {
+          node: args.name, cordoned: false, pods: [], budgets: [], room: null, pool: null, missing: [],
         };
-        if (!fixtures.nodeWriteMs) return write();
-        return new Promise((resolve, reject) =>
-          setTimeout(() => {
-            try {
-              resolve(write());
-            } catch (e) {
-              reject(e);
+        // The node's cordon as it is now: a drain or a cordon may have changed it.
+        return { ...plan, cordoned: node ? node.unschedulable : plan.cordoned };
+      }
+      case "start_drain": {
+        // A stand-in for the core's drain (#664 §6.1), driven by timers: the
+        // cordon, then each pod one state per step, at most 5 being evicted at
+        // once; a budget holds its pods back as drainBudgetRefusals says.
+        (window.__drains ??= []).push(args);
+        const id = args.drainId;
+        const node = fixtures.nodes.find((n) => n.name === args.name);
+        const progress = {
+          node: args.name,
+          // The node as it is now decides the cordon, as in the core.
+          cordon: { state: node && node.unschedulable ? "already" : "pending" },
+          pods: args.pods.map((p) => ({ namespace: p.namespace, name: p.name, state: "waiting" })),
+          arrived: [],
+          end: null,
+        };
+        const emit = () => window.__emitTauriEvent?.("drain-progress:" + id, JSON.parse(JSON.stringify(progress)));
+        const refusals = {};
+        const waits = {};
+        let step = 0;
+        const run = (drainRuns[id] = { stopped: false });
+        const settled = (p) => p.state === "gone" || p.state === "refused";
+        const advance = () => {
+          step += 1;
+          if (run.stopped) {
+            progress.end = "stopped";
+            return emit();
+          }
+          let asking = progress.pods.filter((p) => p.state === "evicting").length;
+          for (const p of progress.pods) {
+            if (p.state === "waiting" && asking < 5) {
+              p.state = "evicting";
+              asking += 1;
+            } else if (p.state === "evicting") {
+              const held = fixtures.drainBudgetRefusals[p.name] ?? 0;
+              refusals[p.name] ??= 0;
+              if (fixtures.drainRefusals[p.name]) {
+                p.state = "refused";
+                p.message = fixtures.drainRefusals[p.name];
+              } else if (refusals[p.name] < held) {
+                refusals[p.name] += 1;
+                waits[p.name] = fixtures.drainRetrySteps;
+                p.state = "waiting_for_budget";
+                p.refusals = refusals[p.name];
+                p.seconds_left = 600 - step * 5;
+                p.message = "Cannot evict pod as it would violate the pod's disruption budget.";
+              } else {
+                p.state = "terminating";
+                delete p.refusals;
+                delete p.seconds_left;
+                delete p.message;
+              }
+            } else if (p.state === "waiting_for_budget") {
+              waits[p.name] -= 1;
+              if (waits[p.name] <= 0) p.state = "evicting";
+            } else if (p.state === "terminating") {
+              p.state = "gone";
             }
-          }, fixtures.nodeWriteMs),
-        );
+          }
+          if (progress.pods.every(settled)) {
+            progress.end = progress.pods.every((p) => p.state === "gone") ? "drained" : "refused";
+          }
+          emit();
+        };
+        const tick = () => {
+          advance();
+          if (progress.end === null) setTimeout(tick, fixtures.drainStepMs);
+          else delete drainRuns[id];
+        };
+        // The first progress, then the cordon through the write path of
+        // set_node_schedulable, then the steps; the webview listens before it starts.
+        setTimeout(() => {
+          emit();
+          if (progress.cordon.state !== "pending") {
+            setTimeout(tick, fixtures.drainStepMs);
+            return;
+          }
+          writeSchedulable({ kubeconfigPath: args.kubeconfigPath, name: args.name, schedulable: false, context: args.context }).then(
+            () => {
+              progress.cordon = { state: "done" };
+              emit();
+              setTimeout(tick, fixtures.drainStepMs);
+            },
+            (e) => {
+              progress.cordon = e.kind === "not_allowed" ? { state: "not_allowed" } : { state: "failed", message: e.message };
+              progress.end = "refused";
+              emit();
+              delete drainRuns[id];
+            },
+          );
+        }, 0);
+        return id;
+      }
+      case "list_drains":
+        return fixtures.listedDrains;
+      case "stop_drain": {
+        (window.__drainStops ??= []).push(args.drainId);
+        const run = drainRuns[args.drainId];
+        if (run) run.stopped = true;
+        return null;
       }
       case "list_daemonsets":
         return [{ name: "node-agent", namespace: "default" }];

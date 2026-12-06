@@ -13,6 +13,7 @@
 		children,
 		footer,
 		heading = $bindable(null),
+		wrapTitle = false,
 		placement = 'center',
 		pinned,
 		pinnedLabel,
@@ -25,6 +26,11 @@
 		footer?: Snippet;
 		/** The title element, for a dialog that moves focus to it again (a step of a wizard). */
 		heading?: HTMLElement | null;
+		/**
+		 * A long title wraps instead of being cut: for a title whose end is the
+		 * name that matters (a node's). Off by default: one line, truncated.
+		 */
+		wrapTitle?: boolean;
 		/**
 		 * `top` holds the dialog's top edge at 10% of the window, so a body that grows
 		 * (content arriving, a step changing) grows downwards and the title stays put.
@@ -118,7 +124,12 @@
 >
 	<header class="flex shrink-0 items-center justify-between gap-3 px-6 pt-5 pb-3">
 		<!-- -1: the title takes focus from script only (on open), never from Tab. -->
-		<h2 bind:this={heading} class="focus-ring type-headline min-w-0 truncate rounded-xs" {title} tabindex="-1">
+		<h2
+			bind:this={heading}
+			class="focus-ring type-headline min-w-0 {wrapTitle ? '[overflow-wrap:anywhere]' : 'truncate'} rounded-xs"
+			{title}
+			tabindex="-1"
+		>
 			{title}
 		</h2>
 		<button

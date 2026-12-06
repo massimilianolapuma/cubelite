@@ -28,6 +28,7 @@
 	import { layout } from '#lib/stores/layout.svelte.ts';
 	import { clusters } from '#lib/stores/clusters.svelte.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
+	import { drains } from '#lib/stores/drains.svelte.ts';
 	import { health } from '#lib/stores/health.svelte.ts';
 	import { logPanel } from '#lib/stores/logPanel.svelte.ts';
 	import { logWindows } from '#lib/stores/logWindows.svelte.ts';
@@ -83,6 +84,8 @@
 			try {
 				// Before the first load, so a change made meanwhile is not missed.
 				await clusterSettings.start();
+				// After a reload of the window: the drains the backend still runs (#664 §5.4).
+				void drains.reattach();
 				await clusters.reloadKubeconfig('startup');
 				unKubeconfigChanged = await listen(KUBECONFIG_CHANGED, () => {
 					void clusters.reloadKubeconfig('file-change');

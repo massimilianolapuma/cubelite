@@ -78,7 +78,7 @@
 	// Pod metrics alone: a refused node capacity is not metrics-server failing.
 	const usageUnavailable = $derived(resources.metricsKnown && !resources.podMetricsAvailable);
 
-	const glyphTone = { ok: 'text-success', warn: 'text-warning', err: 'text-error', done: '', unknown: '' } as const;
+	const glyphTone = { ok: 'text-success', warn: 'text-warning', err: 'text-error', done: '', unknown: '', busy: '' } as const;
 
 	function openPod(podName: string) {
 		const pod = childPods.find((p) => p.name === podName);

@@ -17,7 +17,8 @@
 		warn: 'text-warning',
 		unknown: 'text-text-muted',
 		ok: 'text-success',
-		done: 'text-text-muted'
+		done: 'text-text-muted',
+		busy: 'text-text-muted'
 	};
 </script>
 

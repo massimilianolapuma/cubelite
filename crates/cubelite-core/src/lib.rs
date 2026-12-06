@@ -17,7 +17,7 @@
 //! | [`watcher`]    | Watch streaming for Kubernetes resources |
 //! | [`limits`]     | Check and apply a change of a Deployment's requests and limits |
 //! | [`rollout`]    | A Deployment's revisions and the comparison of two of them |
-//! | [`nodes`]      | Node maintenance: cordon and uncordon |
+//! | [`nodes`]      | Node maintenance: cordon, uncordon and drain |
 //!
 //! ## Quick Start
 //!

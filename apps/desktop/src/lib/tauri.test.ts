@@ -37,6 +37,10 @@ import {
   rollbackDeployment,
   isNodeWriteNotAllowed,
   setNodeSchedulable,
+  drainPlan,
+  startDrain,
+  stopDrain,
+  listDrains,
   revealSecretValue,
   copySecretValue,
   exportSecretEnv,
@@ -859,5 +863,40 @@ describe("node maintenance (#664)", () => {
     expect(isNodeWriteNotAllowed({ kind: "read_only", context: "prod-aks", message })).toBe(false);
     expect(isNodeWriteNotAllowed(message)).toBe(false);
     expect(isNodeWriteNotAllowed(null)).toBe(false);
+  });
+
+  it("drainPlan reads the node's review on the cluster named", async () => {
+    mockedInvoke.mockResolvedValueOnce({ node: "aks-pool1-1" });
+    await drainPlan("/k", "aks-pool1-1", "prod-aks");
+    expect(mockedInvoke).toHaveBeenCalledWith("drain_plan", {
+      kubeconfigPath: "/k",
+      name: "aks-pool1-1",
+      context: "prod-aks",
+    });
+  });
+
+  it("startDrain sends its id, the reviewed pods with their UIDs and the context: the cordon is the backend's call", async () => {
+    mockedInvoke.mockResolvedValueOnce("d1");
+    const pods = [{ namespace: "default", name: "api", uid: "u1" }];
+    await expect(startDrain("/k", "d1", "aks-pool1-1", pods, "prod-aks")).resolves.toBe("d1");
+    expect(mockedInvoke).toHaveBeenCalledWith("start_drain", {
+      kubeconfigPath: "/k",
+      drainId: "d1",
+      name: "aks-pool1-1",
+      pods,
+      context: "prod-aks",
+    });
+  });
+
+  it("listDrains asks for every drain the backend runs", async () => {
+    mockedInvoke.mockResolvedValueOnce([]);
+    await expect(listDrains()).resolves.toEqual([]);
+    expect(mockedInvoke).toHaveBeenCalledWith("list_drains");
+  });
+
+  it("stopDrain names the drain only: it writes nothing", async () => {
+    mockedInvoke.mockResolvedValueOnce(null);
+    await stopDrain("d1");
+    expect(mockedInvoke).toHaveBeenCalledWith("stop_drain", { drainId: "d1" });
   });
 });
