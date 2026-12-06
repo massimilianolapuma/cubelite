@@ -40,6 +40,7 @@ import {
   drainPlan,
   startDrain,
   stopDrain,
+  listDrains,
   revealSecretValue,
   copySecretValue,
   exportSecretEnv,
@@ -885,6 +886,12 @@ describe("node maintenance (#664)", () => {
       pods,
       context: "prod-aks",
     });
+  });
+
+  it("listDrains asks for every drain the backend runs", async () => {
+    mockedInvoke.mockResolvedValueOnce([]);
+    await expect(listDrains()).resolves.toEqual([]);
+    expect(mockedInvoke).toHaveBeenCalledWith("list_drains");
   });
 
   it("stopDrain names the drain only: it writes nothing", async () => {

@@ -10,13 +10,14 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use cubelite_core::nodes::{
-    DrainPlan, DrainPlanError, DrainStop, DrainTarget, DrainTiming, NodeWriteError,
+    DrainPlan, DrainPlanError, DrainProgress, DrainStop, DrainTarget, DrainTiming, NodeWriteError,
 };
 use cubelite_core::{KubeClient, KubeconfigError};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// Why a cordon or an uncordon was not written, as the webview receives it:
 /// it matches `kind`, never the text. `not_allowed`: the sentence names the
@@ -106,15 +107,36 @@ pub async fn drain_plan(
         .map_err(|e| NodeWriteFailure::of_plan(e, context.as_deref()))
 }
 
-/// The drains running, by id.
+/// The drains running, by id, and those ended a moment ago: a webview that
+/// reloads finds them with [`list_drains`] (§5.4).
 #[derive(Default)]
 pub struct DrainState(Mutex<HashMap<String, RunningDrain>>);
 
-/// One drain running: where, and its stop.
+/// How long an ended drain stays listed: long enough for a webview that
+/// listed it running to read its end, not so long that an old end shows
+/// again after a reload.
+const ENDED_KEPT: Duration = Duration::from_secs(60);
+
+/// One drain: where, its stop, and its last progress.
 struct RunningDrain {
+    kubeconfig_path: String,
     context: Option<String>,
     node: String,
     stop: DrainStop,
+    progress: Option<DrainProgress>,
+    /// When its last progress, the one with its end, arrived.
+    ended_at: Option<Instant>,
+}
+
+/// A drain as `list_drains` gives it to the webview.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct DrainInfo {
+    pub id: String,
+    pub kubeconfig_path: String,
+    pub context: Option<String>,
+    pub node: String,
+    /// Its last progress; null before the first one.
+    pub progress: Option<DrainProgress>,
 }
 
 impl DrainState {
@@ -123,79 +145,160 @@ impl DrainState {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Forget the drains that ended more than [`ENDED_KEPT`] before `now`.
+    fn prune(drains: &mut HashMap<String, RunningDrain>, now: Instant) {
+        drains.retain(|_, d| {
+            d.ended_at
+                .is_none_or(|at| now.saturating_duration_since(at) < ENDED_KEPT)
+        });
+    }
+
     /// Record the drain `id` of `node` on `context`, and give its stop. At
-    /// most one drain per node (§5.4); an id is never used twice.
-    fn begin(&self, id: &str, context: Option<&str>, node: &str) -> Result<DrainStop, String> {
+    /// most one drain runs per node (§5.4); one that ended makes room. An id
+    /// is never used twice.
+    fn begin(
+        &self,
+        id: &str,
+        kubeconfig_path: &str,
+        context: Option<&str>,
+        node: &str,
+        now: Instant,
+    ) -> Result<DrainStop, String> {
         let mut drains = self.lock();
+        Self::prune(&mut drains, now);
+        let same_node = |d: &RunningDrain| d.node == node && d.context.as_deref() == context;
         if drains
             .values()
-            .any(|d| d.node == node && d.context.as_deref() == context)
+            .any(|d| same_node(d) && d.ended_at.is_none())
         {
             return Err(format!("{node} is being drained already."));
         }
         if drains.contains_key(id) {
             return Err("This drain was started already.".to_string());
         }
+        drains.retain(|_, d| !same_node(d));
         let stop = DrainStop::new();
         drains.insert(
             id.to_string(),
             RunningDrain {
+                kubeconfig_path: kubeconfig_path.to_string(),
                 context: context.map(str::to_string),
                 node: node.to_string(),
                 stop: stop.clone(),
+                progress: None,
+                ended_at: None,
             },
         );
         Ok(stop)
     }
 
-    /// Stop the drain `id`; true when it was running.
-    fn stop(&self, id: &str) -> bool {
-        match self.lock().get(id) {
-            Some(drain) => {
-                drain.stop.stop();
-                true
+    /// Keep `progress` as the last of the drain `id`.
+    fn record(&self, id: &str, progress: &DrainProgress, now: Instant) {
+        if let Some(drain) = self.lock().get_mut(id) {
+            if progress.end.is_some() {
+                drain.ended_at = Some(now);
             }
-            None => false,
+            drain.progress = Some(progress.clone());
         }
     }
 
-    /// Forget the drain `id`, ended.
-    fn end(&self, id: &str) {
-        self.lock().remove(id);
+    /// Stop the drain `id`; true when it was running.
+    fn stop(&self, id: &str) -> bool {
+        match self.lock().get(id) {
+            Some(drain) if drain.ended_at.is_none() => {
+                drain.stop.stop();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The task of the drain `id` is over, however it ended. One that
+    /// reported its end stays listed for a while; one that did not (its
+    /// client could not be built, or it panicked) is forgotten.
+    fn finish(&self, id: &str) {
+        let mut drains = self.lock();
+        if drains.get(id).is_some_and(|d| d.ended_at.is_none()) {
+            drains.remove(id);
+        }
+    }
+
+    /// Every drain running, and those ended within [`ENDED_KEPT`], by id.
+    fn list(&self, now: Instant) -> Vec<DrainInfo> {
+        let mut drains = self.lock();
+        Self::prune(&mut drains, now);
+        let mut list: Vec<DrainInfo> = drains
+            .iter()
+            .map(|(id, d)| DrainInfo {
+                id: id.clone(),
+                kubeconfig_path: d.kubeconfig_path.clone(),
+                context: d.context.clone(),
+                node: d.node.clone(),
+                progress: d.progress.clone(),
+            })
+            .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        list
+    }
+}
+
+/// Runs its closure when dropped: at the end of a task, whether it returned
+/// or panicked.
+struct OnDrop<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
     }
 }
 
 /// Start the drain of `name` reviewed by the user: cordon it first unless
-/// it is cordoned now, then evict `pods` (each with its reviewed UID). `drain_id`
-/// is chosen by the webview, so it listens to `drain-progress:{drain_id}`
-/// before the first progress is sent; it is returned. A write: refused on a
-/// read-only cluster (#662).
+/// it is cordoned now, then evict `pods` (each with its reviewed UID).
+/// `drain_id` is chosen by the webview, so it listens to
+/// `drain-progress:{drain_id}` before the first progress is sent; it is
+/// returned. The id is recorded before anything else, so a Stop sent while
+/// the client is built is not lost. A write: refused on a read-only cluster
+/// (#662).
 #[tauri::command]
-pub async fn start_drain(
-    app: AppHandle,
+pub async fn start_drain<R: Runtime>(
+    app: AppHandle<R>,
     kubeconfig_path: String,
     drain_id: String,
     name: String,
     pods: Vec<DrainTarget>,
     context: Option<String>,
 ) -> Result<String, NodeWriteFailure> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| NodeWriteFailure::Failed { message: reason(e) })?;
     let stop = app
         .state::<DrainState>()
-        .begin(&drain_id, context.as_deref(), &name)
+        .begin(
+            &drain_id,
+            &kubeconfig_path,
+            context.as_deref(),
+            &name,
+            Instant::now(),
+        )
         .map_err(|message| NodeWriteFailure::Failed { message })?;
+    let client = match KubeClient::new(&kubeconfig_path, context.as_deref()).await {
+        Ok(client) => client,
+        Err(e) => {
+            app.state::<DrainState>().finish(&drain_id);
+            return Err(NodeWriteFailure::Failed { message: reason(e) });
+        }
+    };
     let id = drain_id.clone();
     tauri::async_runtime::spawn(async move {
         let event = format!("drain-progress:{id}");
+        let ended = app.clone();
+        let ended_id = id.clone();
+        let _finish = OnDrop(move || ended.state::<DrainState>().finish(&ended_id));
+        let drains = app.state::<DrainState>();
         client
             .drain(&name, pods, DrainTiming::default(), &stop, |progress| {
+                drains.record(&id, progress, Instant::now());
                 // Ignore emit errors: the window may have been closed.
                 let _ = app.emit(&event, progress);
             })
             .await;
-        app.state::<DrainState>().end(&id);
     });
     Ok(drain_id)
 }
@@ -204,9 +307,16 @@ pub async fn start_drain(
 /// finish terminating. Succeeds when it already ended. Writes nothing, so it
 /// runs on a read-only cluster too.
 #[tauri::command]
-pub async fn stop_drain(app: AppHandle, drain_id: String) -> Result<(), String> {
+pub async fn stop_drain<R: Runtime>(app: AppHandle<R>, drain_id: String) -> Result<(), String> {
     app.state::<DrainState>().stop(&drain_id);
     Ok(())
+}
+
+/// The drains running, and those ended within a minute, with their last
+/// progress: a webview that reloads listens to them again. A read.
+#[tauri::command]
+pub async fn list_drains<R: Runtime>(app: AppHandle<R>) -> Result<Vec<DrainInfo>, String> {
+    Ok(app.state::<DrainState>().list(Instant::now()))
 }
 
 #[cfg(test)]
@@ -214,6 +324,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use serde_json::json;
+
+    use cubelite_core::nodes::{CordonStep, DrainEnd};
 
     use super::*;
     use crate::commands::ts_parity::{keys, ts_fields, ts_union};
@@ -301,29 +413,180 @@ mod tests {
         );
     }
 
+    const KC: &str = "/home/u/.kube/config";
+
+    fn progress(end: Option<DrainEnd>) -> DrainProgress {
+        DrainProgress {
+            node: "aks-pool1-1".into(),
+            cordon: CordonStep::Done,
+            pods: vec![],
+            arrived: vec![],
+            end,
+        }
+    }
+
     #[test]
     fn one_drain_per_node_and_cluster() {
         let drains = DrainState::default();
+        let t = Instant::now();
         let stop = drains
-            .begin("d1", Some("prod-aks"), "aks-pool1-1")
+            .begin("d1", KC, Some("prod-aks"), "aks-pool1-1", t)
             .expect("first");
         assert_eq!(
-            drains.begin("d2", Some("prod-aks"), "aks-pool1-1").err(),
+            drains
+                .begin("d2", KC, Some("prod-aks"), "aks-pool1-1", t)
+                .err(),
             Some("aks-pool1-1 is being drained already.".to_string())
         );
         // The same name on another cluster is another node.
-        assert!(drains.begin("d3", Some("dev-aks"), "aks-pool1-1").is_ok());
+        assert!(drains
+            .begin("d3", KC, Some("dev-aks"), "aks-pool1-1", t)
+            .is_ok());
         assert_eq!(
-            drains.begin("d1", Some("prod-aks"), "aks-pool1-2").err(),
+            drains
+                .begin("d1", KC, Some("prod-aks"), "aks-pool1-2", t)
+                .err(),
             Some("This drain was started already.".to_string())
         );
 
         assert!(!stop.is_stopped());
         assert!(drains.stop("d1"));
         assert!(stop.is_stopped());
-        drains.end("d1");
+        drains.record("d1", &progress(Some(DrainEnd::Stopped)), t);
+        drains.finish("d1");
         assert!(!drains.stop("d1"), "an ended drain has nothing to stop");
-        assert!(drains.begin("d4", Some("prod-aks"), "aks-pool1-1").is_ok());
+        // An ended drain makes room for the next one, which replaces it.
+        assert!(drains
+            .begin("d4", KC, Some("prod-aks"), "aks-pool1-1", t)
+            .is_ok());
+        let ids: Vec<String> = drains.list(t).into_iter().map(|d| d.id).collect();
+        assert_eq!(ids, ["d3", "d4"]);
+    }
+
+    #[test]
+    fn the_list_gives_each_drain_with_its_last_progress_and_an_end_for_a_minute() {
+        let drains = DrainState::default();
+        let t = Instant::now();
+        drains
+            .begin("d1", KC, Some("prod-aks"), "aks-pool1-1", t)
+            .expect("begin");
+        assert_eq!(
+            drains.list(t),
+            [DrainInfo {
+                id: "d1".into(),
+                kubeconfig_path: KC.into(),
+                context: Some("prod-aks".into()),
+                node: "aks-pool1-1".into(),
+                progress: None,
+            }]
+        );
+        drains.record("d1", &progress(None), t);
+        assert_eq!(drains.list(t)[0].progress, Some(progress(None)));
+        drains.record("d1", &progress(Some(DrainEnd::Drained)), t);
+        drains.finish("d1");
+        let later = t + Duration::from_secs(59);
+        assert_eq!(
+            drains.list(later)[0].progress,
+            Some(progress(Some(DrainEnd::Drained)))
+        );
+        assert!(drains.list(t + Duration::from_secs(60)).is_empty());
+        assert_eq!(
+            serde_json::to_value(DrainInfo {
+                id: "d1".into(),
+                kubeconfig_path: KC.into(),
+                context: None,
+                node: "n".into(),
+                progress: None,
+            })
+            .expect("json")
+            .as_object()
+            .expect("object")
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<String>>(),
+            ts_fields("DrainInfo")
+        );
+    }
+
+    #[test]
+    fn a_task_that_panics_is_forgotten() {
+        let drains = DrainState::default();
+        drains
+            .begin("d1", KC, Some("prod-aks"), "aks-pool1-1", Instant::now())
+            .expect("begin");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _finish = OnDrop(|| drains.finish("d1"));
+            panic!("the drain task panicked");
+        }));
+        assert!(panicked.is_err());
+        assert!(drains.list(Instant::now()).is_empty());
+        // The node can be drained again.
+        assert!(drains
+            .begin("d2", KC, Some("prod-aks"), "aks-pool1-1", Instant::now())
+            .is_ok());
+    }
+
+    fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder()
+            .manage(DrainState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app")
+    }
+
+    #[tokio::test]
+    async fn the_id_is_recorded_before_the_client_is_built_and_forgotten_when_it_fails() {
+        let app = mock_app();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing.yaml");
+        let path = missing.to_str().expect("utf-8 path").to_string();
+
+        // A drain of the node runs: a second start is refused before any
+        // kubeconfig is read, so the id is recorded first.
+        app.state::<DrainState>()
+            .begin("d1", KC, Some("prod-aks"), "aks-pool1-1", Instant::now())
+            .expect("begin");
+        let refused = start_drain(
+            app.handle().clone(),
+            path.clone(),
+            "d2".into(),
+            "aks-pool1-1".into(),
+            vec![],
+            Some("prod-aks".into()),
+        )
+        .await;
+        assert_eq!(
+            refused,
+            Err(NodeWriteFailure::Failed {
+                message: "aks-pool1-1 is being drained already.".into()
+            })
+        );
+
+        // A client that cannot be built leaves nothing behind.
+        let failed = start_drain(
+            app.handle().clone(),
+            path.clone(),
+            "d3".into(),
+            "aks-pool1-2".into(),
+            vec![],
+            Some("prod-aks".into()),
+        )
+        .await;
+        assert_eq!(
+            failed,
+            Err(NodeWriteFailure::Failed {
+                message: format!("kubeconfig file not found: {path}")
+            })
+        );
+        let ids: Vec<String> = list_drains(app.handle().clone())
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, ["d1"]);
+        stop_drain(app.handle().clone(), "d1".into())
+            .await
+            .expect("stop");
     }
 
     #[test]
@@ -331,8 +594,8 @@ mod tests {
         use crate::commands::ts_parity::names;
         use cubelite_core::limits::Amounts;
         use cubelite_core::nodes::{
-            BudgetInfo, CordonStep, DrainEnd, DrainGroup, DrainPod, DrainProgress, NodePool,
-            PlanGap, PlanPart, PodDrainState, PodOwner, PodProgress, PodRef, Room,
+            BudgetInfo, DrainGroup, DrainPod, NodePool, PlanGap, PlanPart, PodDrainState, PodOwner,
+            PodProgress, PodRef, Room,
         };
 
         let pod = DrainPod {

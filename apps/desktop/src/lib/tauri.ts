@@ -1335,6 +1335,20 @@ export function startDrain(
   return invoke("start_drain", { kubeconfigPath, drainId, name, pods, context: context ?? null });
 }
 
+/** A drain the backend runs, or ended within a minute; `progress` is its last, null before the first. */
+export type DrainInfo = {
+  id: string;
+  kubeconfig_path: string;
+  context: string | null;
+  node: string;
+  progress: DrainProgress | null;
+};
+
+/** The drains the backend runs, for a webview that reloaded and listens to them again. A read. */
+export function listDrains(): Promise<DrainInfo[]> {
+  return invoke("list_drains");
+}
+
 /** Stop the drain `drainId`: no new eviction is asked. Writes nothing: allowed on a read-only cluster. */
 export function stopDrain(drainId: string): Promise<void> {
   return invoke("stop_drain", { drainId });

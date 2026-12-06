@@ -109,6 +109,8 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("drain_plan", Kind::Read),
     ("start_drain", Kind::Write),
     ("stop_drain", Kind::Read),
+    // The drains running, for a webview that reloads.
+    ("list_drains", Kind::Read),
     // Changes to the cluster.
     ("apply_resource_yaml", Kind::Write),
     ("resource_facts", Kind::Read),
@@ -418,6 +420,7 @@ mod tests {
             "compare_revisions",
             "drain_plan",
             "stop_drain",
+            "list_drains",
         ] {
             assert_eq!(
                 f.check(
