@@ -901,6 +901,12 @@ export const FIXTURES = {
   drainRetrySteps: 4,
   /** Pods whose eviction is refused, with the cluster's words. */
   drainRefusals: {} as Record<string, string>,
+  /**
+   * How long after a cordon or an uncordon the node lifecycle controller adds
+   * or removes the cordon's taint, in ms: the first `list_nodes` that comes at
+   * least this long after the write has it, an earlier one does not (#664 §4).
+   */
+  nodeTaintLagMs: 1000,
 };
 
 /** Serializable init script installing the IPC mock; `overrides` replace fixtures by key. */
@@ -918,6 +924,9 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
   const streamIdsByContainer = {};
   // Last custom kubeconfig list handed to kubeconfig_sources (null = defaults).
   let customSpec = null;
+  // The cordon taints the node lifecycle controller has yet to add or remove
+  // (#664 §4): { at, apply }, applied by the first list_nodes from \`at\` on.
+  let taintChanges = [];
 
   // --- The resources commands (resource_facts, evaluate_resources,
   // apply_resources, clear_resources_override): a stand-in for the core's
@@ -1336,21 +1345,33 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
             .map((k) => ({ key: k.key, reason: k.binary ? "binary" : "not_a_name" })),
         };
       }
-      case "list_nodes":
-        return fixtures.nodes;
+      case "list_nodes": {
+        // The controller's taint changes that are due by now land first.
+        const now = Date.now();
+        taintChanges = taintChanges.filter((change) => (change.at <= now ? (change.apply(), false) : true));
+        return JSON.parse(JSON.stringify(fixtures.nodes));
+      }
       case "set_node_schedulable": {
-        // A stand-in for the core's merge patch (#664 §6.1). The node lifecycle
-        // controller adds or removes the cordon's taint; here at once.
+        // A stand-in for the core's merge patch (#664 §6.1): the spec changes
+        // at once. The node lifecycle controller adds or removes the cordon's
+        // taint a moment later, as on a real cluster: nodeTaintLagMs.
         (window.__nodeWrites ??= []).push(args);
         const refuse = fixtures.nodeWriteError;
         const node = fixtures.nodes.find((n) => n.name === args.name);
         const write = () => {
           if (refuse) throw refuse;
           if (!node) throw { kind: "failed", message: 'nodes "' + args.name + '" not found' };
-          const cordon = "node.kubernetes.io/unschedulable";
-          const others = node.taints.filter((t) => t.key !== cordon);
           node.unschedulable = !args.schedulable;
-          node.taints = args.schedulable ? others : [{ key: cordon, value: null, effect: "NoSchedule" }, ...others];
+          const cordon = "node.kubernetes.io/unschedulable";
+          taintChanges.push({
+            at: Date.now() + fixtures.nodeTaintLagMs,
+            apply: () => {
+              const others = node.taints.filter((t) => t.key !== cordon);
+              node.taints = args.schedulable
+                ? others
+                : [{ key: cordon, value: null, effect: "NoSchedule" }, ...others];
+            },
+          });
           return null;
         };
         if (!fixtures.nodeWriteMs) return write();

@@ -57,7 +57,7 @@ beforeEach(() => {
   toasts.items = [];
   clusterSettings.reset();
   resources.clear();
-  nodeMaintenance.pending = {};
+  nodeMaintenance.reset();
   app.kubeconfigPath = KC;
   app.activeCluster = "prod-aks";
   app.connecting = null;
@@ -136,5 +136,40 @@ describe("Nodes view: cordon then uncordon from the panel", () => {
     expect(within(panel()).queryByText("Ready · cordoned")).toBeNull();
     expect(setNodeSchedulable).toHaveBeenNthCalledWith(1, KC, "aks-pool1-1", false, "prod-aks");
     expect(setNodeSchedulable).toHaveBeenNthCalledWith(2, KC, "aks-pool1-1", true, "prod-aks");
+  });
+
+  it("stays pending across a close and a reopen of the panel, until the list shows the node cordoned", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([node(false)]);
+    render(NodesView);
+    await screen.findByRole("button", { name: /^aks-pool1-1\b/ });
+    app.selectedNode = "aks-pool1-1";
+    const cordon = await within(await screen.findByRole("dialog", { name: "aks-pool1-1" })).findByRole("button", {
+      name: "Cordon",
+    });
+
+    // The write's own read of the nodes is overtaken by another one, which still shows it schedulable.
+    let ours!: (list: NodeInfo[]) => void;
+    vi.mocked(listNodes).mockReturnValueOnce(new Promise((res) => (ours = res)));
+    await fireEvent.click(cordon);
+    await vi.waitFor(() => expect(listNodes).toHaveBeenCalledTimes(2));
+    vi.mocked(listNodes).mockResolvedValueOnce([node(false)]);
+    await resources.loadKind("nodes");
+    ours([node(true)]);
+    await vi.waitFor(() => expect(toasts.items.at(-1)?.message).toBe("aks-pool1-1 cordoned: it takes no new pods."));
+
+    await fireEvent.click(within(panel()).getByRole("button", { name: "Close" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "aks-pool1-1" })).toBeNull());
+    app.selectedNode = "aks-pool1-1";
+    const again = await within(await screen.findByRole("dialog", { name: "aks-pool1-1" })).findByRole("button", {
+      name: "Cordon",
+    });
+    expect(again).toHaveAttribute("aria-busy", "true");
+    await fireEvent.click(again);
+    expect(setNodeSchedulable).toHaveBeenCalledTimes(1);
+
+    vi.mocked(listNodes).mockResolvedValueOnce([node(true)]);
+    await resources.loadKind("nodes");
+    const uncordon = await within(footer()).findByRole("button", { name: "Uncordon" });
+    expect(uncordon).not.toHaveAttribute("aria-busy");
   });
 });

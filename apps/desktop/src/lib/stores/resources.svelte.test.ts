@@ -137,6 +137,20 @@ describe("kindCount", () => {
     expect(resources.kindCount("nodes")).toBe(0);
   });
 
+  it("says whether its list was stored: loaded, failed, or overtaken by a later load", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([]);
+    expect(await resources.loadKind("nodes")).toBe("loaded");
+    vi.mocked(listNodes).mockRejectedValueOnce(new Error("boom"));
+    expect(await resources.loadKind("nodes")).toBe("failed");
+    let answer!: (list: never[]) => void;
+    vi.mocked(listNodes).mockReturnValueOnce(new Promise((res) => (answer = res)));
+    const first = resources.loadKind("nodes");
+    vi.mocked(listNodes).mockResolvedValueOnce([]);
+    expect(await resources.loadKind("nodes")).toBe("loaded");
+    answer([]);
+    expect(await first).toBe("superseded");
+  });
+
   it("forgets loaded kinds on clear()", async () => {
     vi.mocked(listNodes).mockResolvedValue([]);
     await resources.loadKind("nodes");
