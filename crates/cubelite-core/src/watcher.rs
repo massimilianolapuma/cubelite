@@ -39,7 +39,7 @@ use crate::resources::{
     ConfigMapInfo, ConfigMapKeyInfo, ContainerInfo, ContainerResourcesInfo, CronJobInfo,
     DeploymentConditionInfo, DeploymentInfo, IngressInfo, JobInfo, NamespaceInfo, NodeInfo,
     PodInfo, PvcInfo, QuantityInfo, ResourcePairInfo, SecretInfo, SecretKeyInfo, ServiceInfo,
-    StatefulSetInfo, TemplateContainerInfo,
+    StatefulSetInfo, TaintInfo, TemplateContainerInfo,
 };
 
 /// Selects which Kubernetes resource type to watch.
@@ -270,21 +270,45 @@ pub(crate) fn pod_to_info(pod: Pod) -> Option<PodInfo> {
     let spec = pod.spec.unwrap_or_default();
     let status = pod.status.unwrap_or_default();
     let statuses = status.container_statuses.unwrap_or_default();
+    let init_statuses = status.init_container_statuses.unwrap_or_default();
 
+    // App containers in spec order, then native sidecars (init containers
+    // with `restartPolicy: Always`), as the Deployment's template lists them.
+    // A sidecar's readiness and restarts are in `initContainerStatuses`.
+    // Plain init containers have no card: they ran before the pod started.
+    let sidecars: Vec<&Container> = spec
+        .init_containers
+        .iter()
+        .flatten()
+        .filter(|c| c.restart_policy.as_deref() == Some("Always"))
+        .collect();
+    let info = |c: &Container, sidecar: bool| {
+        let own = if sidecar { &init_statuses } else { &statuses };
+        ContainerInfo {
+            name: c.name.clone(),
+            image: c.image.clone(),
+            ready: own.iter().any(|cs| cs.name == c.name && cs.ready),
+            sidecar,
+            resources: container_resources(c),
+        }
+    };
     let containers: Vec<ContainerInfo> = spec
         .containers
         .iter()
-        .map(|c| ContainerInfo {
-            name: c.name.clone(),
-            image: c.image.clone(),
-            ready: statuses.iter().any(|cs| cs.name == c.name && cs.ready),
-            resources: container_resources(c),
-        })
+        .map(|c| info(c, false))
+        .chain(sidecars.iter().map(|c| info(c, true)))
         .collect();
 
+    // Counted as `kubectl get pods` prints READY and RESTARTS for a running
+    // pod: app containers and native sidecars, not plain init containers.
     let total_containers = containers.len() as i32;
     let ready_containers = containers.iter().filter(|c| c.ready).count() as i32;
-    let restarts = statuses.iter().map(|cs| cs.restart_count).sum();
+    let sidecar_restarts: i32 = init_statuses
+        .iter()
+        .filter(|cs| sidecars.iter().any(|c| c.name == cs.name))
+        .map(|cs| cs.restart_count)
+        .sum();
+    let restarts = statuses.iter().map(|cs| cs.restart_count).sum::<i32>() + sidecar_restarts;
 
     Some(PodInfo {
         name,
@@ -813,12 +837,26 @@ pub(crate) fn node_to_info(n: Node) -> Option<NodeInfo> {
         .status
         .and_then(|s| s.node_info)
         .map(|ni| ni.kubelet_version);
+    let spec = n.spec.unwrap_or_default();
+    let taints = spec
+        .taints
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| TaintInfo {
+            key: t.key,
+            // `kubectl` shows an empty value as no value (`key:effect`).
+            value: t.value.filter(|v| !v.is_empty()),
+            effect: t.effect,
+        })
+        .collect();
     Some(NodeInfo {
         name,
         status: if ready { "Ready" } else { "NotReady" }.to_string(),
         roles,
         version,
         creation_timestamp: creation,
+        unschedulable: spec.unschedulable.unwrap_or(false),
+        taints,
     })
 }
 
@@ -972,6 +1010,93 @@ mod tests {
         assert_eq!(info.containers.len(), 1);
         assert_eq!(info.containers[0].image.as_deref(), Some("nginx:1.27"));
         assert_eq!(info.labels.get("app").map(String::as_str), Some("my"));
+    }
+
+    /// A pod with a native sidecar, as kubectl prints it (#653): two app
+    /// containers, a plain init container that ran to completion and a
+    /// sidecar (`restartPolicy: Always`) whose status lives in
+    /// `initContainerStatuses`. `sidecar_ready` sets the sidecar's readiness.
+    fn sidecar_pod(sidecar_ready: bool) -> k8s_openapi::api::core::v1::Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": { "name": "api-0", "namespace": "default" },
+            "spec": {
+                "containers": [
+                    { "name": "api", "image": "ghcr.io/x/api:2.1" },
+                    { "name": "worker", "image": "ghcr.io/x/worker:2.1" }
+                ],
+                "initContainers": [
+                    { "name": "migrate", "image": "ghcr.io/x/migrate:2.1" },
+                    { "name": "mesh", "image": "ghcr.io/x/mesh:1.0",
+                      "restartPolicy": "Always",
+                      "resources": {
+                          "requests": { "cpu": "50m", "memory": "64Mi" },
+                          "limits": { "memory": "128Mi" }
+                      } }
+                ]
+            },
+            "status": {
+                "phase": "Running",
+                "initContainerStatuses": [
+                    { "name": "migrate", "image": "ghcr.io/x/migrate:2.1", "imageID": "",
+                      "ready": false, "restartCount": 4, "started": false,
+                      "state": { "terminated": { "exitCode": 0, "reason": "Completed" } } },
+                    { "name": "mesh", "image": "ghcr.io/x/mesh:1.0", "imageID": "",
+                      "ready": sidecar_ready, "restartCount": 2, "started": true,
+                      "state": { "running": {} } }
+                ],
+                "containerStatuses": [
+                    { "name": "api", "image": "ghcr.io/x/api:2.1", "imageID": "",
+                      "ready": true, "restartCount": 1, "state": { "running": {} } },
+                    { "name": "worker", "image": "ghcr.io/x/worker:2.1", "imageID": "",
+                      "ready": true, "restartCount": 0, "state": { "running": {} } }
+                ]
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pod_to_info_lists_native_sidecars_after_app_containers_and_leaves_plain_init_out() {
+        let info = pod_to_info(sidecar_pod(true)).unwrap();
+        let names: Vec<_> = info
+            .containers
+            .iter()
+            .map(|c| (c.name.as_str(), c.sidecar))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("api", false), ("worker", false), ("mesh", true)]
+        );
+        let mesh = &info.containers[2];
+        assert_eq!(mesh.image.as_deref(), Some("ghcr.io/x/mesh:1.0"));
+        assert!(mesh.ready, "readiness comes from initContainerStatuses");
+        assert_eq!(
+            mesh.resources.cpu.request.as_ref().map(|q| q.text.as_str()),
+            Some("50m")
+        );
+        assert_eq!(
+            mesh.resources.memory.limit.as_ref().map(|q| q.amount),
+            Some(Some(134_217_728.0))
+        );
+    }
+
+    #[test]
+    fn pod_to_info_counts_a_native_sidecar_as_kubectl_get_pods_does() {
+        // kubectl READY: app containers plus restartable init containers;
+        // a started sidecar counts when ready. RESTARTS once initialized:
+        // app containers plus sidecars, not the completed plain init.
+        let ready = pod_to_info(sidecar_pod(true)).unwrap();
+        assert_eq!((ready.ready_containers, ready.total_containers), (3, 3));
+        assert!(ready.ready);
+        assert_eq!(ready.restarts, 3);
+
+        let not_ready = pod_to_info(sidecar_pod(false)).unwrap();
+        assert_eq!(
+            (not_ready.ready_containers, not_ready.total_containers),
+            (2, 3)
+        );
+        assert!(!not_ready.ready, "a pod waits for its sidecar's readiness");
+        assert!(!not_ready.containers[2].ready);
     }
 
     #[test]

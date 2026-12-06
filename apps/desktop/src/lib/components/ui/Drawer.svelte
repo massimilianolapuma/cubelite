@@ -44,7 +44,6 @@
 
 	const mode = $derived(layout.docked ? 'docked' : 'overlay');
 
-	let root = $state<HTMLElement | null>(null);
 	let heading = $state<HTMLElement | null>(null);
 
 	let body = $state<HTMLElement | null>(null);
@@ -52,6 +51,23 @@
 	// the actions then scroll with the content instead of leaving it a sliver.
 	let height = $state(0);
 	const pinned = $derived(height === 0 || height >= 400);
+
+	// Where the pinned actions start, for the toasts to stand above them, not
+	// over their buttons (#636). The row moves with the panel's height (the
+	// window, the log panel) and its own (its buttons wrap), and the window's
+	// bottom edge it is measured from moves with the window.
+	let actions = $state<HTMLElement | null>(null);
+	let actionsHeight = $state(0);
+	let windowHeight = $state(0);
+	$effect(() => {
+		void height;
+		void actionsHeight;
+		void windowHeight;
+		layout.panelActionsInset = actions
+			? Math.max(0, Math.round(window.innerHeight - actions.getBoundingClientRect().top))
+			: 0;
+		return () => (layout.panelActionsInset = 0);
+	});
 
 	// Opening moves focus to the heading; closing gives it back to the row of
 	// the object shown, unless the user has meanwhile moved on to something
@@ -79,12 +95,17 @@
 		heading.focus({ preventScroll: true });
 	});
 	onDestroy(() => {
-		const active = document.activeElement;
-		const stillHere = active === null || active === document.body || (root?.contains(active) ?? false);
-		if (!stillHere) return;
-		// The row may be gone with its object: the list is the next best place.
-		const target = opener?.isConnected ? opener : document.querySelector<HTMLElement>('main .list-row');
-		target?.focus({ preventScroll: true });
+		// Once the teardown is over, and only if the focus was lost with it (it was
+		// in the panel, or in a dialog opened from it that goes with it): not where
+		// the user has meanwhile moved on to. Such a dialog (YAML, Shell, a revision)
+		// is torn down after the panel and holds the page inert until then.
+		queueMicrotask(() => {
+			const active = document.activeElement;
+			if (active !== null && active !== document.body && active.isConnected) return;
+			// The row may be gone with its object: the list is the next best place.
+			const target = opener?.isConnected ? opener : document.querySelector<HTMLElement>('main .list-row');
+			target?.focus({ preventScroll: true });
+		});
 	});
 
 	function headingKey(event: KeyboardEvent) {
@@ -99,7 +120,6 @@
 
 <Portal to={host ?? undefined} disabled={!host}>
 	<div
-		bind:this={root}
 		bind:clientHeight={height}
 		class="card flex w-[360px] max-w-full shrink-0 flex-col rounded-xl {mode === 'docked'
 			? 'ml-3 bg-surface-container'
@@ -142,9 +162,16 @@
 		</div>
 
 		{#if footer && pinned}
-			<footer class="flex flex-wrap items-center gap-2 px-4 py-3" data-pinned="true">
+			<footer
+				bind:this={actions}
+				bind:clientHeight={actionsHeight}
+				class="flex flex-wrap items-center gap-2 px-4 py-3"
+				data-pinned="true"
+			>
 				{@render footer()}
 			</footer>
 		{/if}
 	</div>
 </Portal>
+
+<svelte:window bind:innerHeight={windowHeight} />

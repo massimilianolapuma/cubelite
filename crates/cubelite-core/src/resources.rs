@@ -53,6 +53,10 @@ pub struct ContainerInfo {
     pub image: Option<String>,
     /// `true` when the container reports ready.
     pub ready: bool,
+    /// Native sidecar: an init container with `restartPolicy: Always`. Its
+    /// readiness comes from `status.initContainerStatuses`.
+    #[serde(default)]
+    pub sidecar: bool,
     /// Requests and limits of the container.
     #[serde(default)]
     pub resources: ContainerResourcesInfo,
@@ -100,12 +104,14 @@ pub struct PodInfo {
     pub phase: Option<String>,
     /// `true` when all containers in the pod are ready.
     pub ready: bool,
-    /// Total number of container restarts across all containers in the pod.
+    /// Restarts of the app containers and native sidecars, as `kubectl get
+    /// pods` counts them for a pod past its init phase.
     pub restarts: i32,
-    /// Number of containers reporting ready.
+    /// App containers and native sidecars reporting ready (kubectl's READY).
     #[serde(default)]
     pub ready_containers: i32,
-    /// Total number of containers in the pod.
+    /// App containers plus native sidecars; plain init containers are not
+    /// counted, as in kubectl's READY.
     #[serde(default)]
     pub total_containers: i32,
     /// Node the pod is scheduled on.
@@ -117,7 +123,8 @@ pub struct PodInfo {
     /// Quality of Service class (`"Guaranteed"`, `"Burstable"`, `"BestEffort"`).
     #[serde(default)]
     pub qos_class: Option<String>,
-    /// Containers with per-container readiness and image.
+    /// App containers (spec order), then native sidecars, with readiness,
+    /// image and resources. Plain init containers are left out.
     #[serde(default)]
     pub containers: Vec<ContainerInfo>,
     /// Pod labels (drives selector-based child-pod matching).
@@ -423,6 +430,21 @@ pub struct NodeInfo {
     pub version: Option<String>,
     /// RFC 3339 creation timestamp, when reported by the API server.
     pub creation_timestamp: Option<String>,
+    /// `spec.unschedulable`: the node is cordoned and takes no new pods.
+    pub unschedulable: bool,
+    /// `spec.taints`, in the order the API server lists them.
+    pub taints: Vec<TaintInfo>,
+}
+
+/// One taint of a node (`spec.taints[]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaintInfo {
+    /// The taint key (e.g. `node.kubernetes.io/unschedulable`).
+    pub key: String,
+    /// The taint value; `None` when absent or empty, as `kubectl` shows it.
+    pub value: Option<String>,
+    /// `NoSchedule`, `PreferNoSchedule` or `NoExecute`.
+    pub effect: String,
 }
 
 /// Lightweight representation of a Kubernetes PersistentVolumeClaim.
@@ -544,6 +566,22 @@ mod tests {
         }
         assert_eq!(v["labels"]["app"], "web");
         assert_eq!(v["containers"][0]["ready"], true);
+    }
+
+    #[test]
+    fn container_info_marks_a_sidecar_and_reads_a_payload_without_the_mark() {
+        let sidecar = ContainerInfo {
+            name: "mesh".into(),
+            sidecar: true,
+            ..ContainerInfo::default()
+        };
+        let v = serde_json::to_value(&sidecar).expect("ContainerInfo must serialize");
+        assert_eq!(v["sidecar"], true);
+        let older: ContainerInfo = serde_json::from_value(
+            serde_json::json!({ "name": "api", "image": null, "ready": true }),
+        )
+        .expect("a payload without `sidecar` must deserialize");
+        assert!(!older.sidecar);
     }
 
     #[test]

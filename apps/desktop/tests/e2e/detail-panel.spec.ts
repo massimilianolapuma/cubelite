@@ -368,8 +368,17 @@ test("a pod panel shows the resource rows in its container card, inside the pane
   await expect(worker.locator('[data-resource-row="memory"]')).toContainText("498Mi of 512Mi · request 256Mi");
   expect(await fits(worker)).toBe(true);
   await expectRowsInside(panel, worker);
-  // A container without requests or limits in the payload has no rows.
-  await expect(panel.locator('[data-container="init-migrate"] [data-resource-row]')).toHaveCount(0);
+  // The native sidecar has its card, marked as in the Deployment's Resources
+  // section, with its rows; the plain init container has none (#653).
+  const envoy = panel.locator('[data-container="envoy"]');
+  await expect(envoy.locator("[data-container-sidecar]")).toHaveText("sidecar");
+  await expect(envoy.locator('[data-resource-row="cpu"]')).toContainText("38m used · request 100m · no limit");
+  expect(await fits(envoy)).toBe(true);
+  await expectRowsInside(panel, envoy);
+  await expect(worker.locator("[data-container-sidecar]")).toHaveCount(0);
+  await expect(panel.locator("[data-container]")).toHaveCount(2);
+  await expect(panel.locator('[data-container="init-migrate"]')).toHaveCount(0);
+  await expect(panel.getByText("2/2", { exact: true })).toBeVisible();
 });
 
 test("a long container name and long sentences wrap inside the panel instead of being cut", async ({ page }) => {
@@ -434,3 +443,50 @@ test("a long container name and long sentences wrap inside the panel instead of 
     await expectRowsInside(panel, card);
   }
 });
+
+// #636: a toast and the panel's action row both live in the bottom right
+// corner; the toast stands above the actions, which stay clickable.
+for (const [width, height, mode] of [
+  [1440, 900, "docked"],
+  [1280, 800, "overlay"],
+  [800, 600, "overlay"],
+] as const) {
+  test(`at ${width} × ${height} (${mode}) a toast leaves the panel's actions clickable`, async ({ page }) => {
+    await boot(page, width, height);
+    await open(page, "Pods");
+    await page.getByText("api-0").click();
+    const panel = page.getByRole("dialog", { name: "api-0" });
+    await expect(panel).toHaveAttribute("data-mode", mode);
+    const footer = panel.locator('footer[data-pinned="true"]');
+    await expect(footer).toBeVisible();
+
+    // Any toast will do: the cluster menu's copy reports in one.
+    await page.getByRole("button", { name: /^prod-aks (AKS|Production)/ }).click();
+    await page.getByRole("menuitem", { name: "Copy server address" }).click();
+    const toast = page.getByRole("status").locator("[data-tone]").first();
+    await expect(toast).toBeVisible();
+    // Where it comes to rest: it rises 8 px as it appears.
+    await toast.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+
+    // Every action is what the pointer finds at its centre, not the toast.
+    const covered = await footer.evaluate((row) =>
+      [...row.querySelectorAll("button")]
+        .filter((button) => {
+          const box = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return !hit || !button.contains(hit);
+        })
+        .map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim()),
+    );
+    expect(covered).toEqual([]);
+    const toastBox = (await toast.boundingBox())!;
+    expect(toastBox.y + toastBox.height).toBeLessThanOrEqual((await footer.boundingBox())!.y);
+
+    // A real click at the button's centre, while the toast is still up: no
+    // waiting for it to go, as a locator click would.
+    const button = (await panel.getByRole("button", { name: "Open logs" }).boundingBox())!;
+    await page.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
+    await expect(toast).toBeVisible();
+    await expect(page.getByLabel("Pod logs panel")).toBeVisible();
+  });
+}

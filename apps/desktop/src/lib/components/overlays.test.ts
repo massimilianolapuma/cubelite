@@ -136,9 +136,15 @@ describe("DeletePodDialog", () => {
     expect(onCancel).toHaveBeenCalled();
   });
 
-  it("keeps a plain title: only a dialog that asks for it gets a focusable one", () => {
+  // Every dialog's title takes the focus on open (#628); a destructive confirm never does.
+  it("opens with the focus on its title, not on Delete; the title is no Tab stop", async () => {
     render(DeletePodDialog, { props: { pod, cluster: "prod", onCancel: vi.fn(), onConfirm: vi.fn() } });
-    expect(screen.getByRole("heading", { name: "Delete Pod" })).not.toHaveAttribute("tabindex");
+    await tick();
+    await Promise.resolve();
+    const heading = screen.getByRole("heading", { name: "Delete Pod" });
+    expect(heading).toHaveFocus();
+    expect(heading).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("button", { name: /^Delete/ })).not.toHaveFocus();
   });
 });
 
@@ -626,6 +632,47 @@ describe("OnboardingModal", () => {
     await fireEvent.click(screen.getByText("Start using CubeLite"));
     expect(settings.onboardingSeen.value).toBe(true);
     expect(app.onboardingOpen).toBe(false);
+  });
+
+  // Keyboard focus (#628): in on open, kept inside, the page behind inert, back on close.
+  it("takes the focus to its heading, keeps Tab inside and the page behind inert, and gives the focus back", async () => {
+    const behind = document.createElement("button");
+    behind.textContent = "Behind";
+    document.body.append(behind);
+    behind.focus();
+    app.onboardingOpen = true;
+    const { unmount } = render(OnboardingModal);
+    await tick();
+    await Promise.resolve();
+    expect(screen.getByRole("heading", { name: "Welcome to CubeLite" })).toHaveFocus();
+    expect(behind.closest("[inert]")).not.toBeNull();
+
+    const tab = (back = false) => {
+      const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey: back, bubbles: true, cancelable: true });
+      (document.activeElement ?? document.body).dispatchEvent(event);
+    };
+    tab(true);
+    expect(screen.getByRole("button", { name: "Continue" })).toHaveFocus();
+    tab();
+    expect(screen.getByRole("button", { name: "Skip" })).toHaveFocus();
+
+    unmount();
+    await Promise.resolve();
+    expect(behind.closest("[inert]")).toBeNull();
+    expect(behind).toHaveFocus();
+    behind.remove();
+  });
+
+  it("puts the focus on the new step's heading when the control that had it goes with the step", async () => {
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    await fireEvent.click(screen.getByText("Continue"));
+    const cont = screen.getByRole("button", { name: "Continue" });
+    cont.focus();
+    await fireEvent.click(cont);
+    // The last step has "Start using CubeLite" in place of Continue.
+    await Promise.resolve();
+    expect(screen.getByRole("heading", { name: "Keyboard first" })).toHaveFocus();
   });
 
   it("skip marks onboarding as seen", async () => {

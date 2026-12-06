@@ -694,6 +694,14 @@ mod probe_tests {
     fn capacity_totals_empty_is_none() {
         assert_eq!(capacity_totals(&[]), None);
     }
+
+    #[test]
+    fn the_node_typescript_types_have_the_serde_fields() {
+        use crate::commands::ts_parity::{keys, ts_fields};
+        use cubelite_core::TaintInfo;
+        assert_eq!(ts_fields("NodeInfo"), keys(&NodeInfo::default()));
+        assert_eq!(ts_fields("TaintInfo"), keys(&TaintInfo::default()));
+    }
 }
 
 /// List jobs in the given namespace (all namespaces when `None`).

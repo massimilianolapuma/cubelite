@@ -16,10 +16,13 @@ export type TemplateContainerInfo = {
 /** CPU/memory usage of one container of a pod. */
 export type ContainerUsageInfo = { name: string; cpu_millis: number; memory_bytes: number };
 
+/** A container of a pod: app containers, then native sidecars; plain init containers are not sent. */
 export type ContainerInfo = {
   name: string;
   image: string | null;
   ready: boolean;
+  /** A native sidecar (init container with `restartPolicy: Always`); absent in a payload from an older core. */
+  sidecar?: boolean;
   /** Requests and limits; absent in a payload from an older core. */
   resources?: ContainerResourcesInfo;
 };
@@ -704,6 +707,17 @@ export type NodeInfo = {
   roles: string[];
   version: string | null;
   creation_timestamp: string | null;
+  /** `spec.unschedulable`: cordoned, takes no new pods. */
+  unschedulable: boolean;
+  /** `spec.taints`, in the API server's order. */
+  taints: TaintInfo[];
+};
+
+/** One taint of a node; `value` is null when absent or empty. */
+export type TaintInfo = {
+  key: string;
+  value: string | null;
+  effect: string;
 };
 
 export type PvcInfo = {

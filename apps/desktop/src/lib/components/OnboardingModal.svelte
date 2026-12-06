@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import Button from '#lib/components/ui/Button.svelte';
 	import IdentityAvatar from '#lib/components/ui/IdentityAvatar.svelte';
@@ -7,6 +8,8 @@
 	import { clusters } from '#lib/stores/clusters.svelte.ts';
 	import { settings } from '#lib/stores/settings.svelte.ts';
 	import { modLabel } from '#lib/platform.ts';
+	import { focusOrigin } from '#lib/focus-origin.ts';
+	import { holdFocus } from '#lib/modal-focus.ts';
 
 	const STEPS = 3;
 	let step = $state(0);
@@ -16,6 +19,28 @@
 		app.onboardingOpen = false;
 	}
 
+	// Focus (#628), as in ui/Modal: in on open (the step's heading), kept in while
+	// open with the page behind inert, back on close to what had it before.
+	const opener = focusOrigin();
+	let card = $state<HTMLElement | null>(null);
+	let backdrop = $state<HTMLElement | null>(null);
+	let heading = $state<HTMLElement | null>(null);
+	onMount(() => {
+		if (card === null) return;
+		return holdFocus(card, { opener, initial: () => heading, keep: backdrop ? [backdrop] : [] });
+	});
+	// The last step swaps Continue for its own action: focus that went with the
+	// old button goes to the new step's heading, not to the page.
+	$effect(() => {
+		void step;
+		const h = heading;
+		if (h === null) return;
+		queueMicrotask(() => {
+			const active = document.activeElement;
+			if (active === null || active === document.body || !active.isConnected) h.focus({ preventScroll: true });
+		});
+	});
+
 	const shortcuts: [string, string][] = [
 		[`${modLabel}K`, 'Search & switch anything'],
 		[`${modLabel}1–5`, 'Switch cluster instantly'],
@@ -24,19 +49,21 @@
 </script>
 
 <!-- Dimmed 88 % backdrop: heavier than a modal's, nothing behind it is in use yet. -->
-<div class="animate-fadein fixed inset-0 z-40 bg-black/88" role="presentation"></div>
+<div bind:this={backdrop} class="animate-fadein fixed inset-0 z-40 bg-black/88" role="presentation"></div>
 <!-- A dialog in the Modal look (Tonal §7, §8.6). Only the step's content scrolls,
      so the progress and the actions stay in a short window. -->
 <div
+	bind:this={card}
 	class="card animate-popin fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-2rem)] w-[480px] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-surface-overlay shadow-overlay"
 	role="dialog"
 	aria-modal="true"
 	aria-label="Welcome to CubeLite"
 	data-testid="onboarding"
 >
+	<!-- Each step's title takes focus from script only (on open, on a lost focus), never from Tab. -->
 	<div class="min-h-0 flex-1 overflow-y-auto px-6 pt-6 pb-2">
 		{#if step === 0}
-			<h2 class="type-headline mb-2">Welcome to CubeLite</h2>
+			<h2 bind:this={heading} tabindex="-1" class="focus-ring type-headline mb-2 rounded-xs">Welcome to CubeLite</h2>
 			<p class="type-body mb-4 text-text-muted">
 				A fast, keyboard-first Kubernetes client with one identity per cluster, so you always know
 				where you are acting.
@@ -52,7 +79,7 @@
 				</span>
 			</div>
 		{:else if step === 1}
-			<h2 class="type-headline mb-1">Your clusters</h2>
+			<h2 bind:this={heading} tabindex="-1" class="focus-ring type-headline mb-1 rounded-xs">Your clusters</h2>
 			<p class="type-body-sm mb-4 text-text-muted">
 				Each context gets a stable identity color, everywhere it appears.
 			</p>
@@ -67,7 +94,7 @@
 				{/each}
 			</ul>
 		{:else}
-			<h2 class="type-headline mb-1">Keyboard first</h2>
+			<h2 bind:this={heading} tabindex="-1" class="focus-ring type-headline mb-1 rounded-xs">Keyboard first</h2>
 			<p class="type-body-sm mb-4 text-text-muted">Everything is a few keys away.</p>
 			<ul class="flex flex-col gap-2" aria-label="Shortcuts">
 				{#each shortcuts as [combo, label] (combo)}
