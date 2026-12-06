@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, fireEvent } from "@testing-library/svelte";
-import { createRawSnippet } from "svelte";
+import { createRawSnippet, tick } from "svelte";
 import StatusBadge from "./StatusBadge.svelte";
 import StatusPill from "./StatusPill.svelte";
 import Button from "./Button.svelte";
@@ -13,6 +13,7 @@ import Toaster from "./Toaster.svelte";
 import ConnectingOverlay from "./ConnectingOverlay.svelte";
 import { toasts } from "#lib/stores/toasts.svelte.ts";
 import { app } from "#lib/stores/app.svelte.ts";
+import { layout } from "#lib/stores/layout.svelte.ts";
 
 const text = (value: string) => createRawSnippet(() => ({ render: () => `<span>${value}</span>` }));
 const glyphOf = (el: Element) => el.querySelector("svg[data-glyph]")?.getAttribute("data-glyph") ?? null;
@@ -340,6 +341,18 @@ describe("Toaster", () => {
     expect(message.textContent).toBe("Production clusters are usually read-only");
     expect(message.querySelector(".whitespace-nowrap")).toHaveTextContent(/^read-only$/);
     toasts.items = [];
+  });
+
+  // #636: the toasts' anchor follows an open detail panel's action row.
+  it("lifts the toasts above an open detail panel's actions, and lets them down when it closes", async () => {
+    const root = document.documentElement.style;
+    render(Toaster);
+    layout.panelActionsInset = 124;
+    await tick();
+    expect(root.getPropertyValue("--panel-actions-inset")).toBe("124px");
+    layout.panelActionsInset = 0;
+    await tick();
+    expect(root.getPropertyValue("--panel-actions-inset")).toBe("");
   });
 
   it("a toast without an action has only its dismiss button", () => {

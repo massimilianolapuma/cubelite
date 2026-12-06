@@ -10,6 +10,26 @@ import {
 } from "#lib/cluster-identity.ts";
 
 describe("assignIdentityColors", () => {
+  // #609: names that are also Object.prototype keys must not read the prototype.
+  it("gives a palette colour to names that are Object.prototype keys", () => {
+    const names = ["constructor", "toString", "__proto__", "valueOf", "hasOwnProperty"];
+    const result = assignIdentityColors(names);
+    for (const name of names) {
+      expect(Object.hasOwn(result, name), name).toBe(true);
+      expect(isIdentityColor(result[name]), name).toBe(true);
+    }
+    expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+    expect(new Set(names.map((n) => result[n])).size).toBe(names.length);
+  });
+
+  it("keeps a saved colour for a prototype-key name, and ignores the prototype of saved", () => {
+    const saved = JSON.parse('{"__proto__":"teal","constructor":"blue"}') as Record<string, string>;
+    const result = assignIdentityColors(["__proto__", "constructor", "toString"], saved);
+    expect(result["__proto__"]).toBe("teal");
+    expect(result.constructor).toBe("blue");
+    expect(isIdentityColor(result.toString)).toBe(true);
+  });
+
   it("assigns palette colors by first-appearance order", () => {
     const result = assignIdentityColors(["a", "b", "c"]);
     expect(result).toEqual({ a: "blue", b: "magenta", c: "teal" });

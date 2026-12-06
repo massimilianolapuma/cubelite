@@ -12,6 +12,13 @@ class LayoutStore {
   /** Width of the content column in px; 0 until the shell has measured it. */
   contentWidth = $state(0);
 
+  /**
+   * How far above the window's bottom edge the open detail panel's pinned
+   * action row starts, in px; 0 when no panel shows one. The toasts stand
+   * above it, not over its buttons (#636).
+   */
+  panelActionsInset = $state(0);
+
   /** The detail panel sits beside the list instead of over it. */
   get docked(): boolean {
     return this.contentWidth >= DOCK_MIN_WIDTH;
