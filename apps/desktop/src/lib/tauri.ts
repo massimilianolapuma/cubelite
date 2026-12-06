@@ -704,6 +704,17 @@ export type NodeInfo = {
   roles: string[];
   version: string | null;
   creation_timestamp: string | null;
+  /** `spec.unschedulable`: cordoned, takes no new pods. */
+  unschedulable: boolean;
+  /** `spec.taints`, in the API server's order. */
+  taints: TaintInfo[];
+};
+
+/** One taint of a node; `value` is null when absent or empty. */
+export type TaintInfo = {
+  key: string;
+  value: string | null;
+  effect: string;
 };
 
 export type PvcInfo = {

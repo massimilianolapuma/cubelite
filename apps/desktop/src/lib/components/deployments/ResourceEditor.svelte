@@ -91,6 +91,9 @@
 	// The lock is the editor's cluster's: the editor closes when the active
 	// cluster changes, but not while an apply runs, which stays on it (#685).
 	const lockReason = $derived(clusterSettings.lockReason(ed.cluster));
+	// The review's dry run: one status, which Apply points at while it is off (#725).
+	const ids = $props.id();
+	const dryRunId = `${ids}-dry-run`;
 
 	// Focus: each step starts at its heading, and at the top of its body (the body
 	// is the same element across the steps and would keep step 1's scroll);
@@ -157,14 +160,19 @@
      step 1 the check's findings, on step 2 the dry run's answer. -->
 {#snippet check()}
 	{#if ed.step === 'review'}
-		<!-- One line is kept, so the answer arriving moves nothing. -->
-		<div class="min-h-5">
+		<!-- One status whose contents change, so each answer is read out (a status
+		     inserted with its text often is not, #725); one line is kept, so an answer
+		     moves nothing. It also says why the primary button cannot be pressed. -->
+		<div class="min-h-5" role="status" id={dryRunId}>
 			{#if ed.dryRun === 'running'}
-				<p class="type-body-sm text-text-muted" role="status">Checking with the cluster…</p>
+				<p class="type-body-sm text-text-muted">Checking with the cluster…</p>
 			{:else if stepError !== null}
-				{@render problem(stepError)}
+				<p class="type-body-sm flex items-start gap-2 text-text">
+					<StatusGlyph state="err" class="mt-1 shrink-0 text-error" />
+					<span class="min-w-0 break-words">{stepError}</span>
+				</p>
 			{:else if ed.dryRun === 'ok'}
-				<p class="type-body-sm flex items-start gap-2 text-text-muted" role="status">
+				<p class="type-body-sm flex items-start gap-2 text-text-muted">
 					<StatusGlyph state="ok" class="mt-1 shrink-0 text-success" />
 					<span>The cluster accepts this change.</span>
 				</p>
@@ -264,11 +272,14 @@
 				{:else}
 					<Button variant="text" size="inline" disabled={ed.applying} onclick={() => ed.close()}>Cancel</Button>
 				{/if}
+				<!-- Never natively disabled: it keeps the focus while the dry run runs, and
+				     says why it cannot be pressed through the dry run's status (#725). -->
 				<Button
 					variant="primary"
 					size="primary"
 					pending={ed.applying}
-					disabled={ed.dryRun !== 'ok'}
+					unavailable={ed.dryRun !== 'ok'}
+					aria-describedby={ed.dryRun === 'ok' ? undefined : dryRunId}
 					blockedReason={lockReason}
 					onclick={() => void ed.apply()}
 				>
