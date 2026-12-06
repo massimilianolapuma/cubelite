@@ -70,6 +70,17 @@ async function renderList(View: unknown, lister: Lister, rows: unknown[]) {
 
 const badge = (label: string) => screen.getByText(label, { selector: "[data-state] *" }).closest("[data-state]")!;
 
+/** A row of `list_nodes`. */
+const nodeRow = (name: string, status: string, unschedulable = false) => ({
+  name,
+  status,
+  roles: [] as string[],
+  version: "v1.30.2",
+  creation_timestamp: null,
+  unschedulable,
+  taints: [],
+});
+
 
 describe("ServicesView", () => {
   it("renders kubectl-convention columns and rows", async () => {
@@ -267,13 +278,44 @@ describe("workload views", () => {
 
   it("NodesView renders status, roles and version", async () => {
     await renderList(NodesView, "listNodes", [
-      { name: "node-1", status: "Ready", roles: ["control-plane"], version: "v1.30.2", creation_timestamp: null },
-      { name: "node-2", status: "NotReady", roles: [], version: "v1.30.2", creation_timestamp: null },
+      { ...nodeRow("node-1", "Ready"), roles: ["control-plane"] },
+      nodeRow("node-2", "NotReady"),
     ]);
     expect(badge("Ready")).toHaveAttribute("data-state", "ok");
     expect(badge("NotReady")).toHaveAttribute("data-state", "err");
     expect(screen.getByText("control-plane")).toBeInTheDocument();
     expect(screen.getAllByText("v1.30.2")).toHaveLength(2);
+  });
+
+  it("NodesView reads a cordoned node as kubectl does, in the warn tone (#664)", async () => {
+    await renderList(NodesView, "listNodes", [
+      nodeRow("node-a", "NotReady", true),
+      nodeRow("node-b", "Ready", true),
+      nodeRow("node-c", "Ready"),
+    ]);
+    expect(badge("Ready")).toHaveAttribute("data-state", "ok");
+    expect(badge("Ready, SchedulingDisabled")).toHaveAttribute("data-state", "warn");
+    expect(badge("NotReady, SchedulingDisabled")).toHaveAttribute("data-state", "err");
+    // Its own chip, so pressing Ready or Not ready never hides it without a trace.
+    const chips = within(screen.getByRole("group", { name: "Filter by status" }));
+    expect(chips.getByRole("button", { name: /Cordoned/ })).toHaveTextContent("1");
+  });
+
+  it("NodesView sorts a cordoned node after Ready and before NotReady (#664)", async () => {
+    await renderList(NodesView, "listNodes", [
+      nodeRow("node-a", "Ready"),
+      nodeRow("node-b", "NotReady"),
+      nodeRow("node-c", "Ready", true),
+    ]);
+    const header = screen.getByRole("button", { name: /^Sort by Status/ });
+    await fireEvent.click(header);
+    const order = () =>
+      screen
+        .getAllByRole("button")
+        .map((b) => b.textContent?.trim().split(/\s/)[0] ?? "")
+        .filter((t) => t.startsWith("node-"));
+    const first = order();
+    expect([first, [...first].reverse()]).toContainEqual(["node-a", "node-c", "node-b"]);
   });
 
   it("NodesView says this cluster, whatever namespace is selected", async () => {
@@ -316,7 +358,7 @@ describe("Namespace column (#546)", () => {
   });
 
   it("nodes, cluster-scoped, have no namespace column and no group toggle", async () => {
-    await renderList(NodesView, "listNodes", [{ name: "node-1", status: "Ready", roles: [], version: "v1.30.2", creation_timestamp: null }]);
+    await renderList(NodesView, "listNodes", [nodeRow("node-1", "Ready")]);
     expect(screen.queryByRole("button", { name: "Sort by Namespace" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Group by namespace" })).toBeNull();
   });

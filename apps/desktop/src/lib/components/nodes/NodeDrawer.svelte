@@ -6,13 +6,16 @@
 	import FactRows from '#lib/components/ui/FactRows.svelte';
 	import StatCard from '#lib/components/ui/StatCard.svelte';
 	import StatusHero from '#lib/components/ui/StatusHero.svelte';
-	import { nodeTone, toneGlyph } from '#lib/status.ts';
+	import { nodeHeroLabel, nodeStatusTone, taintText } from '#lib/node-maintenance.ts';
+	import { toneGlyph } from '#lib/status.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 	import type { NodeInfo } from '#lib/tauri.ts';
+	import { PANEL_SECTION } from '#lib/ui-classes.ts';
 	import { percentOf } from '#lib/units.ts';
 
-	// Node detail (#530): the inventory facts and the node's Metrics section.
+	// Node detail (#530): the inventory facts, the taints (#664) and the node's
+	// Metrics section.
 	// `info` is null when the node is opened by name (an alert) before the
 	// inventory has it.
 	let { name, info, onClose }: { name: string; info: NodeInfo | null; onClose: () => void } = $props();
@@ -39,7 +42,8 @@
 <Drawer kind="Node" title={name} identity={name} {onClose}>
 	<div class="flex flex-col gap-4">
 		{#if info}
-			<StatusHero state={toneGlyph(nodeTone(info.status))} label={info.status} />
+			<!-- A cordoned Ready node is an attention hero: it takes no new pods (#664). -->
+			<StatusHero state={toneGlyph(nodeStatusTone(info))} label={nodeHeroLabel(info)} />
 		{/if}
 		<div class="grid grid-cols-2 gap-2">
 			<!-- A count only once the pods answered: a zero would read as "no pods". -->
@@ -47,6 +51,25 @@
 			<StatCard surface="top" label="CPU" value={cpu === null ? EMPTY : `${Math.round(cpu)}%`} tone={cpuTone} />
 		</div>
 		<FactRows {facts} />
+		{#if info && info.taints.length > 0}
+			<!-- Shown, not written; the cordon's own taint is listed like the others. -->
+			<div>
+				<div id="node-taints" class={PANEL_SECTION}>Taints</div>
+				<ul class="flex flex-col gap-2" aria-labelledby="node-taints">
+					<!-- Keyed by position: one key may carry two effects. -->
+					{#each info.taints as taint, i (i)}
+						{@const text = taintText(taint)}
+						<li class="flex items-baseline gap-4">
+							<!-- A long key breaks after its prefix's slash, never inside a word when it can help it. -->
+							<span class="type-data min-w-0 flex-1 [overflow-wrap:anywhere] text-text" title={text}
+								>{#each text.split('/') as part, j (j)}{#if j > 0}/<wbr />{/if}{part}{/each}</span
+							>
+							<span class="type-data-sm shrink-0 text-text-muted">{taint.effect}</span>
+						</li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
 		<NodeMetricsSection node={name} />
 	</div>
 </Drawer>

@@ -571,7 +571,15 @@ describe("DeploymentDrawer", () => {
 });
 
 describe("NodeDrawer", () => {
-  const info = { name: "node-1", status: "Ready", roles: ["control-plane"], version: "v1.30.2", creation_timestamp: null, unschedulable: false, taints: [] };
+  const info = {
+    name: "node-1",
+    status: "Ready",
+    roles: ["control-plane"],
+    version: "v1.30.2",
+    creation_timestamp: null,
+    unschedulable: false,
+    taints: [] as { key: string; value: string | null; effect: string }[],
+  };
 
   it("shows the node's status, and a node that is not ready as a failure hero", () => {
     const ready = render(NodeDrawer, { props: { name: "node-1", info, onClose: vi.fn() } });
@@ -580,6 +588,35 @@ describe("NodeDrawer", () => {
     ready.unmount();
     render(NodeDrawer, { props: { name: "node-1", info: { ...info, status: "NotReady" }, onClose: vi.fn() } });
     expect(hero()).toHaveAttribute("data-hero", "error");
+  });
+
+  it("says a cordoned node takes no new pods, as an attention hero (#664)", () => {
+    render(NodeDrawer, { props: { name: "node-1", info: { ...info, unschedulable: true }, onClose: vi.fn() } });
+    expect(hero()).toHaveAttribute("data-hero", "warning");
+    expect(hero()).toHaveTextContent("Ready · cordoned: takes no new pods");
+  });
+
+  it("lists the taints, key=value or the key alone, each with its effect (#664)", () => {
+    const taints = [
+      { key: "node.kubernetes.io/unschedulable", value: null, effect: "NoSchedule" },
+      { key: "dedicated", value: "gpu", effect: "NoSchedule" },
+      { key: "CriticalAddonsOnly", value: null, effect: "PreferNoSchedule" },
+    ];
+    render(NodeDrawer, { props: { name: "node-1", info: { ...info, unschedulable: true, taints }, onClose: vi.fn() } });
+    const list = screen.getByRole("list", { name: "Taints" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => [...r.children].map((c) => c.textContent?.trim()))).toEqual([
+      ["node.kubernetes.io/unschedulable", "NoSchedule"],
+      ["dedicated=gpu", "NoSchedule"],
+      ["CriticalAddonsOnly", "PreferNoSchedule"],
+    ]);
+    expect(within(rows[1]).getByText("dedicated=gpu")).toHaveClass("type-data");
+  });
+
+  it("leaves the Taints section out when the node has none (#664)", () => {
+    render(NodeDrawer, { props: { name: "node-1", info, onClose: vi.fn() } });
+    expect(screen.queryByText("Taints")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Taints" })).toBeNull();
   });
 
   it("shows the pods on the node and its CPU use as the two tiles", async () => {
