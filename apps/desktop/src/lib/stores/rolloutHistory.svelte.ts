@@ -86,8 +86,8 @@ class RolloutHistoryStore {
   #refreshTimer: ReturnType<typeof setTimeout> | null = null;
   /** Bumped by every review built, Back and close of the modal: only the newest review's answers land. */
   #reviewSeq = 0;
-  /** The deployment's resource version the review was built on: the write carries it. */
-  #reviewVersion: string | null = null;
+  /** The deployment's generation the review was built on: the write carries it. */
+  #reviewGeneration: number | null = null;
 
   /** The cluster the history was read on: the modal's header names it. */
   get cluster(): string | null {
@@ -248,7 +248,7 @@ class RolloutHistoryStore {
     const target = this.opened;
     const subject = this.#subject;
     const ref = this.#ref;
-    const version = this.#reviewVersion;
+    const version = this.#reviewGeneration;
     if (target === null || subject === null || ref === null || version === null) return false;
     if (this.step !== "review" || this.dryRun !== "ok" || this.rollingBack) return false;
     this.rollingBack = true;
@@ -297,7 +297,7 @@ class RolloutHistoryStore {
     this.changed = false;
     this.rollingBack = false;
     this.rollbackError = null;
-    this.#reviewVersion = null;
+    this.#reviewGeneration = null;
   }
 
   /**
@@ -314,7 +314,7 @@ class RolloutHistoryStore {
     if (history === null || target === null || subject === null || ref === null) return;
     const revision = target.opened;
     const current = history.revisions.find((r) => r.current)?.revision ?? target.to;
-    const version = history.resource_version;
+    const version = history.generation;
     const seq = ++this.#reviewSeq;
     this.step = "review";
     this.review = null;
@@ -322,7 +322,7 @@ class RolloutHistoryStore {
     this.dryRun = "running";
     this.dryRunError = null;
     this.rollbackError = null;
-    this.#reviewVersion = version;
+    this.#reviewGeneration = version;
     const [compared, checked] = await Promise.allSettled([
       compareRevisions(ref.kubeconfig, subject.namespace, subject.name, current, revision, ref.cluster),
       rollbackDeployment(ref.kubeconfig, subject.namespace, subject.name, revision, version, true, ref.cluster),

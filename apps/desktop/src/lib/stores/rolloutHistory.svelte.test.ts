@@ -53,12 +53,13 @@ const HISTORY: DeploymentHistory = {
   history_limit: 10,
   paused: false,
   resource_version: "812",
+  generation: 3,
   without_number: 0,
   replicas: 2,
   rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
 };
 
-const COMPARISON: RevisionComparison = { from: 5, to: 7, containers: [], changes: [], other: [], override_change: null };
+const COMPARISON: RevisionComparison = { from: 5, to: 7, containers: [], changes: [], other: [], override_change: null, other_fields: 0 };
 
 const history = vi.mocked(deploymentHistory);
 const compare = vi.mocked(compareRevisions);
@@ -409,6 +410,7 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     changes: [{ container: "api", init: false, kind: "image", label: "Image", before: "api:2.1.7", after: "api:2.1.5" }],
     other: [],
     override_change: null,
+    other_fields: 0,
   };
   const CHANGED = { kind: "changed", message: "The deployment changed while you were reviewing. Check the changes again." };
   const dryRun = (n = 5): RollbackOutcome => ({ revision: n, new_revision: 8, dry_run: true });
@@ -429,7 +431,7 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     rollback.mockResolvedValueOnce(dryRun());
     await rolloutHistory.startReview();
     expect(compare).toHaveBeenLastCalledWith(KC, "default", "api", 7, 5, "prod");
-    expect(rollback).toHaveBeenCalledWith(KC, "default", "api", 5, "812", true, "prod");
+    expect(rollback).toHaveBeenCalledWith(KC, "default", "api", 5, 3, true, "prod");
     expect(rolloutHistory.step).toBe("review");
     expect(rolloutHistory.review).toEqual(BACK);
     expect(rolloutHistory.dryRun).toBe("ok");
@@ -468,7 +470,7 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     rollback.mockResolvedValueOnce(written());
     history.mockResolvedValueOnce({ ...HISTORY, resource_version: "820" });
     expect(await rolloutHistory.rollBack()).toBe(true);
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, "812", false, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 3, false, "prod");
     expect(rolloutHistory.opened).toBeNull();
     expect(rolloutHistory.step).toBe("compare");
     expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
@@ -499,10 +501,10 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     await opened();
     compare.mockResolvedValue(BACK);
     rollback.mockRejectedValueOnce(CHANGED).mockResolvedValueOnce(dryRun());
-    history.mockResolvedValueOnce({ ...HISTORY, resource_version: "815" });
+    history.mockResolvedValueOnce({ ...HISTORY, resource_version: "815", generation: 4 });
     await rolloutHistory.startReview();
     expect(history).toHaveBeenCalledTimes(2);
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, "815", true, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod");
     expect(rolloutHistory.dryRun).toBe("ok");
     expect(rolloutHistory.changed).toBe(true);
   });
@@ -513,20 +515,20 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     rollback.mockResolvedValueOnce(dryRun());
     await rolloutHistory.startReview();
     rollback.mockRejectedValueOnce(CHANGED).mockResolvedValueOnce(dryRun());
-    history.mockResolvedValueOnce({ ...HISTORY, resource_version: "815" });
+    history.mockResolvedValueOnce({ ...HISTORY, resource_version: "815", generation: 4 });
     expect(await rolloutHistory.rollBack()).toBe(false);
     expect(rolloutHistory.opened).not.toBeNull();
     expect(rolloutHistory.step).toBe("review");
     expect(rolloutHistory.changed).toBe(true);
     expect(rolloutHistory.rollingBack).toBe(false);
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, "815", true, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod");
     expect(rollback).toHaveBeenCalledTimes(3);
     expect(toasts.items).toEqual([]);
     // Confirmed again: the write carries the new version.
     rollback.mockResolvedValueOnce(written());
     history.mockResolvedValueOnce(HISTORY);
     expect(await rolloutHistory.rollBack()).toBe(true);
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, "815", false, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, false, "prod");
   });
 
   it("shows a refused write in the review, and stays open", async () => {

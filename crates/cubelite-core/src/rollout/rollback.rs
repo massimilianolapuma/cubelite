@@ -1,5 +1,5 @@
 //! Rolling a Deployment back to an earlier revision (spec §7.1): one JSON
-//! patch that tests the resource version the review was built on, replaces
+//! patch that tests the generation the review was built on, replaces
 //! the pod template with the revision's (without `pod-template-hash`) and sets
 //! the revision's change cause, or removes it when the revision has none.
 //! Nothing else of the Deployment is touched: not its other annotations, not
@@ -45,17 +45,19 @@ fn pointer_token(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
-/// The JSON patch of a rollback (spec §7.1). Pure. `template` is the
+/// The JSON patch of a rollback (spec §7.1). Pure. `generation` is the one
+/// the review was built on: it moves with the spec, not with the status, so a
+/// rollout in progress does not refuse the write. `template` is the
 /// revision's pod template without `pod-template-hash`; `cause` its change
 /// cause; `annotations` the Deployment's, as read.
 pub fn rollback_patch(
-    resource_version: &str,
+    generation: i64,
     template: &Value,
     cause: Option<&str>,
     annotations: Option<&BTreeMap<String, String>>,
 ) -> Value {
     let mut ops = vec![
-        json!({ "op": "test", "path": "/metadata/resourceVersion", "value": resource_version }),
+        json!({ "op": "test", "path": "/metadata/generation", "value": generation }),
         json!({ "op": "replace", "path": "/spec/template", "value": template }),
     ];
     let path = format!("/metadata/annotations/{}", pointer_token(CHANGE_CAUSE));
@@ -115,6 +117,16 @@ fn target(read: &Read, revision: u64) -> Result<(Value, Option<String>), Rollbac
     Ok((template, cause))
 }
 
+/// What the patch rests on: the generation it tests, and the annotations it
+/// writes the change cause into (whether there are any, and the cause).
+fn touched(d: &Deployment) -> (Option<i64>, bool, Option<&str>) {
+    (
+        d.metadata.generation,
+        d.metadata.annotations.is_some(),
+        annotation(&d.metadata, CHANGE_CAUSE),
+    )
+}
+
 /// The number the revision takes: one above the highest the Deployment has had.
 fn next_revision(read: &Read) -> u64 {
     let own = annotation(&read.deployment.metadata, REVISION).and_then(number);
@@ -128,14 +140,15 @@ fn next_revision(read: &Read) -> u64 {
 }
 
 impl KubeClient {
-    /// Roll the Deployment `namespace/name` back to `revision`, if it is still
-    /// at `resource_version` (the version its review was built on). With
-    /// `dry_run` the cluster checks the write and keeps nothing.
+    /// Roll the Deployment `namespace/name` back to `revision`, if its spec is
+    /// still at `generation` (the one its review was built on). With `dry_run`
+    /// the cluster checks the write and keeps nothing.
     ///
     /// # Errors
     ///
-    /// [`RollbackError::Changed`] when the Deployment changed since
-    /// `resource_version` (read so, a 409, or the patch's failed `test`);
+    /// [`RollbackError::Changed`] when the Deployment changed since the review:
+    /// read at another generation, a 409, or a 422 after which the generation
+    /// or the change cause the patch touches is no longer as read;
     /// [`RollbackError::Failed`] with the sentence to show otherwise: a paused
     /// deployment, the current revision, a template equal to the current one,
     /// a revision no longer kept, or what the API answered.
@@ -144,16 +157,16 @@ impl KubeClient {
         namespace: &str,
         name: &str,
         revision: u64,
-        resource_version: &str,
+        generation: i64,
         dry_run: bool,
     ) -> Result<RollbackOutcome, RollbackError> {
         let read = self.read_revisions(namespace, name).await?;
-        if read.deployment.metadata.resource_version.as_deref() != Some(resource_version) {
+        if read.deployment.metadata.generation != Some(generation) {
             return Err(RollbackError::Changed);
         }
         let (template, cause) = target(&read, revision)?;
         let body = rollback_patch(
-            resource_version,
+            generation,
             &template,
             cause.as_deref(),
             read.deployment.metadata.annotations.as_ref(),
@@ -165,11 +178,12 @@ impl KubeClient {
                 dry_run,
             }),
             Err(e) if api_status_is(&e, 409, "Conflict") => Err(RollbackError::Changed),
-            // A failed `test` is a 422 whose words are in its causes; a policy
-            // can refuse with a 422 too. The version read again tells them apart.
+            // A failed `test`, or a `remove` of a cause gone meanwhile, is a 422
+            // whose words are in its causes; a policy can refuse with a 422 too.
+            // The deployment read again tells them apart.
             Err(e) if api_status_is(&e, 422, "Invalid") => {
                 let now = self.read_revisions(namespace, name).await?;
-                if now.deployment.metadata.resource_version.as_deref() != Some(resource_version) {
+                if touched(&now.deployment) != touched(&read.deployment) {
                     Err(RollbackError::Changed)
                 } else {
                     Err(write_error(&e).into())
@@ -232,16 +246,14 @@ mod tests {
     }
 
     /// The cluster of `fixtures::cluster` with `deployment`; the PATCH answers
-    /// `patch`. The Deployment's resource version is "812", then `after_patch`
-    /// once a PATCH was answered.
+    /// `patch`. Once a PATCH was answered, the Deployment reads as `after_patch`.
     fn client_on(
         deployment: Value,
         sets: Vec<Value>,
         patch: (u16, Value),
-        after_patch: &str,
+        after_patch: Value,
     ) -> (KubeClient, tokio::task::JoinHandle<Vec<Seen>>) {
         let patched = Arc::new(AtomicUsize::new(0));
-        let after_patch = after_patch.to_string();
         mock_client(move |method, uri| {
             if *method == Method::PATCH {
                 patched.fetch_add(1, Ordering::SeqCst);
@@ -249,10 +261,11 @@ mod tests {
                 return (code, patch.1.clone());
             }
             if uri.starts_with(DEPLOYMENT) {
-                let mut d = deployment.clone();
-                if patched.load(Ordering::SeqCst) > 0 {
-                    d["metadata"]["resourceVersion"] = json!(after_patch);
-                }
+                let d = if patched.load(Ordering::SeqCst) > 0 {
+                    after_patch.clone()
+                } else {
+                    deployment.clone()
+                };
                 (StatusCode::OK, d)
             } else if uri.starts_with(REPLICA_SETS) {
                 (
@@ -265,6 +278,19 @@ mod tests {
         })
     }
 
+    /// The deployment with its generation moved on (someone changed its spec).
+    fn moved(mut d: Value) -> Value {
+        d["metadata"]["generation"] = json!(4);
+        d["metadata"]["resourceVersion"] = json!("813");
+        d
+    }
+
+    /// The deployment with only its status moved: a new resource version, the same generation.
+    fn status_only(mut d: Value) -> Value {
+        d["metadata"]["resourceVersion"] = json!("813");
+        d
+    }
+
     async fn roll_back(
         deployment: Value,
         sets: Vec<Value>,
@@ -272,9 +298,10 @@ mod tests {
         to: u64,
         dry_run: bool,
     ) -> (Result<RollbackOutcome, RollbackError>, Vec<Seen>) {
-        let (client, server) = client_on(deployment, sets, patch, "813");
+        let after = moved(deployment.clone());
+        let (client, server) = client_on(deployment, sets, patch, after);
         let result = client
-            .rollback_deployment("default", "api", to, "812", dry_run)
+            .rollback_deployment("default", "api", to, 3, dry_run)
             .await;
         (result, requests(client, server).await)
     }
@@ -311,7 +338,7 @@ mod tests {
         assert_eq!(
             patch.body,
             json!([
-                { "op": "test", "path": "/metadata/resourceVersion", "value": "812" },
+                { "op": "test", "path": "/metadata/generation", "value": 3 },
                 { "op": "replace", "path": "/spec/template", "value": {
                     // pod-template-hash is the ReplicaSet's, never the Deployment's.
                     "metadata": { "labels": { "app": "api" } },
@@ -340,7 +367,7 @@ mod tests {
 
     #[test]
     fn a_deployment_without_annotations_gets_the_map_with_the_cause() {
-        let patch = rollback_patch("9", &json!({}), Some("why"), None);
+        let patch = rollback_patch(9, &json!({}), Some("why"), None);
         assert_eq!(
             patch[2],
             json!({ "op": "add", "path": "/metadata/annotations", "value": { CHANGE_CAUSE: "why" } })
@@ -393,12 +420,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_deployment_read_at_another_version_is_changed_without_a_write() {
-        let mut moved = at_four();
-        moved["metadata"]["resourceVersion"] = json!("813");
-        let (result, seen) = roll_back(moved, cluster(), ok(), 2, false).await;
+    async fn a_deployment_whose_spec_moved_is_changed_without_a_write() {
+        let (result, seen) = roll_back(moved(at_four()), cluster(), ok(), 2, false).await;
         assert_eq!(result, Err(RollbackError::Changed));
         assert!(patches(&seen).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_status_that_moved_is_no_change_to_the_review() {
+        // A rollout in progress moves the resource version every few seconds.
+        let (result, seen) = roll_back(status_only(at_four()), cluster(), ok(), 2, false).await;
+        assert_eq!(result.map(|o| o.revision), Ok(2));
+        assert_eq!(patches(&seen).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_annotations_the_patch_adds_the_map_with_the_cause() {
+        let mut bare = at_four();
+        bare["metadata"]
+            .as_object_mut()
+            .expect("metadata")
+            .remove("annotations");
+        let mut sets = cluster();
+        sets[0]["metadata"]["annotations"][CHANGE_CAUSE] = json!("first deploy");
+        let (result, seen) = roll_back(bare, sets, ok(), 2, false).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            patches(&seen)[0].body[2],
+            json!({ "op": "add", "path": "/metadata/annotations", "value": { CHANGE_CAUSE: "first deploy" } })
+        );
     }
 
     #[tokio::test]
@@ -407,19 +457,48 @@ mod tests {
         let (result, _) = roll_back(at_four(), cluster(), conflict, 2, false).await;
         assert_eq!(result, Err(RollbackError::Changed));
 
-        // The API server words a failed test in the causes; the version read
-        // again after it says the deployment moved.
-        let failed_test = (
-            422,
-            status(
+        // The API server words a failed test in the causes; the deployment read
+        // again after it says what moved.
+        let failed_test = || {
+            (
                 422,
-                "Invalid",
-                "the server rejected our request due to an error in our request",
-            ),
-        );
-        let (result, seen) = roll_back(at_four(), cluster(), failed_test, 2, false).await;
+                status(
+                    422,
+                    "Invalid",
+                    "the server rejected our request due to an error in our request",
+                ),
+            )
+        };
+        let (result, seen) = roll_back(at_four(), cluster(), failed_test(), 2, false).await;
         assert_eq!(result, Err(RollbackError::Changed));
         assert_eq!(patches(&seen).len(), 1);
+
+        // The change cause the patch touches went: its remove fails, a change.
+        let mut uncaused = at_four();
+        uncaused["metadata"]["annotations"]
+            .as_object_mut()
+            .expect("annotations")
+            .remove(CHANGE_CAUSE);
+        let (client, server) = client_on(at_four(), cluster(), failed_test(), uncaused);
+        let result = client
+            .rollback_deployment("default", "api", 2, 3, false)
+            .await;
+        requests(client, server).await;
+        assert_eq!(result, Err(RollbackError::Changed));
+
+        // Only the status moved meanwhile: the 422 is the cluster's refusal.
+        let (client, server) =
+            client_on(at_four(), cluster(), failed_test(), status_only(at_four()));
+        let result = client
+            .rollback_deployment("default", "api", 2, 3, false)
+            .await;
+        requests(client, server).await;
+        assert_eq!(
+            result,
+            Err(RollbackError::Failed(
+                "the server rejected our request due to an error in our request".into()
+            ))
+        );
     }
 
     #[tokio::test]
@@ -430,11 +509,11 @@ mod tests {
             at_four(),
             cluster(),
             (422, status(422, "Invalid", policy)),
-            // Still at the version the review was built on: not a change underneath.
-            "812",
+            // Still the spec the review was built on: not a change underneath.
+            status_only(at_four()),
         );
         let result = client
-            .rollback_deployment("default", "api", 2, "812", true)
+            .rollback_deployment("default", "api", 2, 3, true)
             .await;
         requests(client, server).await;
         assert_eq!(result, Err(RollbackError::Failed(policy.into())));

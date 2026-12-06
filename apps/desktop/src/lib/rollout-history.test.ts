@@ -61,6 +61,7 @@ function history(revisions: RevisionInfo[], overrides: Partial<DeploymentHistory
     history_limit: 10,
     paused: false,
     resource_version: "812",
+    generation: 3,
     without_number: 0,
     replicas: 2,
     rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
@@ -342,6 +343,7 @@ describe("comparisonRows", () => {
       from: 5,
       to: 7,
       override_change: null,
+      other_fields: 0,
       containers: [
         { name: "api", init: false },
         { name: "envoy", init: false },

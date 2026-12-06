@@ -224,6 +224,7 @@ impl KubeClient {
                 .clone()
                 .unwrap_or_default(),
             without_number: read.without_number,
+            generation: read.deployment.metadata.generation.unwrap_or(0),
             replicas,
             rollout: rollout_facts(spec.and_then(|s| s.strategy.as_ref()), replicas),
         })
@@ -262,6 +263,8 @@ impl KubeClient {
             containers: compared.containers,
             changes: compared.changes,
             other: compared.hunks,
+            other_fields: compared.other_fields
+                + u32::try_from(compared.probes.len()).unwrap_or(u32::MAX),
             override_change: override_change(
                 annotation(&read.deployment.metadata, OVERRIDE_ANNOTATION),
                 &before.containers(),
@@ -406,6 +409,7 @@ mod tests {
         assert_eq!(h.history_limit, 10);
         assert!(!h.paused);
         assert_eq!(h.resource_version, "812");
+        assert_eq!(h.generation, 3);
     }
 
     #[tokio::test]
@@ -611,6 +615,8 @@ mod tests {
         );
         // Only the probe is left for the YAML: the hash label is gone.
         assert_eq!(compared.other.len(), 1);
+        // Counted as the history's summary counts: the probes of a container are one.
+        assert_eq!(compared.other_fields, 1);
         assert_eq!(compared.other[0].path, "spec.template.spec.containers[api]");
         assert!(compared.other[0]
             .lines

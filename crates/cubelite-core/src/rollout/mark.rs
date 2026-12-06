@@ -30,6 +30,10 @@ pub fn override_change(
     };
     let mut fields = Vec::new();
     for listed in &mark.containers {
+        // A container the `to` template does not have has no value to go back to.
+        if !to.iter().any(|c| c.name == listed.name) {
+            continue;
+        }
         let (was, will) = (texts(from, &listed.name), texts(to, &listed.name));
         for (resource, field) in FIELDS {
             let original = listed.original.get(resource, field);
@@ -175,6 +179,19 @@ mod tests {
         assert_eq!(override_change(Some(&mark), &other, &gone), None);
         assert_eq!(override_change(None, &marked, &other), None);
         assert_eq!(override_change(Some("not a mark"), &marked, &other), None);
+    }
+
+    #[test]
+    fn a_container_the_revision_does_not_have_names_no_value() {
+        let now = [container("api", Some("250m"), Some("768Mi"))];
+        let revision = [container("web", Some("250m"), Some("512Mi"))];
+        assert_eq!(
+            override_change(Some(&mark()), &now, &revision),
+            Some(OverrideChange {
+                applies: false,
+                fields: vec![],
+            })
+        );
     }
 
     #[test]

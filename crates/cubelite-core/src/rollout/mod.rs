@@ -149,6 +149,10 @@ pub struct DeploymentHistory {
     pub paused: bool,
     /// The Deployment's `metadata.resourceVersion` as read.
     pub resource_version: String,
+    /// The Deployment's `metadata.generation` as read: what a rollback's review
+    /// is built on. It moves with the spec, not with the status a rollout
+    /// updates every few seconds.
+    pub generation: i64,
     /// ReplicaSets it controls without a readable revision number: not listed.
     pub without_number: u32,
     /// `spec.replicas`, 1 when unset: the pods a rollback replaces.
@@ -219,6 +223,10 @@ pub struct RevisionComparison {
     /// Every other difference of the pod template, `pod-template-hash` and
     /// the fields of `changes` left out.
     pub other: Vec<DiffHunk>,
+    /// The fields `other` covers, counted as the history's summary counts them:
+    /// one per label or annotation, per key of the pod spec, per other key of a
+    /// container, one per container whose probes changed.
+    pub other_fields: u32,
     /// What going from `from` to `to` does to the Deployment's override mark.
     pub override_change: Option<OverrideChange>,
 }

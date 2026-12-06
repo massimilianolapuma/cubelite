@@ -27,7 +27,7 @@ pub(crate) fn deployment(revision: Option<&str>, spec: Value) -> Value {
     json!({
         "metadata": {
             "name": "api", "namespace": "default", "uid": UID,
-            "resourceVersion": "812", "annotations": annotations
+            "resourceVersion": "812", "generation": 3, "annotations": annotations
         },
         "spec": spec_full
     })

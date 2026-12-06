@@ -318,6 +318,7 @@ export const API_HISTORY: DeploymentHistory = {
   history_limit: 10,
   paused: false,
   resource_version: "812",
+  generation: 3,
   without_number: 0,
   replicas: 2,
   rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
@@ -342,6 +343,8 @@ export const API_COMPARISONS: Record<string, RevisionComparison> = {
     to: 7,
     containers: API_CONTAINERS,
     override_change: null,
+    // Two annotations: checksum/config added, prometheus.io/scrape changed.
+    other_fields: 2,
     changes: [
       workerImage("2.0.9", "2.1"),
       fieldChange({ kind: "env", label: "Env WORKERS", after: "8" }),
@@ -368,6 +371,7 @@ export const API_COMPARISONS: Record<string, RevisionComparison> = {
     to: 7,
     containers: API_CONTAINERS,
     override_change: null,
+    other_fields: 0,
     changes: [workerImage("2.0.9", "2.1")],
     other: [],
   },
@@ -1329,7 +1333,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         for (const n of [args.from, args.to]) {
           if (!kept.includes(n)) throw new Error("Revision " + n + " is no longer kept: Kubernetes deleted its ReplicaSet.");
         }
-        return { from: args.from, to: args.to, containers: [{ name: "worker", init: false }, { name: "envoy", init: true }], changes: [], other: [], override_change: null };
+        return { from: args.from, to: args.to, containers: [{ name: "worker", init: false }, { name: "envoy", init: true }], changes: [], other: [], override_change: null, other_fields: 0 };
       }
       case "rollback_deployment": {
         // A stand-in for the core's (#663 §7.1): the version test, the dry run,
@@ -1340,14 +1344,14 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
           throw { kind: "failed", message: 'deployments.apps "' + args.name + '" not found' };
         }
         const changed = { kind: "changed", message: "The deployment changed while you were reviewing. Check the changes again." };
-        if (args.resourceVersion !== h.resource_version) throw changed;
+        if (args.generation !== h.generation) throw changed;
         if (args.dryRun && fixtures.rollbackDryRunError) throw { kind: "failed", message: fixtures.rollbackDryRunError };
         const next = Math.max(...h.revisions.map((r) => r.revision)) + 1;
         if (!args.dryRun) {
-          const bump = String(Number(h.resource_version) + 1);
           if (fixtures.rollbackChangedOnce) {
+            // Someone changed the spec under the review.
             fixtures.rollbackChangedOnce = false;
-            h.resource_version = bump;
+            h.generation += 1;
             throw changed;
           }
           const back = h.revisions.find((r) => r.revision === args.revision);
@@ -1361,7 +1365,12 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
             replicas: now ? now.replicas : 0,
             ready_replicas: now ? now.ready_replicas : 0,
           };
-          fixtures.apiHistory = { ...h, resource_version: bump, revisions: [came, ...rest] };
+          fixtures.apiHistory = {
+            ...h,
+            resource_version: String(Number(h.resource_version) + 1),
+            generation: h.generation + 1,
+            revisions: [came, ...rest],
+          };
           const deployment = deploymentOf(args.namespace, args.name);
           if (deployment) deployment.revision = next;
         }

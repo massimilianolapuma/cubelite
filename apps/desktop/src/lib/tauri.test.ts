@@ -800,16 +800,16 @@ describe("rollout history", () => {
     expect(result).toEqual(history);
   });
 
-  it("rollbackDeployment sends the revision, the version the review was built on and the dry run", async () => {
+  it("rollbackDeployment sends the revision, the generation the review was built on and the dry run", async () => {
     const outcome = { revision: 5, new_revision: 8, dry_run: true };
     mockedInvoke.mockResolvedValueOnce(outcome);
-    const result = await rollbackDeployment("/k", "default", "api", 5, "812", true, "prod");
+    const result = await rollbackDeployment("/k", "default", "api", 5, 3, true, "prod");
     expect(mockedInvoke).toHaveBeenCalledWith("rollback_deployment", {
       kubeconfigPath: "/k",
       namespace: "default",
       name: "api",
       revision: 5,
-      resourceVersion: "812",
+      generation: 3,
       dryRun: true,
       context: "prod",
     });

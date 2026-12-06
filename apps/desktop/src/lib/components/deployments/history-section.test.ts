@@ -110,6 +110,7 @@ const SEVEN: DeploymentHistory = {
   history_limit: 10,
   paused: false,
   resource_version: "812",
+  generation: 3,
   without_number: 0,
   replicas: 2,
   rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
@@ -119,6 +120,7 @@ const COMPARISON: RevisionComparison = {
   from: 5,
   to: 7,
   override_change: null,
+  other_fields: 0,
   containers: [
     { name: "api", init: false },
     { name: "envoy", init: false },
@@ -383,7 +385,7 @@ describe("RevisionModal: the comparison of a revision", () => {
   });
 
   it("says when the two templates are the same", async () => {
-    await open(5, { ...COMPARISON, changes: [], other: [], override_change: null });
+    await open(5, { ...COMPARISON, changes: [], other: [], override_change: null, other_fields: 0 });
     const dialog = screen.getByRole("dialog", { name: "Revision 5 · api" });
     expect(dialog).toHaveTextContent("Revision 5 has the same pod template as the current one.");
     expect(within(dialog).queryByRole("list", { name: "Changes" })).toBeNull();
@@ -509,7 +511,7 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
       }),
     );
     expect(compare).toHaveBeenLastCalledWith("/k", "default", "api", 7, 5, "prod-aks");
-    expect(rollback).toHaveBeenCalledWith("/k", "default", "api", 5, "812", true, "prod-aks");
+    expect(rollback).toHaveBeenCalledWith("/k", "default", "api", 5, 3, true, "prod-aks");
     const changes = within(dialog).getByRole("list", { name: "Changes" });
     expect(within(changes).getAllByRole("listitem")[0]).toHaveTextContent("api Image ghcr.io/x/api:2.1.7 → ghcr.io/x/api:2.1.5");
     expect(dialog).toHaveTextContent("(and 1 other difference in the pod template)");
@@ -546,7 +548,7 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
     await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
     await settle();
     await settle();
-    expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, "812", false, "prod-aks");
+    expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, 3, false, "prod-aks");
     expect(screen.queryByRole("dialog", { name: /Roll back · api/ })).toBeNull();
     expect(toasts.items.map((t) => t.message)).toEqual(["api rolled back to revision 5 on prod-aks (now revision 8)"]);
     expect(history).toHaveBeenCalledTimes(2);
@@ -568,14 +570,14 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
     const dialog = await review();
     compare.mockResolvedValueOnce(BACK);
     rollback.mockRejectedValueOnce(CHANGED).mockResolvedValueOnce({ revision: 5, new_revision: 8, dry_run: true });
-    history.mockResolvedValueOnce({ ...SEVEN, resource_version: "815" });
+    history.mockResolvedValueOnce({ ...SEVEN, resource_version: "815", generation: 4 });
     await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
     await settle();
     await settle();
     await settle();
     const step = screen.getByRole("dialog", { name: "Roll back · api to revision 5" });
     expect(step).toHaveTextContent("The deployment changed while you were reviewing. Check the changes again.");
-    expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, "815", true, "prod-aks");
+    expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, 4, true, "prod-aks");
     expect(toasts.items).toEqual([]);
   });
 

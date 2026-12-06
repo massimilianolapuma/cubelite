@@ -256,8 +256,8 @@ test("roll back to revision 5 through the review: the dry run, the toast and the
   await expect(row(section, 8)).toContainText("was 5");
   await expect(row(section, 7)).not.toContainText("current");
   expect(await page.evaluate(() => window.__rollbacks)).toEqual([
-    expect.objectContaining({ revision: 5, resourceVersion: "812", dryRun: true, context: "prod-aks" }),
-    expect.objectContaining({ revision: 5, resourceVersion: "812", dryRun: false, context: "prod-aks" }),
+    expect.objectContaining({ revision: 5, generation: 3, dryRun: true, context: "prod-aks" }),
+    expect.objectContaining({ revision: 5, generation: 3, dryRun: false, context: "prod-aks" }),
   ]);
 });
 
@@ -274,12 +274,12 @@ test("a deployment changed during the review: the review is built again and asks
   await expect(page.getByText(/rolled back to revision 5/)).toHaveCount(0);
   await review.getByRole("button", { name: "Roll back", exact: true }).click();
   await expect(page.getByText("api rolled back to revision 5 on prod-aks (now revision 8)")).toBeVisible();
-  const versions = await page.evaluate(() => window.__rollbacks?.map((a) => [a.resourceVersion, a.dryRun]));
-  expect(versions).toEqual([
-    ["812", true],
-    ["812", false],
-    ["813", true],
-    ["813", false],
+  const generations = await page.evaluate(() => window.__rollbacks?.map((a) => [a.generation, a.dryRun]));
+  expect(generations).toEqual([
+    [3, true],
+    [3, false],
+    [4, true],
+    [4, false],
   ]);
 });
 

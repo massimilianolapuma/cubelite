@@ -78,15 +78,15 @@ pub async fn compare_revisions(
         .map_err(reason)
 }
 
-/// Roll `namespace/name` back to `revision`, if it is still at
-/// `resource_version`; with `dry_run` the cluster only checks it.
+/// Roll `namespace/name` back to `revision`, if its spec is still at
+/// `generation` (the review's); with `dry_run` the cluster only checks it.
 #[tauri::command]
 pub async fn rollback_deployment(
     kubeconfig_path: String,
     namespace: String,
     name: String,
     revision: u64,
-    resource_version: String,
+    generation: i64,
     dry_run: bool,
     context: Option<String>,
 ) -> Result<RollbackOutcome, RollbackFailure> {
@@ -94,7 +94,7 @@ pub async fn rollback_deployment(
         .await
         .map_err(|message| RollbackFailure::Failed { message })?;
     client
-        .rollback_deployment(&namespace, &name, revision, &resource_version, dry_run)
+        .rollback_deployment(&namespace, &name, revision, generation, dry_run)
         .await
         .map_err(RollbackFailure::from)
 }

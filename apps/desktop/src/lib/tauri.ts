@@ -1083,6 +1083,8 @@ export type DeploymentHistory = {
   history_limit: number;
   paused: boolean;
   resource_version: string;
+  /** `metadata.generation`: what a rollback's review is built on; it moves with the spec, not the status. */
+  generation: number;
   /** ReplicaSets it controls without a readable revision number: not listed. */
   without_number: number;
   /** `spec.replicas`, 1 when unset: the pods a rollback replaces. */
@@ -1115,6 +1117,8 @@ export type RevisionComparison = {
   changes: FieldChange[];
   /** Every other difference of the pod template, `pod-template-hash` left out. */
   other: DiffHunk[];
+  /** The fields `other` covers, counted as the history's summary counts them. */
+  other_fields: number;
   /** What going from `from` to `to` does to the deployment's override mark; null for nothing. */
   override_change: OverrideChange | null;
 };
@@ -1160,8 +1164,8 @@ export type RollbackFailureKind = "changed" | "failed";
 export type RollbackFailure = { kind: RollbackFailureKind; message: string };
 
 /**
- * Roll a deployment back to `revision`, if it is still at `resourceVersion`
- * (the version its review was built on); `dryRun` only checks it. A write:
+ * Roll a deployment back to `revision`, if its spec is still at `generation`
+ * (the one its review was built on); `dryRun` only checks it. A write:
  * refused on a read-only cluster (#662). Rejects with a {@link RollbackFailure}.
  */
 export function rollbackDeployment(
@@ -1169,7 +1173,7 @@ export function rollbackDeployment(
   namespace: string,
   name: string,
   revision: number,
-  resourceVersion: string,
+  generation: number,
   dryRun: boolean,
   context?: string,
 ): Promise<RollbackOutcome> {
@@ -1178,7 +1182,7 @@ export function rollbackDeployment(
     namespace,
     name,
     revision,
-    resourceVersion,
+    generation,
     dryRun,
     context: context ?? null,
   });
