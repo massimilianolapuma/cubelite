@@ -1,19 +1,30 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { EMPTY } from '#lib/empty.ts';
 	import CirclePause from '@lucide/svelte/icons/circle-pause';
 	import CirclePlay from '@lucide/svelte/icons/circle-play';
 	import { formatAge } from '#lib/age.ts';
 	import NodeMetricsSection from '#lib/components/metrics/NodeMetricsSection.svelte';
+	import DrainModal from '#lib/components/nodes/DrainModal.svelte';
 	import ReadOnlyNotice from '#lib/components/ReadOnlyNotice.svelte';
 	import Button from '#lib/components/ui/Button.svelte';
 	import Drawer from '#lib/components/ui/Drawer.svelte';
 	import FactRows from '#lib/components/ui/FactRows.svelte';
 	import StatCard from '#lib/components/ui/StatCard.svelte';
+	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 	import StatusHero from '#lib/components/ui/StatusHero.svelte';
-	import { cordonAction, nodeHeroLabel, nodeHeroReason, nodeStatusTone, taintText } from '#lib/node-maintenance.ts';
+	import {
+		cordonAction,
+		drainLine,
+		nodeHeroLabel,
+		nodeHeroReason,
+		nodeStatusTone,
+		taintText
+	} from '#lib/node-maintenance.ts';
 	import { toneGlyph } from '#lib/status.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
+	import { drains } from '#lib/stores/drains.svelte.ts';
 	import { nodeMaintenance } from '#lib/stores/nodeMaintenance.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 	import type { NodeInfo } from '#lib/tauri.ts';
@@ -21,7 +32,8 @@
 	import { percentOf } from '#lib/units.ts';
 
 	// Node detail (#530): the inventory facts, the taints (#664) and the node's
-	// Metrics section; Cordon or Uncordon in its footer (#664 §4).
+	// Metrics section; Cordon or Uncordon in its footer (#664 §4), then Drain…
+	// (§5), with a line for a drain that runs or ended unseen.
 	// `info` is null when the node is opened by name (an alert) before the
 	// inventory has it.
 	let { name, info, onClose }: { name: string; info: NodeInfo | null; onClose: () => void } = $props();
@@ -46,6 +58,24 @@
 	// Cordon and Uncordon are writes: off, with the reason, on a read-only cluster (#662).
 	const lockReason = $derived(clusterSettings.lockReason(app.activeCluster));
 	const writing = $derived(nodeMaintenance.isPending(name));
+
+	// A drain of this node on the cluster on screen, once started: it runs in
+	// the backend whether its modal is open or not (§5.4).
+	const drain = $derived(drains.entry(name));
+	const run = $derived(drain?.id && drain.progress ? drain.progress : null);
+	const runLine = $derived(run === null ? null : drainLine(run));
+	// Drain… only shows a drain that runs: nothing is written, so never locked then.
+	const drainBlocked = $derived(drain?.id ? null : lockReason);
+
+	// The modal belongs to the node shown: another node, or the panel closing
+	// (a cluster switch closes it too), closes it. A drain that runs goes on.
+	// Matched by node only: a switch may have made another cluster active first.
+	$effect(() => {
+		const shownNode = name;
+		return () => {
+			if (untrack(() => drains.current?.node) === shownNode) drains.close();
+		};
+	});
 </script>
 
 <!-- Without the inventory's entry the node's cordon is not known: no actions then. -->
@@ -72,6 +102,10 @@
 			{/snippet}
 			{cordonAction(node)}
 		</Button>
+		<!-- The primary: a review first, or the progress of the drain that runs (§5.1, §5.4). -->
+		<Button variant="primary" data-drain-action blockedReason={drainBlocked} onclick={() => drains.open(name)}>
+			Drain…
+		</Button>
 	{/if}
 {/snippet}
 
@@ -81,6 +115,17 @@
 		{#if info}
 			<!-- A cordoned Ready node is an attention hero: it takes no new pods (#664). -->
 			<StatusHero state={toneGlyph(nodeStatusTone(info))} label={nodeHeroLabel(info)} reason={nodeHeroReason(info)} />
+		{/if}
+		{#if runLine !== null}
+			<!-- The drain goes on while its modal is closed: its state, and the way back to it. -->
+			<div class="flex items-center gap-2" data-testid="drain-line">
+				<StatusGlyph
+					state={runLine.glyph}
+					class="shrink-0 {runLine.glyph === 'ok' ? 'text-success' : runLine.glyph === 'err' ? 'text-error' : 'text-warning'}"
+				/>
+				<p class="type-body-sm min-w-0 flex-1 text-text">{runLine.text}</p>
+				<Button variant="text" size="inline" aria-label="Show the drain of {name}" onclick={() => drains.open(name)}>Show</Button>
+			</div>
 		{/if}
 		<div class="grid grid-cols-2 gap-2">
 			<!-- A count only once the pods answered: a zero would read as "no pods". -->
@@ -110,3 +155,7 @@
 		<NodeMetricsSection node={name} />
 	</div>
 </Drawer>
+
+{#if drains.isShown(name)}
+	<DrainModal />
+{/if}

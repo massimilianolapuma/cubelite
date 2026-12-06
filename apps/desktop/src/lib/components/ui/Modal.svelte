@@ -12,6 +12,7 @@
 		footer,
 		heading = $bindable(null),
 		focusableTitle = false,
+		wrapTitle = false,
 		placement = 'center',
 		pinned,
 		pinnedLabel,
@@ -26,6 +27,11 @@
 		heading?: HTMLElement | null;
 		/** The title takes focus from script (`tabindex="-1"`); off by default. */
 		focusableTitle?: boolean;
+		/**
+		 * A long title wraps instead of being cut: for a title whose end is the
+		 * name that matters (a node's). Off by default: one line, truncated.
+		 */
+		wrapTitle?: boolean;
 		/**
 		 * `top` holds the dialog's top edge at 10% of the window, so a body that grows
 		 * (content arriving, a step changing) grows downwards and the title stays put.
@@ -108,7 +114,9 @@
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 		<h2
 			bind:this={heading}
-			class="type-headline min-w-0 truncate {focusableTitle ? 'focus-ring rounded-xs' : ''}"
+			class="type-headline min-w-0 {wrapTitle ? '[overflow-wrap:anywhere]' : 'truncate'} {focusableTitle
+				? 'focus-ring rounded-xs'
+				: ''}"
 			{title}
 			tabindex={focusableTitle ? -1 : undefined}
 		>

@@ -10,6 +10,16 @@ const text = (value: string) => createRawSnippet(() => ({ render: () => `<p>${va
 const body = () => screen.getByText("the body").parentElement!;
 
 describe("Modal", () => {
+  it("cuts a long title on one line by default, and wraps it on request", () => {
+    const plain = render(Modal, { props: { title: "Plain", onClose: vi.fn(), children: text("the body") } });
+    expect(screen.getByRole("heading", { level: 2 })).toHaveClass("truncate");
+    plain.unmount();
+    render(Modal, { props: { title: "Drain aks-a-very-long-node-name", wrapTitle: true, onClose: vi.fn(), children: text("the body") } });
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(heading).not.toHaveClass("truncate");
+    expect(heading).toHaveClass("[overflow-wrap:anywhere]");
+  });
+
   it("by default has no region between the body and the footer, and its body is no keyboard stop", () => {
     render(Modal, { props: { title: "Plain", onClose: vi.fn(), children: text("the body"), footer: text("the footer") } });
     expect(document.querySelector("[data-modal-pinned]")).toBeNull();
