@@ -11,6 +11,7 @@ import type {
   DeploymentInfo,
   FieldChange,
   Finding,
+  NodeInfo,
   ResourceFacts,
   RevisionComparison,
   RevisionInfo,
@@ -503,6 +504,29 @@ const configMapSize = (id: string) => new TextEncoder().encode(CONFIGMAP_VALUES[
  * binary mark, not the values. Not in the default fixtures (the Overview
  * counts them): a spec passes `{ configmaps: CONFIGMAPS }`.
  */
+/**
+ * What `list_nodes` answers (#664): node-1 is NotReady; aks-pool1-0 is Ready;
+ * aks-pool1-1 is cordoned, with the cordon's own taint and two others (one
+ * with a value, one without).
+ */
+export const NODES: NodeInfo[] = [
+  { name: "node-1", status: "NotReady", roles: ["worker"], version: "v1.30.2", creation_timestamp: null, unschedulable: false, taints: [] },
+  { name: "aks-pool1-0", status: "Ready", roles: ["agent"], version: "v1.30.4", creation_timestamp: null, unschedulable: false, taints: [] },
+  {
+    name: "aks-pool1-1",
+    status: "Ready",
+    roles: ["agent"],
+    version: "v1.30.4",
+    creation_timestamp: null,
+    unschedulable: true,
+    taints: [
+      { key: "node.kubernetes.io/unschedulable", value: null, effect: "NoSchedule" },
+      { key: "dedicated", value: "gpu", effect: "NoSchedule" },
+      { key: "CriticalAddonsOnly", value: null, effect: "PreferNoSchedule" },
+    ],
+  },
+];
+
 export const CONFIGMAPS: ConfigMapInfo[] = [
   {
     name: "app-config",
@@ -668,6 +692,8 @@ export const FIXTURES = {
   podMetrics: [] as PodMetricsFixture[] | null,
   /** What `cluster_capacity` answers; null is the call refused (a user who may not list nodes). */
   nodeCapacity: [] as unknown[] | null,
+  /** What `list_nodes` answers. */
+  nodes: NODES,
   /** What `list_events` answers (Overview's recent warnings, the Events list). */
   events: [] as {
     event_type: string | null;
@@ -1185,7 +1211,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         };
       }
       case "list_nodes":
-        return [{ name: "node-1", status: "NotReady", roles: ["worker"], version: "v1.30.2", creation_timestamp: null }];
+        return fixtures.nodes;
       case "list_daemonsets":
         return [{ name: "node-agent", namespace: "default" }];
       case "probe_cluster":
