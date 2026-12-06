@@ -1366,6 +1366,51 @@ users:
     }
 
     #[tokio::test]
+    async fn list_nodes_reads_the_cordon_and_the_taints() {
+        let (client, server) = mock_client(|_, _| {
+            let cordoned = serde_json::json!({
+                "metadata": { "name": "pool1-1" },
+                "spec": {
+                    "unschedulable": true,
+                    "taints": [
+                        { "key": "node.kubernetes.io/unschedulable", "effect": "NoSchedule" },
+                        { "key": "dedicated", "value": "gpu", "effect": "NoSchedule" },
+                        { "key": "CriticalAddonsOnly", "value": "", "effect": "PreferNoSchedule" },
+                    ],
+                },
+                "status": { "conditions": [{ "type": "Ready", "status": "True" }] },
+            });
+            let plain = serde_json::json!({ "metadata": { "name": "pool1-0" } });
+            (
+                StatusCode::OK,
+                list("NodeList", serde_json::json!([plain, cordoned])),
+            )
+        });
+
+        let nodes = client.list_nodes().await.expect("nodes");
+
+        assert!(!nodes[0].unschedulable);
+        assert!(nodes[0].taints.is_empty());
+        assert!(nodes[1].unschedulable);
+        assert_eq!(nodes[1].status, "Ready");
+        let taints: Vec<_> = nodes[1]
+            .taints
+            .iter()
+            .map(|t| (t.key.as_str(), t.value.as_deref(), t.effect.as_str()))
+            .collect();
+        assert_eq!(
+            taints,
+            [
+                ("node.kubernetes.io/unschedulable", None, "NoSchedule"),
+                ("dedicated", Some("gpu"), "NoSchedule"),
+                ("CriticalAddonsOnly", None, "PreferNoSchedule"),
+            ]
+        );
+        let seen = requests(client, server).await;
+        assert!(seen[0].uri.starts_with("/api/v1/nodes?"));
+    }
+
+    #[tokio::test]
     async fn server_version_without_git_version_is_an_error() {
         let (client, server) = mock_client(|_, _| (StatusCode::OK, serde_json::json!({})));
         let err = client
