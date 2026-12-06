@@ -142,3 +142,82 @@ test("a confirmation opened from Preferences owns the focus, then hands it back 
   await expect(prefs).toHaveCount(0);
   await expect(button).toBeFocused();
 });
+
+test("the Shell window of a pod panel holds the focus and gives it back to Shell", async ({ page }) => {
+  await boot(page);
+  await page.getByRole("complementary").getByText("Pods", { exact: true }).click();
+  await page.getByText("api-0", { exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "api-0" });
+  await expect(panel).toBeVisible();
+  const shellButton = panel.getByRole("button", { name: "Shell" });
+
+  await openWith(page, shellButton);
+  const shell = page.getByRole("dialog", { name: "api-0 shell" });
+  // Its title first; the command line once the session is up (its own choice).
+  await expect(shell.getByText("connected: line-based shell (/bin/sh, no TTY)")).toBeVisible();
+  await expect(shell.getByRole("textbox", { name: "Shell command" })).toBeFocused();
+  expect(await inert(shellButton)).toBe(true);
+  await cycle(page, shell);
+  await cycle(page, shell, true);
+
+  await page.keyboard.press("Escape");
+  await expect(shell).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(shellButton).toBeFocused();
+});
+
+test("Preferences opened over the onboarding is drawn above it, and the clicks land on what is seen", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(tauriMockScript());
+  await page.addInitScript(() => window.localStorage.setItem("cubelite.theme", '"dark"'));
+  await page.goto("/");
+  const onboarding = page.getByRole("dialog", { name: "Welcome to CubeLite" });
+  await expect(onboarding.getByRole("heading", { name: "Welcome to CubeLite" })).toBeFocused();
+
+  // The shortcut (Ctrl+, on this user agent) opens Preferences while the onboarding is up.
+  await page.keyboard.press("Control+Comma");
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await expect(prefs.getByRole("heading", { name: "Preferences" })).toBeFocused();
+  expect(await inert(prefs)).toBe(false);
+  expect(await inert(onboarding)).toBe(true);
+  // Drawn on top where the two cards overlap, at the onboarding's Continue: what
+  // the eye sees there is Preferences, which is where a click goes. The paint
+  // order is read with the inert lifted for a moment, since hit-testing skips inert.
+  const cont = (await onboarding.getByRole("button", { name: "Continue" }).boundingBox())!;
+  const drawn = await page.evaluate(
+    ({ x, y }) => {
+      const held = [...document.querySelectorAll("[inert]")];
+      held.forEach((el) => el.removeAttribute("inert"));
+      const top = document.elementFromPoint(x, y)?.closest('[role="dialog"]')?.getAttribute("aria-label") ?? null;
+      held.forEach((el) => el.setAttribute("inert", ""));
+      return top;
+    },
+    { x: cont.x + cont.width / 2, y: cont.y + cont.height / 2 },
+  );
+  expect(drawn).toBe("Preferences");
+  const hit = await page.evaluate(
+    ({ x, y }) => document.elementFromPoint(x, y)?.closest('[role="dialog"]')?.getAttribute("aria-label") ?? null,
+    { x: cont.x + cont.width / 2, y: cont.y + cont.height / 2 },
+  );
+  expect(hit).toBe("Preferences");
+
+  // A click on a Preferences control reaches it, not something under it.
+  const autoRefresh = prefs.getByRole("radiogroup", { name: "Auto-refresh" });
+  await autoRefresh.scrollIntoViewIfNeeded();
+  const before = await autoRefresh.locator('[aria-checked="true"]').textContent();
+  const other = autoRefresh.locator('[role="radio"][aria-checked="false"]').first();
+  const otherLabel = (await other.textContent())!;
+  await other.click();
+  await expect(autoRefresh.getByRole("radio", { name: otherLabel.trim() })).toHaveAttribute("aria-checked", "true");
+  // Put it back as it was.
+  await autoRefresh.getByRole("radio", { name: before!.trim() }).click();
+
+  // Closed, Preferences gives the onboarding back, live: its Continue takes the click.
+  await page.keyboard.press("Escape");
+  await expect(prefs).toHaveCount(0);
+  expect(await inert(onboarding)).toBe(false);
+  await onboarding.getByRole("button", { name: "Continue" }).click();
+  await expect(onboarding.getByRole("heading", { name: "Your clusters" })).toBeVisible();
+});

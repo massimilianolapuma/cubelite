@@ -13,6 +13,13 @@
  *
  * What opened later than the dialog (the command palette, a select's list
  * portaled to `<body>`) is not made inert, and keeps its own focus handling.
+ *
+ * The toasts (`data-modal-keep`) are not made inert either: they report what the
+ * dialog just did, inert would silence their live region for a screen reader,
+ * and they are drawn above the backdrop, so the pointer can still dismiss one or
+ * run its action. The keyboard cannot reach them while a dialog is open: Tab
+ * wraps inside the dialog. That is accepted (#628 review): once the dialog is
+ * closed, Tab reaches them again.
  */
 
 /** A layer that stays live under a dialog: the toasts, which report what it did. */

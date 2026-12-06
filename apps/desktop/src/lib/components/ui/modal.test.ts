@@ -180,6 +180,19 @@ describe("Modal focus", () => {
     expect(already).toHaveAttribute("inert");
   });
 
+  it("keeps the toasts live: they are no part of the page it makes inert", async () => {
+    const { host } = page();
+    const toasts = document.createElement("div");
+    toasts.setAttribute("data-modal-keep", "");
+    toasts.innerHTML = '<button type="button">Undo</button>';
+    document.body.append(toasts);
+    render(Modal, { props: { title: "Toasts", onClose: vi.fn(), children: buttons("One") } });
+    await flush();
+    expect(host).toHaveAttribute("inert");
+    expect(toasts).not.toHaveAttribute("inert");
+    expect(toasts.closest("[inert]")).toBeNull();
+  });
+
   it("gives focus back to the control that opened it", async () => {
     const { opener } = page();
     const { unmount } = render(Modal, { props: { title: "Back", onClose: vi.fn(), children: buttons("One") } });
@@ -239,4 +252,28 @@ describe("Modal focus", () => {
     expect(host).toHaveAttribute("inert");
     expect(ask).toHaveFocus();
   });
+
+  for (const order of ["inner first", "outer first"] as const) {
+    it(`two dialogs closed in the same tick (${order}) give the page back and the focus to the first opener`, async () => {
+      const { host, opener } = page();
+      const outer = render(Modal, { props: { title: "Outer", onClose: vi.fn(), children: buttons("Ask") } });
+      await flush();
+      screen.getByRole("button", { name: "Ask" }).focus();
+      const inner = render(Modal, { props: { title: "Inner", onClose: vi.fn(), children: buttons("Yes") } });
+      await flush();
+      expect(host).toHaveAttribute("inert");
+
+      // One tick: both go before any focus return runs.
+      if (order === "inner first") {
+        inner.unmount();
+        outer.unmount();
+      } else {
+        outer.unmount();
+        inner.unmount();
+      }
+      await flush();
+      expect(document.querySelectorAll("[inert]")).toHaveLength(0);
+      expect(opener).toHaveFocus();
+    });
+  }
 });
