@@ -16,6 +16,7 @@
 //! | [`error`]      | Error types: [`KubeconfigError`], [`ContextError`] |
 //! | [`watcher`]    | Watch streaming for Kubernetes resources |
 //! | [`limits`]     | Check and apply a change of a Deployment's requests and limits |
+//! | [`rollout`]    | A Deployment's revisions and the comparison of two of them |
 //!
 //! ## Quick Start
 //!
@@ -49,6 +50,7 @@ mod names;
 pub mod portforward;
 pub mod prometheus;
 pub mod resources;
+pub mod rollout;
 pub mod secret_env;
 pub mod secrets;
 pub mod types;

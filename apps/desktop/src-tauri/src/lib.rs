@@ -41,6 +41,7 @@ use commands::prometheus::{
 use commands::prometheus_cluster::{
     prometheus_alert_expr, prometheus_alerts, prometheus_cluster_usage, prometheus_node_metrics,
 };
+use commands::rollout::{compare_revisions, deployment_history};
 use commands::secrets::{copy_secret_value, export_secret_env, reveal_secret_value};
 use commands::write_guard::{self, ExecContexts};
 
@@ -162,6 +163,8 @@ pub fn run() {
             evaluate_resources,
             apply_resources,
             clear_resources_override,
+            deployment_history,
+            compare_revisions,
             start_exec,
             exec_send,
             stop_exec,

@@ -96,6 +96,9 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("discover_resource_kinds", Kind::Read),
     ("list_resource_table", Kind::Read),
     ("get_dynamic_resource_yaml", Kind::Read),
+    // A deployment's rollout history (#663): its revisions, two compared.
+    ("deployment_history", Kind::Read),
+    ("compare_revisions", Kind::Read),
     // Changes to the cluster.
     ("apply_resource_yaml", Kind::Write),
     ("resource_facts", Kind::Read),
@@ -398,6 +401,8 @@ mod tests {
             "set_context",
             "make_cluster_writable",
             "cluster_settings",
+            "deployment_history",
+            "compare_revisions",
         ] {
             assert_eq!(
                 f.check(

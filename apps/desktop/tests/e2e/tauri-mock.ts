@@ -5,7 +5,17 @@
  * backend.
  */
 import type { Page } from "@playwright/test";
-import type { ConfigMapInfo, DeploymentInfo, Finding, ResourceFacts, SecretInfo } from "../../src/lib/tauri.ts";
+import type {
+  ConfigMapInfo,
+  DeploymentHistory,
+  DeploymentInfo,
+  FieldChange,
+  Finding,
+  ResourceFacts,
+  RevisionComparison,
+  RevisionInfo,
+  SecretInfo,
+} from "../../src/lib/tauri.ts";
 
 declare global {
   interface Window {
@@ -49,6 +59,8 @@ declare global {
     __configMapReads?: Record<string, unknown>[];
     /** Test hook: the arguments of every `copy_configmap_value` call, in order (#668). */
     __configMapCopies?: Record<string, unknown>[];
+    /** Test hook: the arguments of every `compare_revisions` call, in order (#663). */
+    __revisionCompares?: Record<string, unknown>[];
   }
 }
 
@@ -220,6 +232,139 @@ const RESOURCE_FINDINGS: Record<string, Finding[]> = {
       ...ABOUT_NOTHING,
     },
   ],
+};
+
+// --- The rollout history of default/api (#663) ---
+
+const HOUR_MS = 3_600_000;
+/** An RFC 3339 time `hours` before the suite runs, so the rows read "2 h ago", "3 days ago". */
+const hoursAgo = (hours: number) => new Date(Date.now() - hours * HOUR_MS).toISOString();
+
+const fieldChange = (o: Partial<FieldChange> & Pick<FieldChange, "kind" | "label">): FieldChange => ({
+  container: "worker",
+  init: false,
+  before: null,
+  after: null,
+  ...o,
+});
+const workerImage = (before: string, after: string) =>
+  fieldChange({ kind: "image", label: "Image", before: `ghcr.io/x/worker:${before}`, after: `ghcr.io/x/worker:${after}` });
+
+function apiRevision(n: number, hours: number, worker: string, envoy: string, o: Partial<RevisionInfo>): RevisionInfo {
+  return {
+    revision: n,
+    replica_set: `api-7d9f${n}`,
+    created: hoursAgo(hours),
+    change_cause: null,
+    earlier_numbers: [],
+    images: [
+      { container: "worker", init: false, image: `ghcr.io/x/worker:${worker}` },
+      { container: "envoy", init: true, image: `ghcr.io/x/envoy:${envoy}` },
+    ],
+    replicas: 0,
+    ready_replicas: 0,
+    current: false,
+    summary: { changes: [], probes: [], other_fields: 0 },
+    ...o,
+  };
+}
+
+/**
+ * What `deployment_history` answers for `default/api`: revision 7 current; 6
+ * with a change cause, an environment variable read from a Secret and a memory
+ * limit; 5 still running 2 pods (a rollout draining); 4 brought back from 2 by a
+ * rollback; 1 the oldest kept. Six revisions: "Show 2 older".
+ */
+export const API_HISTORY: DeploymentHistory = {
+  revisions: [
+    apiRevision(7, 2, "2.1", "1.29", {
+      current: true,
+      replicas: 2,
+      ready_replicas: 2,
+      summary: { changes: [workerImage("2.0.9", "2.1")], probes: [], other_fields: 0 },
+    }),
+    apiRevision(6, 26, "2.0.9", "1.29", {
+      change_cause: "raise worker pool",
+      summary: {
+        changes: [
+          fieldChange({ kind: "env", label: "Env WORKERS", after: "8" }),
+          fieldChange({ kind: "env", label: "Env API_KEY", after: "secret api-credentials · API_KEY" }),
+          fieldChange({ kind: "resources", label: "Memory limit", before: "384Mi", after: "512Mi" }),
+        ],
+        probes: [],
+        other_fields: 0,
+      },
+    }),
+    apiRevision(5, 74, "2.0.9", "1.29", {
+      replicas: 2,
+      ready_replicas: 2,
+      summary: { changes: [workerImage("2.0.8", "2.0.9")], probes: [], other_fields: 1 },
+    }),
+    apiRevision(4, 122, "2.0.8", "1.29", {
+      earlier_numbers: [2],
+      summary: {
+        changes: [
+          fieldChange({ container: "envoy", init: true, kind: "image", label: "Image", before: "ghcr.io/x/envoy:1.28", after: "ghcr.io/x/envoy:1.29" }),
+        ],
+        probes: [],
+        other_fields: 0,
+      },
+    }),
+    apiRevision(3, 170, "2.0.8", "1.28", { summary: { changes: [workerImage("2.0.7", "2.0.8")], probes: [], other_fields: 0 } }),
+    apiRevision(1, 400, "2.0.7", "1.28", { summary: null }),
+  ],
+  history_limit: 10,
+  paused: false,
+  resource_version: "812",
+  without_number: 0,
+};
+
+/** An environment variable whose name is longer than the comparison's label column. */
+export const LONG_ENV = "FEATURE_FLAG_ENABLE_THE_EXPERIMENTAL_CHECKOUT_PIPELINE_FOR_EVERY_REGION";
+
+const API_CONTAINERS = [
+  { name: "worker", init: false },
+  { name: "envoy", init: true },
+];
+
+/**
+ * What `compare_revisions` answers for `default/api`, by `from-to`: 5 against
+ * the current 7, and 7 against the one before it. Any other pair is the same
+ * template.
+ */
+export const API_COMPARISONS: Record<string, RevisionComparison> = {
+  "5-7": {
+    from: 5,
+    to: 7,
+    containers: API_CONTAINERS,
+    changes: [
+      workerImage("2.0.9", "2.1"),
+      fieldChange({ kind: "env", label: "Env WORKERS", after: "8" }),
+      fieldChange({ kind: "env", label: "Env API_KEY", after: "secret api-credentials · API_KEY" }),
+      fieldChange({ kind: "resources", label: "Memory limit", before: "384Mi", after: "512Mi" }),
+      // A long name: the values keep their room beside it.
+      fieldChange({ kind: "env", label: `Env ${LONG_ENV}`, before: "false", after: "true" }),
+    ],
+    other: [
+      {
+        path: "spec.template.metadata.annotations",
+        lines: [
+          { op: "context", text: "cluster-autoscaler.kubernetes.io/safe-to-evict: \"true\"" },
+          // A long line wraps inside its card.
+          { op: "added", text: `checksum/config: ${"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".repeat(2)}` },
+          { op: "removed", text: "prometheus.io/scrape: \"false\"" },
+          { op: "added", text: "prometheus.io/scrape: \"true\"" },
+        ],
+      },
+    ],
+  },
+  "6-7": {
+    from: 6,
+    to: 7,
+    containers: API_CONTAINERS,
+    changes: [workerImage("2.0.9", "2.1")],
+    other: [],
+  },
 };
 
 /** What the backend would read for each `namespace/name/key` of SECRETS. */
@@ -472,6 +617,8 @@ export const FIXTURES = {
       strategy: "RollingUpdate",
       conditions: [{ condition_type: "Available", status: "True", reason: "MinimumReplicasAvailable" }],
       creation_timestamp: "2026-07-01T09:00:00Z",
+      // The current revision: its History reads API_HISTORY (#663).
+      revision: 7,
       // The template's containers with their requests and limits (#652): the
       // worker the pods run, then envoy as a native sidecar.
       containers: [
@@ -565,6 +712,10 @@ export const FIXTURES = {
    * so the suites that write to it keep working.
    */
   clusterAccess: { "prod-aks": "writable" } as Record<string, "read_only" | "writable">,
+  /** What `deployment_history` answers for `default/api` (#663); null fails as a user who may not list ReplicaSets. */
+  apiHistory: API_HISTORY as DeploymentHistory | null,
+  /** What `compare_revisions` answers for `default/api`, by `from-to`. */
+  apiComparisons: API_COMPARISONS,
 };
 
 /** Serializable init script installing the IPC mock; `overrides` replace fixtures by key. */
@@ -1130,6 +1281,21 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       case "delete_pod":
         (window.__podDeletes ??= []).push(args);
         return null;
+      case "deployment_history": {
+        if (args.namespace !== "default" || args.name !== "api") throw new Error('deployments.apps "' + args.name + '" not found');
+        if (fixtures.apiHistory === null) throw new Error("Not allowed to list ReplicaSets in this namespace.");
+        return fixtures.apiHistory;
+      }
+      case "compare_revisions": {
+        (window.__revisionCompares ??= []).push(args);
+        const known = fixtures.apiComparisons[args.from + "-" + args.to];
+        if (known) return known;
+        const kept = (fixtures.apiHistory?.revisions ?? []).map((r) => r.revision);
+        for (const n of [args.from, args.to]) {
+          if (!kept.includes(n)) throw new Error("Revision " + n + " is no longer kept: Kubernetes deleted its ReplicaSet.");
+        }
+        return { from: args.from, to: args.to, containers: [{ name: "worker", init: false }, { name: "envoy", init: true }], changes: [], other: [] };
+      }
       case "resource_facts":
         return JSON.parse(JSON.stringify(factsOf(args.namespace, args.name)));
       case "evaluate_resources":

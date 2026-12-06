@@ -420,7 +420,7 @@ pub(crate) fn namespace_to_info(ns: Namespace) -> Option<NamespaceInfo> {
 }
 
 /// RFC 3339 creation timestamp from object metadata, if present.
-fn creation_timestamp(
+pub(crate) fn creation_timestamp(
     meta: &k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta,
 ) -> Option<String> {
     meta.creation_timestamp.as_ref().map(|t| t.0.to_string())
@@ -605,6 +605,13 @@ pub(crate) fn deployment_to_info(d: Deployment) -> Option<DeploymentInfo> {
         .and_then(|a| a.get(OVERRIDE_ANNOTATION))
         .cloned();
 
+    let revision = d
+        .metadata
+        .annotations
+        .as_ref()
+        .and_then(|a| a.get(crate::rollout::REVISION))
+        .and_then(|r| r.trim().parse::<u64>().ok());
+
     let (replicas, images, selector, strategy, containers) = match d.spec {
         Some(spec) => {
             let images = spec
@@ -670,6 +677,7 @@ pub(crate) fn deployment_to_info(d: Deployment) -> Option<DeploymentInfo> {
         resources_override: active_override(override_annotation.as_deref(), &containers),
         containers,
         manager,
+        revision,
     })
 }
 
@@ -1714,6 +1722,24 @@ mod tests {
         assert!(v.get("labels").is_none() && v.get("annotations").is_none());
         assert_eq!(v["manager"]["kind"], "none");
         assert!(v["resources_override"].is_null());
+    }
+
+    #[test]
+    fn deployment_info_carries_the_revision_number() {
+        let numbered = labelled_deployment(
+            serde_json::json!({}),
+            serde_json::json!({ "deployment.kubernetes.io/revision": "7" }),
+            "768Mi",
+        );
+        assert_eq!(deployment_to_info(numbered).unwrap().revision, Some(7));
+        // Not synced yet, or not a number: unknown.
+        for annotations in [
+            serde_json::json!({}),
+            serde_json::json!({ "deployment.kubernetes.io/revision": "x" }),
+        ] {
+            let d = labelled_deployment(serde_json::json!({}), annotations, "768Mi");
+            assert_eq!(deployment_to_info(d).unwrap().revision, None);
+        }
     }
 
     #[test]

@@ -216,6 +216,10 @@ pub struct DeploymentInfo {
     /// or foreign annotation is `None`.
     #[serde(default)]
     pub resources_override: Option<OverrideInfo>,
+    /// The current revision (`deployment.kubernetes.io/revision`); `None`
+    /// until the controller numbers it. The history reloads when it changes.
+    #[serde(default)]
+    pub revision: Option<u64>,
 }
 
 /// Lightweight representation of a Kubernetes Service.
