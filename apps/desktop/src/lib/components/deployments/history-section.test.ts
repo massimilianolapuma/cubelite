@@ -10,6 +10,7 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#lib/tauri.ts")>()),
   deploymentHistory: vi.fn(),
   compareRevisions: vi.fn(),
+  rollbackDeployment: vi.fn(),
   getResourceYaml: vi.fn(() => new Promise(() => {})),
   prometheusMetrics: vi.fn(() => new Promise(() => {})),
   listPods: vi.fn(async () => []),
@@ -24,6 +25,7 @@ import DeploymentDrawer from "./DeploymentDrawer.svelte";
 import {
   compareRevisions,
   deploymentHistory,
+  rollbackDeployment,
   type DeploymentHistory,
   type DeploymentInfo,
   type FieldChange,
@@ -32,9 +34,13 @@ import {
 } from "#lib/tauri.ts";
 import { app } from "#lib/stores/app.svelte.ts";
 import { HISTORY_REFRESH_MS, rolloutHistory } from "#lib/stores/rolloutHistory.svelte.ts";
+import { clusterSettings } from "#lib/stores/cluster-settings.svelte.ts";
+import { setAccess } from "#lib/stores/access-mock.ts";
+import { toasts } from "#lib/stores/toasts.svelte.ts";
 
 const history = vi.mocked(deploymentHistory);
 const compare = vi.mocked(compareRevisions);
+const rollback = vi.mocked(rollbackDeployment);
 
 const HOUR = 3_600_000;
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
@@ -105,7 +111,8 @@ const SEVEN: DeploymentHistory = {
   paused: false,
   resource_version: "812",
   without_number: 0,
-  replicas: 2, rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
+  replicas: 2,
+  rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
 };
 
 const COMPARISON: RevisionComparison = {
@@ -151,6 +158,8 @@ async function settle() {
 beforeEach(() => {
   history.mockReset();
   compare.mockReset();
+  rollback.mockReset();
+  toasts.items = [];
   app.kubeconfigPath = "/k";
   app.activeCluster = "prod-aks";
   app.connecting = null;
@@ -160,6 +169,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   rolloutHistory.close();
+  clusterSettings.reset();
 });
 
 describe("HistorySection", () => {
@@ -354,8 +364,8 @@ describe("RevisionModal: the comparison of a revision", () => {
     expect(removed).toHaveClass("text-error");
     expect(added).toHaveTextContent('+ prometheus.io/scrape: "true"');
     expect(added).toHaveClass("text-success");
-    // Delivery 1 reads only: no rollback.
-    expect(within(dialog).queryByRole("button", { name: /Roll back/ })).toBeNull();
+    // The rollback is the dialog's one primary action.
+    expect(within(dialog).getByRole("button", { name: "Roll back to revision 5" })).not.toHaveAttribute("aria-disabled");
   });
 
   it("puts the change cause in the header line", async () => {
@@ -368,6 +378,8 @@ describe("RevisionModal: the comparison of a revision", () => {
     expect(compare).toHaveBeenCalledWith("/k", "default", "api", 6, 7, "prod-aks");
     const dialog = screen.getByRole("dialog", { name: "Revision 7 · api" });
     expect(dialog).toHaveTextContent("Compared with revision 6, before it");
+    // Never a rollback to the revision that runs.
+    expect(within(dialog).queryByRole("button", { name: /Roll back/ })).toBeNull();
   });
 
   it("says when the two templates are the same", async () => {
@@ -375,6 +387,8 @@ describe("RevisionModal: the comparison of a revision", () => {
     const dialog = screen.getByRole("dialog", { name: "Revision 5 · api" });
     expect(dialog).toHaveTextContent("Revision 5 has the same pod template as the current one.");
     expect(within(dialog).queryByRole("list", { name: "Changes" })).toBeNull();
+    // The sentence instead of the button.
+    expect(within(dialog).queryByRole("button", { name: /Roll back/ })).toBeNull();
   });
 
   it("shows the error with Try again", async () => {
@@ -427,6 +441,149 @@ describe("RevisionModal: the comparison of a revision", () => {
     await settle();
     expect(screen.queryByRole("dialog", { name: "Revision 5 · api" })).toBeNull();
     await waitFor(() => expect(row(5)).toHaveFocus());
+  });
+});
+
+describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
+  /** What the review compares: what runs now (7) to revision 5. */
+  const BACK: RevisionComparison = {
+    ...COMPARISON,
+    from: 7,
+    to: 5,
+    changes: [image("2.1.7", "2.1.5")],
+    override_change: {
+      applies: false,
+      fields: [{ container: "api", resource: "memory", field: "limit", value: "512Mi", edit: "raised" }],
+    },
+  };
+  const CHANGED = { kind: "changed", message: "The deployment changed while you were reviewing. Check the changes again." };
+
+  async function open(h: DeploymentHistory = SEVEN, deployment: DeploymentInfo = dep()) {
+    history.mockResolvedValueOnce(h);
+    compare.mockResolvedValueOnce(COMPARISON);
+    render(DeploymentDrawer, { props: { deployment, onClose: vi.fn() } });
+    await settle();
+    await fireEvent.click(row(5)!);
+    await settle();
+    return screen.getByRole("dialog", { name: "Revision 5 · api" });
+  }
+
+  async function review(deployment: DeploymentInfo = dep(), back: RevisionComparison = BACK) {
+    const dialog = await open(SEVEN, deployment);
+    compare.mockResolvedValueOnce(back);
+    rollback.mockResolvedValueOnce({ revision: 5, new_revision: 8, dry_run: true });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back to revision 5" }));
+    await settle();
+    await settle();
+    return screen.getByRole("dialog", { name: "Roll back · api to revision 5" });
+  }
+
+  const description = (button: HTMLElement) =>
+    document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
+
+  it("says why the button is off on a paused deployment", async () => {
+    const dialog = await open({ ...SEVEN, paused: true });
+    const button = within(dialog).getByRole("button", { name: "Roll back to revision 5" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(description(button)).toBe("The deployment is paused. Resume it before rolling back.");
+    await fireEvent.click(button);
+    await settle();
+    expect(rollback).not.toHaveBeenCalled();
+  });
+
+  it("carries the lock reason on a read-only cluster", async () => {
+    setAccess("prod-aks", "read_only");
+    const dialog = await open();
+    const button = within(dialog).getByRole("button", { name: "Roll back to revision 5" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(description(button)).toBe("prod-aks is read-only");
+  });
+
+  it("reviews the change in the rollback's direction and says what happens", async () => {
+    const dialog = await review(
+      dep({
+        manager: { kind: "argo_cd", release: null },
+        updated_replicas: 1,
+        total_replicas: 4,
+        available_replicas: 3,
+      }),
+    );
+    expect(compare).toHaveBeenLastCalledWith("/k", "default", "api", 7, 5, "prod-aks");
+    expect(rollback).toHaveBeenCalledWith("/k", "default", "api", 5, "812", true, "prod-aks");
+    const changes = within(dialog).getByRole("list", { name: "Changes" });
+    expect(within(changes).getAllByRole("listitem")[0]).toHaveTextContent("api Image ghcr.io/x/api:2.1.7 → ghcr.io/x/api:2.1.5");
+    expect(dialog).toHaveTextContent("(and 1 other difference in the pod template)");
+    expect(within(dialog).queryByRole("region", { name: "Other differences in the pod template" })).toBeNull();
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Show" }));
+    expect(within(dialog).getByRole("region", { name: "Other differences in the pod template" })).toBeInTheDocument();
+
+    const happens = within(within(dialog).getByRole("list", { name: "What happens" })).getAllByRole("listitem");
+    expect(happens.map((l) => l.textContent?.replace("•", "").trim())).toEqual([
+      "The deployment rolls out: 2 pods are replaced (RollingUpdate, 1 at a time).",
+      "Revision 5 becomes revision 8, the current one.",
+      "Argo CD manages this workload. If self-heal is on, it will put the current revision back at its next sync.",
+      "A rollout is in progress (1 of 3 pods updated). Rolling back replaces it.",
+      "Memory limit goes back to 512Mi, which CubeLite had raised: the override mark no longer applies.",
+    ]);
+    const pinned = within(dialog).getByRole("region", { name: "Dry run" });
+    expect(pinned).toHaveTextContent("The cluster accepts this change.");
+    expect(within(dialog).getByRole("button", { name: "Roll back" })).not.toBeDisabled();
+  });
+
+  it("says nothing of a rollout or of the mark when there is none", async () => {
+    const dialog = await review(dep(), { ...BACK, override_change: null });
+    const happens = within(within(dialog).getByRole("list", { name: "What happens" })).getAllByRole("listitem");
+    expect(happens).toHaveLength(3);
+    expect(happens.at(2)).toHaveTextContent(
+      "Nothing that manages this workload was recognised. The rollback stays until something applies the deployment again.",
+    );
+  });
+
+  it("rolls back, closes, and says so with the cluster and the new number", async () => {
+    const dialog = await review();
+    rollback.mockResolvedValueOnce({ revision: 5, new_revision: 8, dry_run: false });
+    history.mockResolvedValueOnce(SEVEN);
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
+    await settle();
+    await settle();
+    expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, "812", false, "prod-aks");
+    expect(screen.queryByRole("dialog", { name: /Roll back · api/ })).toBeNull();
+    expect(toasts.items.map((t) => t.message)).toEqual(["api rolled back to revision 5 on prod-aks (now revision 8)"]);
+    expect(history).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the cluster's refusal of the dry run in its words, Roll back off", async () => {
+    const dialog = await open();
+    compare.mockResolvedValueOnce(BACK);
+    rollback.mockRejectedValueOnce({ kind: "failed", message: 'admission webhook "policy" denied the request: images must be signed' });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back to revision 5" }));
+    await settle();
+    await settle();
+    const step = screen.getByRole("dialog", { name: "Roll back · api to revision 5" });
+    expect(within(step).getByRole("alert")).toHaveTextContent("images must be signed");
+    expect(within(step).getByRole("button", { name: "Roll back" })).toBeDisabled();
+  });
+
+  it("builds the review again when the deployment changed, and says so", async () => {
+    const dialog = await review();
+    compare.mockResolvedValueOnce(BACK);
+    rollback.mockRejectedValueOnce(CHANGED).mockResolvedValueOnce({ revision: 5, new_revision: 8, dry_run: true });
+    history.mockResolvedValueOnce({ ...SEVEN, resource_version: "815" });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
+    await settle();
+    await settle();
+    await settle();
+    const step = screen.getByRole("dialog", { name: "Roll back · api to revision 5" });
+    expect(step).toHaveTextContent("The deployment changed while you were reviewing. Check the changes again.");
+    expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, "815", true, "prod-aks");
+    expect(toasts.items).toEqual([]);
+  });
+
+  it("Back returns to the comparison", async () => {
+    const dialog = await review();
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
+    await settle();
+    expect(screen.getByRole("dialog", { name: "Revision 5 · api" })).toBeInTheDocument();
   });
 });
 

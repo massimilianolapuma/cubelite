@@ -7,13 +7,26 @@
  * cluster (Cancel, a context write that failed). The history is read again
  * when the deployment's revision changes, and while an older revision still
  * runs pods, once the rollout's numbers settle (HISTORY_REFRESH_MS).
+ *
+ * From the comparison of an older revision, the rollback to it (§3.3): the
+ * review, in the rollback's direction, built on the history's resource
+ * version and dry-run on it; the write of what the dry run checked; and, when
+ * the deployment changed meanwhile, the review built again on the new state.
  */
 
-import { compareRevisions, deploymentHistory, type DeploymentHistory, type RevisionComparison } from "#lib/tauri.ts";
+import {
+  compareRevisions,
+  deploymentHistory,
+  isRollbackChanged,
+  rollbackDeployment,
+  type DeploymentHistory,
+  type RevisionComparison,
+} from "#lib/tauri.ts";
 import { errorMessage } from "#lib/errors.ts";
-import { comparisonTarget, type ComparisonTarget } from "#lib/rollout-history.ts";
+import { comparisonTarget, rollbackReason, rollbackToast, type ComparisonTarget } from "#lib/rollout-history.ts";
 import { app } from "./app.svelte";
 import { activeClusterRef, onScreen, type ClusterRef } from "./cluster-ref";
+import { toasts } from "./toasts.svelte";
 
 /** The deployment the panel shows, with its current revision as the list has it. */
 export interface HistorySubject {
@@ -41,6 +54,18 @@ class RolloutHistoryStore {
   comparisonError = $state<string | null>(null);
   comparisonLoading = $state(false);
 
+  /** The modal's step: the comparison, or the rollback's review (§3.3). */
+  step = $state<"compare" | "review">("compare");
+  /** The review's changes: the current revision (left of each arrow) to the one opened. */
+  review = $state.raw<RevisionComparison | null>(null);
+  reviewError = $state<string | null>(null);
+  dryRun = $state<"idle" | "running" | "ok" | "failed">("idle");
+  dryRunError = $state<string | null>(null);
+  /** The review was built again: the deployment changed while it was read. */
+  changed = $state(false);
+  rollingBack = $state(false);
+  rollbackError = $state<string | null>(null);
+
   #subject = $state<HistorySubject | null>(null);
   #ref = $state<ClusterRef | null>(null);
   /** The namespace filter when the history was asked for: another one drops the answer. */
@@ -59,6 +84,10 @@ class RolloutHistoryStore {
    */
   #stale = false;
   #refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped by every review built, Back and close of the modal: only the newest review's answers land. */
+  #reviewSeq = 0;
+  /** The deployment's resource version the review was built on: the write carries it. */
+  #reviewVersion: string | null = null;
 
   /** The cluster the history was read on: the modal's header names it. */
   get cluster(): string | null {
@@ -172,6 +201,166 @@ class RolloutHistoryStore {
     this.comparison = null;
     this.comparisonError = null;
     this.comparisonLoading = false;
+    this.#resetReview();
+  }
+
+  /** The user closes the modal (Close, Esc, the backdrop): not while the rollback is written. */
+  dismiss(): void {
+    if (!this.rollingBack) this.closeRevision();
+  }
+
+  /**
+   * From the comparison of an older revision with the current one, to the
+   * rollback's review. Nothing when the comparison offers no rollback (the
+   * current revision's own row, no revision marked current), when the
+   * deployment is paused, or before the comparison has arrived.
+   */
+  async startReview(): Promise<void> {
+    const history = this.history;
+    const target = this.opened;
+    const comparison = this.comparison;
+    if (history === null || target === null || comparison === null || this.step !== "compare") return;
+    if (!rollbackReason(history, target, null).offered || history.paused) return;
+    if (comparison.changes.length === 0 && comparison.other.length === 0) return;
+    this.changed = false;
+    await this.#buildReview(true);
+  }
+
+  /** Back to the comparison; a dry run still on its way is dropped. */
+  back(): void {
+    if (this.step !== "review" || this.rollingBack) return;
+    this.#resetReview();
+  }
+
+  /** Build the review again, after its changes could not be read. */
+  async retryReview(): Promise<void> {
+    if (this.step !== "review" || this.rollingBack) return;
+    await this.#buildReview(true);
+  }
+
+  /**
+   * Write what the dry run checked, on the version the review was built on.
+   * True once written: the modal closes, a toast names the cluster, the
+   * history is read again. When the deployment changed meanwhile, the review is
+   * built again and waits for a new confirmation.
+   */
+  async rollBack(): Promise<boolean> {
+    const target = this.opened;
+    const subject = this.#subject;
+    const ref = this.#ref;
+    const version = this.#reviewVersion;
+    if (target === null || subject === null || ref === null || version === null) return false;
+    if (this.step !== "review" || this.dryRun !== "ok" || this.rollingBack) return false;
+    this.rollingBack = true;
+    this.rollbackError = null;
+    // Still the review of this deployment on this cluster: what the answer may change.
+    const here = () => this.#ref === ref && this.opened !== null && this.#inPlace(ref);
+    try {
+      const outcome = await rollbackDeployment(
+        ref.kubeconfig,
+        subject.namespace,
+        subject.name,
+        target.opened,
+        version,
+        false,
+        ref.cluster,
+      );
+      this.rollingBack = false;
+      toasts.push(rollbackToast(subject.name, target.opened, ref.cluster, outcome.new_revision), "ok");
+      if (here()) {
+        this.closeRevision();
+        await this.#read();
+      }
+      return true;
+    } catch (e) {
+      this.rollingBack = false;
+      if (!here()) {
+        toasts.push(`Could not roll ${subject.name} back to revision ${target.opened} on ${ref.cluster}: ${errorMessage(e)}`, "err");
+        return false;
+      }
+      if (isRollbackChanged(e)) {
+        await this.#rebuild();
+        return false;
+      }
+      this.rollbackError = errorMessage(e);
+      return false;
+    }
+  }
+
+  #resetReview(): void {
+    ++this.#reviewSeq;
+    this.step = "compare";
+    this.review = null;
+    this.reviewError = null;
+    this.dryRun = "idle";
+    this.dryRunError = null;
+    this.changed = false;
+    this.rollingBack = false;
+    this.rollbackError = null;
+    this.#reviewVersion = null;
+  }
+
+  /**
+   * The review on the history as it is: the current revision compared with the
+   * one opened, and the dry run on the history's resource version. A dry run
+   * that finds the deployment changed reads the history again and builds the
+   * review once more on it (`again`).
+   */
+  async #buildReview(again: boolean): Promise<void> {
+    const history = this.history;
+    const target = this.opened;
+    const subject = this.#subject;
+    const ref = this.#ref;
+    if (history === null || target === null || subject === null || ref === null) return;
+    const revision = target.opened;
+    const current = history.revisions.find((r) => r.current)?.revision ?? target.to;
+    const version = history.resource_version;
+    const seq = ++this.#reviewSeq;
+    this.step = "review";
+    this.review = null;
+    this.reviewError = null;
+    this.dryRun = "running";
+    this.dryRunError = null;
+    this.rollbackError = null;
+    this.#reviewVersion = version;
+    const [compared, checked] = await Promise.allSettled([
+      compareRevisions(ref.kubeconfig, subject.namespace, subject.name, current, revision, ref.cluster),
+      rollbackDeployment(ref.kubeconfig, subject.namespace, subject.name, revision, version, true, ref.cluster),
+    ]);
+    if (seq !== this.#reviewSeq) return;
+    if (!this.#inPlace(ref)) {
+      // A switch: the review of another cluster has no place on screen (#685).
+      this.closeRevision();
+      return;
+    }
+    if (compared.status === "fulfilled") this.review = compared.value;
+    else this.reviewError = errorMessage(compared.reason);
+    if (checked.status === "fulfilled") {
+      this.dryRun = "ok";
+      return;
+    }
+    if (again && isRollbackChanged(checked.reason)) {
+      await this.#rebuild();
+      return;
+    }
+    this.dryRun = "failed";
+    this.dryRunError = errorMessage(checked.reason);
+  }
+
+  /** The deployment changed under the review: read the history again, then build the review on it. */
+  async #rebuild(): Promise<void> {
+    const seq = this.#reviewSeq;
+    this.changed = true;
+    this.dryRun = "running";
+    await this.#read();
+    if (seq !== this.#reviewSeq || this.opened === null) return;
+    if (this.history === null) {
+      this.dryRun = "failed";
+      this.dryRunError = this.error;
+      return;
+    }
+    await this.#buildReview(false);
+    this.changed = true;
   }
 
   /** The cluster and the namespace filter are still the ones the request was made for. */

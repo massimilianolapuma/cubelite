@@ -150,12 +150,12 @@ function fieldLabel(resource: ResourceName, field: ResourceField): string {
 }
 
 /** "Memory limit", "CPU request". */
-export function changeLabel(change: ResourceChange): string {
+export function changeLabel(change: Pick<ResourceChange, "resource" | "field">): string {
   return fieldLabel(change.resource, change.field);
 }
 
 /** The rollout in the workload's own terms (spec §3.2 step 2). */
-export function rolloutSentence(workload: WorkloadFacts): string {
+export function rolloutSentence(workload: Pick<WorkloadFacts, "replicas" | "rollout">): string {
   const { replicas, rollout } = workload;
   if (replicas <= 0) return "The deployment has no replicas: no pod is replaced now.";
   if (rollout.recreate) {

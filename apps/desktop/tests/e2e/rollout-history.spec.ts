@@ -1,6 +1,7 @@
-// A deployment's rollout history end to end (#663 §3.1, §3.2), read only,
-// against the Tauri mock: it answers deployment_history and compare_revisions
-// for default/api from API_HISTORY and API_COMPARISONS (tauri-mock.ts).
+// A deployment's rollout history end to end (#663 §3.1, §3.2) and the
+// rollback to an earlier revision (§3.3), against the Tauri mock: it answers
+// deployment_history and compare_revisions for default/api from API_HISTORY and
+// API_COMPARISONS, and rollback_deployment as the core would (tauri-mock.ts).
 import { type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 import { LONG_ENV, tauriMockScript } from "./tauri-mock";
@@ -128,8 +129,8 @@ test("a revision opens its comparison with the current one, and Close gives the 
   });
   expect(fit).toEqual({ overflow: 0, inside: true, wrapped: true });
 
-  // Read only for now: the rollback comes with the review step.
-  await expect(dialog.getByRole("button", { name: /Roll back/ })).toHaveCount(0);
+  // The dialog's one primary action: the rollback, through its review.
+  await expect(dialog.getByRole("button", { name: "Roll back to revision 5" })).toBeEnabled();
   expect(await page.evaluate(() => window.__revisionCompares)).toEqual([
     expect.objectContaining({ namespace: "default", name: "api", from: 5, to: 7, context: "prod-aks" }),
   ]);
@@ -206,4 +207,104 @@ test("a user who may not list ReplicaSets reads why in the section", async ({ pa
   const section = page.getByRole("dialog", { name: "api" }).getByRole("region", { name: "History" });
   await expect(section).toContainText("Not allowed to list ReplicaSets in this namespace");
   await expect(section.getByRole("button", { name: "Retry" })).toHaveCount(0);
+});
+
+/** Revision 5's comparison, open. */
+async function revisionFive(page: Page) {
+  const { panel, section } = await history(page);
+  await row(section, 5).click();
+  const dialog = page.getByRole("dialog", { name: "Revision 5 · api" });
+  await expect(dialog.getByRole("list", { name: "Changes" })).toBeVisible();
+  return { panel, section, dialog };
+}
+
+test("roll back to revision 5 through the review: the dry run, the toast and the history read again", async ({ page }) => {
+  await boot(page);
+  const { section, dialog } = await revisionFive(page);
+  await dialog.getByRole("button", { name: "Roll back to revision 5" }).click();
+
+  const review = page.getByRole("dialog", { name: "Roll back · api to revision 5" });
+  await expect(review).toBeVisible();
+  await expect(review.getByRole("heading", { name: "Roll back · api to revision 5" })).toBeFocused();
+  // The rollback's direction: what runs now, then revision 5.
+  const changes = review.getByRole("list", { name: "Changes" });
+  await expect(changes.locator('[data-change="worker/Image"]')).toContainText(
+    "ghcr.io/x/worker:2.1 → ghcr.io/x/worker:2.0.9",
+  );
+  await expect(changes.locator('[data-change="worker/Memory limit"]')).toContainText("512Mi → 384Mi");
+  // The YAML differences are counted, and shown on demand.
+  await expect(review).toContainText("(and 1 other difference in the pod template)");
+  await expect(review.getByRole("region", { name: "Other differences in the pod template" })).toHaveCount(0);
+  await review.getByRole("button", { name: "Show" }).click();
+  await expect(review.getByRole("region", { name: "Other differences in the pod template" })).toContainText(
+    "prometheus.io/scrape",
+  );
+
+  const happens = review.getByRole("list", { name: "What happens" });
+  await expect(happens).toContainText("The deployment rolls out: 2 pods are replaced (RollingUpdate, 1 at a time).");
+  await expect(happens).toContainText("Revision 5 becomes revision 8, the current one.");
+  await expect(happens).toContainText(
+    "Memory limit goes back to 384Mi, which CubeLite had raised: the override mark no longer applies.",
+  );
+  await expect(review.getByRole("region", { name: "Dry run" })).toContainText("The cluster accepts this change.");
+
+  await review.getByRole("button", { name: "Roll back", exact: true }).click();
+  await expect(review).toBeHidden();
+  await expect(page.getByText("api rolled back to revision 5 on prod-aks (now revision 8)")).toBeVisible();
+  // The history read again: revision 5 is back as 8, the current one.
+  await expect(row(section, 8)).toContainText("current");
+  await expect(row(section, 8)).toContainText("was 5");
+  await expect(row(section, 7)).not.toContainText("current");
+  expect(await page.evaluate(() => window.__rollbacks)).toEqual([
+    expect.objectContaining({ revision: 5, resourceVersion: "812", dryRun: true, context: "prod-aks" }),
+    expect.objectContaining({ revision: 5, resourceVersion: "812", dryRun: false, context: "prod-aks" }),
+  ]);
+});
+
+test("a deployment changed during the review: the review is built again and asks again", async ({ page }) => {
+  await boot(page, { rollbackChangedOnce: true });
+  const { dialog } = await revisionFive(page);
+  await dialog.getByRole("button", { name: "Roll back to revision 5" }).click();
+  const review = page.getByRole("dialog", { name: "Roll back · api to revision 5" });
+  await expect(review.getByRole("region", { name: "Dry run" })).toContainText("The cluster accepts this change.");
+  await review.getByRole("button", { name: "Roll back", exact: true }).click();
+
+  await expect(review).toContainText("The deployment changed while you were reviewing. Check the changes again.");
+  await expect(review.getByRole("region", { name: "Dry run" })).toContainText("The cluster accepts this change.");
+  await expect(page.getByText(/rolled back to revision 5/)).toHaveCount(0);
+  await review.getByRole("button", { name: "Roll back", exact: true }).click();
+  await expect(page.getByText("api rolled back to revision 5 on prod-aks (now revision 8)")).toBeVisible();
+  const versions = await page.evaluate(() => window.__rollbacks?.map((a) => [a.resourceVersion, a.dryRun]));
+  expect(versions).toEqual([
+    ["812", true],
+    ["812", false],
+    ["813", true],
+    ["813", false],
+  ]);
+});
+
+test("a dry run the cluster refuses says why in its words, Roll back off", async ({ page }) => {
+  const why = 'admission webhook "policy.example" denied the request: images must be signed';
+  await boot(page, { rollbackDryRunError: why });
+  const { dialog } = await revisionFive(page);
+  await dialog.getByRole("button", { name: "Roll back to revision 5" }).click();
+  const review = page.getByRole("dialog", { name: "Roll back · api to revision 5" });
+  await expect(review.getByRole("alert")).toContainText(why);
+  await expect(review.getByRole("button", { name: "Roll back", exact: true })).toBeDisabled();
+  // Back to the comparison.
+  await review.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Revision 5 · api" })).toBeVisible();
+});
+
+test("on a read-only cluster the rollback carries the lock reason, and nothing is sent", async ({ page }) => {
+  await boot(page, { clusterAccess: { "prod-aks": "read_only" } });
+  const { panel, dialog } = await revisionFive(page);
+  const button = dialog.getByRole("button", { name: "Roll back to revision 5" });
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  await expect(button).toHaveAccessibleDescription("prod-aks is read-only");
+  // The panel under it says so in its footer, with the way out.
+  await expect(panel.getByTestId("read-only-notice")).toContainText("prod-aks is read-only");
+  await button.click({ force: true });
+  await expect(page.getByRole("dialog", { name: /Roll back · api/ })).toHaveCount(0);
+  expect(await page.evaluate(() => window.__rollbacks)).toBeUndefined();
 });

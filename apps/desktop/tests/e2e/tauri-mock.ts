@@ -61,6 +61,8 @@ declare global {
     __configMapCopies?: Record<string, unknown>[];
     /** Test hook: the arguments of every `compare_revisions` call, in order (#663). */
     __revisionCompares?: Record<string, unknown>[];
+    /** Test hook: the arguments of every `rollback_deployment` call, dry runs included, in order (#663). */
+    __rollbacks?: Record<string, unknown>[];
   }
 }
 
@@ -317,7 +319,8 @@ export const API_HISTORY: DeploymentHistory = {
   paused: false,
   resource_version: "812",
   without_number: 0,
-  replicas: 2, rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
+  replicas: 2,
+  rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
 };
 
 /** An environment variable whose name is longer than the comparison's label column. */
@@ -367,6 +370,30 @@ export const API_COMPARISONS: Record<string, RevisionComparison> = {
     override_change: null,
     changes: [workerImage("2.0.9", "2.1")],
     other: [],
+  },
+};
+
+/** A comparison read the other way: `to` on the left of each arrow, the YAML's signs swapped. */
+function reversed(c: RevisionComparison): RevisionComparison {
+  const swap = { context: "context", removed: "added", added: "removed" } as const;
+  return {
+    ...c,
+    from: c.to,
+    to: c.from,
+    changes: c.changes.map((f) => ({ ...f, before: f.after, after: f.before })),
+    other: c.other.map((h) => ({ ...h, lines: h.lines.map((l) => ({ ...l, op: swap[l.op] })) })),
+  };
+}
+
+/**
+ * The rollback's review of revision 5 (#663 §3.3): what runs now, 7, to 5;
+ * rolling back puts the memory limit CubeLite had raised back to 384Mi.
+ */
+API_COMPARISONS["7-5"] = {
+  ...reversed(API_COMPARISONS["5-7"]),
+  override_change: {
+    applies: false,
+    fields: [{ container: "worker", resource: "memory", field: "limit", value: "384Mi", edit: "raised" }],
   },
 };
 
@@ -719,6 +746,10 @@ export const FIXTURES = {
   apiHistory: API_HISTORY as DeploymentHistory | null,
   /** What `compare_revisions` answers for `default/api`, by `from-to`. */
   apiComparisons: API_COMPARISONS,
+  /** When set, the dry run of `rollback_deployment` fails with this message, as the cluster would. */
+  rollbackDryRunError: null as string | null,
+  /** When true, the first real `rollback_deployment` finds the deployment changed underneath. */
+  rollbackChangedOnce: false,
 };
 
 /** Serializable init script installing the IPC mock; `overrides` replace fixtures by key. */
@@ -974,6 +1005,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     "scale_deployment",
     "apply_resources",
     "clear_resources_override",
+    "rollback_deployment",
     "start_exec",
     "exec_send",
   ];
@@ -1298,6 +1330,42 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
           if (!kept.includes(n)) throw new Error("Revision " + n + " is no longer kept: Kubernetes deleted its ReplicaSet.");
         }
         return { from: args.from, to: args.to, containers: [{ name: "worker", init: false }, { name: "envoy", init: true }], changes: [], other: [], override_change: null };
+      }
+      case "rollback_deployment": {
+        // A stand-in for the core's (#663 §7.1): the version test, the dry run,
+        // and the revision brought back under the next number.
+        (window.__rollbacks ??= []).push(args);
+        const h = fixtures.apiHistory;
+        if (args.namespace !== "default" || args.name !== "api" || !h) {
+          throw { kind: "failed", message: 'deployments.apps "' + args.name + '" not found' };
+        }
+        const changed = { kind: "changed", message: "The deployment changed while you were reviewing. Check the changes again." };
+        if (args.resourceVersion !== h.resource_version) throw changed;
+        if (args.dryRun && fixtures.rollbackDryRunError) throw { kind: "failed", message: fixtures.rollbackDryRunError };
+        const next = Math.max(...h.revisions.map((r) => r.revision)) + 1;
+        if (!args.dryRun) {
+          const bump = String(Number(h.resource_version) + 1);
+          if (fixtures.rollbackChangedOnce) {
+            fixtures.rollbackChangedOnce = false;
+            h.resource_version = bump;
+            throw changed;
+          }
+          const back = h.revisions.find((r) => r.revision === args.revision);
+          const now = h.revisions.find((r) => r.current);
+          const rest = h.revisions.filter((r) => r !== back).map((r) => ({ ...r, current: false, replicas: 0, ready_replicas: 0 }));
+          const came = {
+            ...back,
+            revision: next,
+            current: true,
+            earlier_numbers: [...back.earlier_numbers, back.revision],
+            replicas: now ? now.replicas : 0,
+            ready_replicas: now ? now.ready_replicas : 0,
+          };
+          fixtures.apiHistory = { ...h, resource_version: bump, revisions: [came, ...rest] };
+          const deployment = deploymentOf(args.namespace, args.name);
+          if (deployment) deployment.revision = next;
+        }
+        return { revision: args.revision, new_revision: next, dry_run: Boolean(args.dryRun) };
       }
       case "resource_facts":
         return JSON.parse(JSON.stringify(factsOf(args.namespace, args.name)));
