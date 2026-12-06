@@ -193,7 +193,6 @@
 		{title}
 		width={640}
 		onClose={() => ed.close()}
-		focusableTitle
 		placement="top"
 		bind:heading
 		scrollLabel={ed.step === 'review' ? 'The change and what happens' : 'Containers and nodes'}
