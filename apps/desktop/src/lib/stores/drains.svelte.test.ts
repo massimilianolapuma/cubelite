@@ -22,6 +22,7 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => {
     drainPlan: vi.fn(),
     startDrain: vi.fn(async (_kc: string, id: string) => id),
     stopDrain: vi.fn(async () => undefined),
+    listDrains: vi.fn(async () => []),
     setNodeSchedulable: vi.fn(async () => undefined),
     listNodes: vi.fn(async () => []),
     listPods: vi.fn(async () => []),
@@ -36,7 +37,8 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => {
 });
 
 import { listen } from "@tauri-apps/api/event";
-import { drainPlan, startDrain, stopDrain, type DrainPlan, type DrainProgress } from "#lib/tauri.ts";
+import { drainPlan, listDrains, startDrain, stopDrain, type DrainPlan, type DrainProgress } from "#lib/tauri.ts";
+import { nodeMaintenance } from "./nodeMaintenance.svelte";
 import { drains } from "./drains.svelte";
 import { app } from "./app.svelte";
 import { clusterSettings } from "./cluster-settings.svelte";
@@ -114,6 +116,7 @@ beforeEach(() => {
   unlistened.length = 0;
   toasts.items = [];
   clusterSettings.reset();
+  nodeMaintenance.reset();
   app.kubeconfigPath = KC;
   app.activeCluster = "prod-aks";
   app.connecting = null;
@@ -306,5 +309,137 @@ describe("drains: the run", () => {
     expect(drains.current?.progress).toBeNull();
     await vi.waitFor(() => expect(drains.current?.plan?.cordoned).toBe(true));
     expect(drains.current?.confirmed).toBe(false);
+  });
+});
+
+describe("drains: the review's fixes", () => {
+  it("opening the review shown is a no-op: the tick stays", async () => {
+    await reviewed();
+    drains.setConfirmed(true);
+    drains.open("aks-pool1-1");
+    expect(drainPlan).toHaveBeenCalledTimes(1);
+    expect(drains.current?.confirmed).toBe(true);
+  });
+
+  it("does not start while a cordon or an uncordon of the node is being written", async () => {
+    await reviewed(plan({ pods: [] }));
+    expect(drains.canStart).toBe(true);
+    nodeMaintenance.pending = { [JSON.stringify(["prod-aks", "", "aks-pool1-1"])]: { schedulable: true, written: false } };
+    expect(drains.canStart).toBe(false);
+    await drains.start();
+    expect(startDrain).not.toHaveBeenCalled();
+  });
+
+  it("a Stop pressed before the start answered is sent once it has", async () => {
+    await reviewed();
+    drains.setConfirmed(true);
+    let answer!: (id: string) => void;
+    vi.mocked(startDrain).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const starting = drains.start();
+    await vi.waitFor(() => expect(startDrain).toHaveBeenCalled());
+    await drains.stop();
+    expect(drains.current?.stopping).toBe(true);
+    expect(stopDrain).not.toHaveBeenCalled();
+    const id = vi.mocked(startDrain).mock.calls[0][1];
+    answer(id);
+    await starting;
+    expect(stopDrain).toHaveBeenCalledWith(id);
+  });
+
+  it("after a reload, listens again to each drain the backend runs, and toasts its end", async () => {
+    vi.mocked(listDrains)
+      .mockResolvedValueOnce([
+        { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: progress(null, [["api", "evicting"]]) },
+        { id: "d0", kubeconfig_path: KC, context: null, node: "x", progress: null },
+      ])
+      .mockResolvedValueOnce([
+        { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: progress(null, [["api", "terminating"]]) },
+      ]);
+    await drains.reattach();
+    const entry = drains.entry("aks-pool1-1");
+    expect(entry?.id).toBe("d9");
+    expect(entry?.progress?.pods[0].state).toBe("terminating");
+    expect(drains.current).toBeNull();
+    // Drain… shows it again, and Stop reaches it.
+    drains.open("aks-pool1-1");
+    expect(drainPlan).not.toHaveBeenCalled();
+    await drains.stop();
+    expect(stopDrain).toHaveBeenCalledWith("d9");
+    drains.close();
+    handlers.get("drain-progress:d9")?.({ payload: progress("drained") });
+    expect(toasts.items.map((t) => t.message)).toEqual(["aks-pool1-1 drained: 1 pod evicted. It stays cordoned."]);
+  });
+
+  it("after a reload, a drain that ended between the two lists shows its end", async () => {
+    vi.mocked(listDrains)
+      .mockResolvedValueOnce([
+        { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: progress(null, [["api", "evicting"]]) },
+      ])
+      .mockResolvedValueOnce([
+        { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: progress("drained") },
+      ]);
+    await drains.reattach();
+    expect(drains.entry("aks-pool1-1")?.progress?.end).toBe("drained");
+    expect(unlistened).toEqual(["drain-progress:d9"]);
+  });
+
+  it("an end toasted while the modal was closed: its toast shows it, and Drain… starts a fresh review", async () => {
+    await reviewed();
+    drains.setConfirmed(true);
+    await drains.start();
+    drains.close();
+    emit(progress("timed_out", [["api", "terminating"]]));
+    const toast = toasts.items[0];
+    expect(toast.action?.label).toBe("Show");
+    toast.action?.run();
+    expect(drains.current?.progress?.end).toBe("timed_out");
+    drains.close();
+    expect(drains.entry("aks-pool1-1")).toBeNull();
+
+    await reviewed();
+    drains.setConfirmed(true);
+    await drains.start();
+    drains.close();
+    emit(progress("timed_out", [["api", "terminating"]]));
+    vi.mocked(drainPlan).mockResolvedValueOnce(plan());
+    drains.open("aks-pool1-1");
+    expect(drains.current?.id).toBeNull();
+    expect(drains.current?.progress).toBeNull();
+    expect(drainPlan).toHaveBeenCalledTimes(3);
+  });
+
+  it("the panel's line shows a drain that runs or whose end is not seen, not one already toasted", async () => {
+    vi.mocked(listDrains).mockResolvedValue([
+      { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: progress("drained") },
+    ]);
+    await drains.reattach();
+    // Ended before the reload, never seen: shown once.
+    expect(drains.runLine("aks-pool1-1")).toEqual({ glyph: "ok", text: "Drained: 1 of 1 evicted" });
+    drains.open("aks-pool1-1");
+    expect(drains.current?.progress?.end).toBe("drained");
+    drains.close();
+    expect(drains.runLine("aks-pool1-1")).toBeNull();
+
+    await reviewed();
+    drains.setConfirmed(true);
+    await drains.start();
+    expect(drains.runLine("aks-pool1-1")).toBeNull();
+    emit(progress(null, [["api", "evicting"]]));
+    expect(drains.runLine("aks-pool1-1")?.text).toBe("Draining: 0 of 1 evicted");
+    drains.close();
+    emit(progress("drained"));
+    expect(drains.runLine("aks-pool1-1")).toBeNull();
+  });
+
+  it("forgetEnded forgets an ended drain, never one that runs", async () => {
+    await reviewed();
+    drains.setConfirmed(true);
+    await drains.start();
+    drains.close();
+    drains.forgetEnded("aks-pool1-1");
+    expect(drains.entry("aks-pool1-1")?.id).not.toBeNull();
+    emit(progress("drained"));
+    drains.forgetEnded("aks-pool1-1");
+    expect(drains.entry("aks-pool1-1")).toBeNull();
   });
 });

@@ -9,6 +9,7 @@ import type {
   ConfigMapInfo,
   DeploymentHistory,
   DeploymentInfo,
+  DrainInfo,
   DrainPlan,
   DrainPod,
   FieldChange,
@@ -901,6 +902,8 @@ export const FIXTURES = {
   drainRetrySteps: 4,
   /** Pods whose eviction is refused, with the cluster's words. */
   drainRefusals: {} as Record<string, string>,
+  /** What `list_drains` answers: the drains a backend runs when the window (re)loads. */
+  listedDrains: [] as DrainInfo[],
   /**
    * How long after a cordon or an uncordon the node lifecycle controller adds
    * or removes the cordon's taint, in ms: the first `list_nodes` that comes at
@@ -1190,6 +1193,47 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
   // The drains running, by id: whether Stop was pressed.
   const drainRuns = {};
 
+  // A stand-in for the core's merge patch of a cordon or an uncordon (#664
+  // §6.1), for set_node_schedulable and for the cordon a drain starts with:
+  // the spec changes at once, the node lifecycle controller adds or removes
+  // the cordon's taint a moment later (nodeTaintLagMs). nodeWriteError
+  // refuses it, nodeWriteMs delays it, __nodeWrites records it.
+  const writeSchedulable = (args) => {
+    (window.__nodeWrites ??= []).push(args);
+    const refuse = fixtures.nodeWriteError;
+    const node = fixtures.nodes.find((n) => n.name === args.name);
+    const write = () => {
+      if (refuse) throw refuse;
+      if (!node) throw { kind: "failed", message: 'nodes "' + args.name + '" not found' };
+      node.unschedulable = !args.schedulable;
+      const cordon = "node.kubernetes.io/unschedulable";
+      taintChanges.push({
+        at: Date.now() + fixtures.nodeTaintLagMs,
+        apply: () => {
+          const others = node.taints.filter((t) => t.key !== cordon);
+          node.taints = args.schedulable ? others : [{ key: cordon, value: null, effect: "NoSchedule" }, ...others];
+        },
+      });
+      return null;
+    };
+    if (!fixtures.nodeWriteMs) {
+      try {
+        return Promise.resolve(write());
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    }
+    return new Promise((resolve, reject) =>
+      setTimeout(() => {
+        try {
+          resolve(write());
+        } catch (e) {
+          reject(e);
+        }
+      }, fixtures.nodeWriteMs),
+    );
+  };
+
   const responses = (cmd, args) => {
     switch (cmd) {
       case "cluster_settings":
@@ -1351,40 +1395,8 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         taintChanges = taintChanges.filter((change) => (change.at <= now ? (change.apply(), false) : true));
         return JSON.parse(JSON.stringify(fixtures.nodes));
       }
-      case "set_node_schedulable": {
-        // A stand-in for the core's merge patch (#664 §6.1): the spec changes
-        // at once. The node lifecycle controller adds or removes the cordon's
-        // taint a moment later, as on a real cluster: nodeTaintLagMs.
-        (window.__nodeWrites ??= []).push(args);
-        const refuse = fixtures.nodeWriteError;
-        const node = fixtures.nodes.find((n) => n.name === args.name);
-        const write = () => {
-          if (refuse) throw refuse;
-          if (!node) throw { kind: "failed", message: 'nodes "' + args.name + '" not found' };
-          node.unschedulable = !args.schedulable;
-          const cordon = "node.kubernetes.io/unschedulable";
-          taintChanges.push({
-            at: Date.now() + fixtures.nodeTaintLagMs,
-            apply: () => {
-              const others = node.taints.filter((t) => t.key !== cordon);
-              node.taints = args.schedulable
-                ? others
-                : [{ key: cordon, value: null, effect: "NoSchedule" }, ...others];
-            },
-          });
-          return null;
-        };
-        if (!fixtures.nodeWriteMs) return write();
-        return new Promise((resolve, reject) =>
-          setTimeout(() => {
-            try {
-              resolve(write());
-            } catch (e) {
-              reject(e);
-            }
-          }, fixtures.nodeWriteMs),
-        );
-      }
+      case "set_node_schedulable":
+        return writeSchedulable(args);
       case "drain_plan": {
         if (fixtures.drainPlanError) throw fixtures.drainPlanError;
         const node = fixtures.nodes.find((n) => n.name === args.name);
@@ -1417,15 +1429,6 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         const settled = (p) => p.state === "gone" || p.state === "refused";
         const advance = () => {
           step += 1;
-          if (progress.cordon.state === "pending") {
-            progress.cordon = { state: "done" };
-            if (node) {
-              const cordon = "node.kubernetes.io/unschedulable";
-              node.unschedulable = true;
-              node.taints = [{ key: cordon, value: null, effect: "NoSchedule" }, ...node.taints.filter((t) => t.key !== cordon)];
-            }
-            return emit();
-          }
           if (run.stopped) {
             progress.end = "stopped";
             return emit();
@@ -1471,13 +1474,32 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
           if (progress.end === null) setTimeout(tick, fixtures.drainStepMs);
           else delete drainRuns[id];
         };
-        // The first progress, then the steps; the webview listens before it starts.
+        // The first progress, then the cordon through the write path of
+        // set_node_schedulable, then the steps; the webview listens before it starts.
         setTimeout(() => {
           emit();
-          setTimeout(tick, fixtures.drainStepMs);
+          if (progress.cordon.state !== "pending") {
+            setTimeout(tick, fixtures.drainStepMs);
+            return;
+          }
+          writeSchedulable({ kubeconfigPath: args.kubeconfigPath, name: args.name, schedulable: false, context: args.context }).then(
+            () => {
+              progress.cordon = { state: "done" };
+              emit();
+              setTimeout(tick, fixtures.drainStepMs);
+            },
+            (e) => {
+              progress.cordon = e.kind === "not_allowed" ? { state: "not_allowed" } : { state: "failed", message: e.message };
+              progress.end = "refused";
+              emit();
+              delete drainRuns[id];
+            },
+          );
         }, 0);
         return id;
       }
+      case "list_drains":
+        return fixtures.listedDrains;
       case "stop_drain": {
         (window.__drainStops ??= []).push(args.drainId);
         const run = drainRuns[args.drainId];

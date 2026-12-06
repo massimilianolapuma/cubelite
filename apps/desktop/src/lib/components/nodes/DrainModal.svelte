@@ -3,7 +3,7 @@
 	import ReadOnlyNotice from '#lib/components/ReadOnlyNotice.svelte';
 	import Button from '#lib/components/ui/Button.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
-	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
+	import StatusGlyph, { type GlyphState } from '#lib/components/ui/StatusGlyph.svelte';
 	import {
 		GROUP_ROWS,
 		budgetSentence,
@@ -22,12 +22,13 @@
 		podStateGlyph,
 		podStateText,
 		progressContext,
+		reviewWarnings,
 		roomSentence
 	} from '#lib/node-maintenance.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
 	import { drains } from '#lib/stores/drains.svelte.ts';
 	import { nodeMaintenance } from '#lib/stores/nodeMaintenance.svelte.ts';
-	import type { DrainGroup, DrainProgress, PodProgress } from '#lib/tauri.ts';
+	import type { DrainGroup, DrainProgress, PodProgress, PodRef } from '#lib/tauri.ts';
 	import { CHECKBOX, PANEL_CARD, PANEL_SECTION } from '#lib/ui-classes.ts';
 
 	// The drain of the node the panel shows (#664 §5): the review, the
@@ -65,6 +66,16 @@
 	const roomGap = $derived(plan?.missing.find((g) => g.part === 'room') ?? null);
 	const evicting = $derived(plan === null ? 0 : evictTargets(plan).length);
 
+	// The colour beside each shape; in flight and not asked yet stay neutral.
+	const GLYPH_TONE: Record<GlyphState, string> = {
+		ok: 'text-success',
+		warn: 'text-warning',
+		err: 'text-error',
+		done: 'text-text-muted',
+		unknown: 'text-text-muted',
+		busy: 'text-text-muted'
+	};
+
 	const ids = $props.id();
 	const statusId = `${ids}-status`;
 	const confirmId = `${ids}-confirm`;
@@ -80,7 +91,13 @@
 		const timer = setInterval(() => (now = Date.now()), 1_000);
 		return () => clearInterval(timer);
 	});
-	const elapsed = $derived(Math.max(0, (entry?.endedAt ?? now) - (entry?.startedAt ?? now)));
+	// Unknown for a drain found again after a reload: its start is not known.
+	const elapsed = $derived(
+		entry?.startedAt == null ? null : Math.max(0, (entry.endedAt ?? now) - entry.startedAt)
+	);
+	const warnings = $derived(plan === null ? null : reviewWarnings(plan));
+	// A cordon or an uncordon of the node being written: Drain waits for it.
+	const writing = $derived(entry === null ? null : nodeMaintenance.writing(node, entry.on));
 
 	// The focus goes to the title when the modal opens and at each step (the
 	// review, the progress, the end), so the keyboard is in the dialog and a
@@ -117,6 +134,15 @@
 		queueMicrotask(() => document.querySelector<HTMLElement>('[data-drain-action]')?.focus());
 	});
 
+	/**
+	 * Show or hide a group's rows. Showing fewer shrinks the group under the
+	 * button: it is brought back into view, so the reader stays where they were.
+	 */
+	function toggle(group: DrainGroup, open: boolean, button: HTMLElement) {
+		expanded = { ...expanded, [group]: !open };
+		if (open) queueMicrotask(() => button.scrollIntoView({ block: 'nearest' }));
+	}
+
 	/** A sentence with `quoted` parts: those are names, in the data face. */
 	function parts(text: string): { text: string; code: boolean }[] {
 		return text.split('`').map((t, i) => ({ text: t, code: i % 2 === 1 }));
@@ -131,6 +157,7 @@
 	const uncordonPending = $derived(entry !== null && nodeMaintenance.isPending(node, entry.on));
 	const cordonRefused = $derived(progress?.cordon.state === 'not_allowed' || progress?.cordon.state === 'failed');
 	const left = $derived(progress === null ? [] : leftOnNode(progress));
+	const arrived = $derived(progress?.arrived ?? []);
 	const gone = $derived(progress === null ? [] : progress.pods.filter((p) => p.state === 'gone'));
 </script>
 
@@ -139,20 +166,14 @@
 			>{:else}{part.text}{/if}{/each}
 {/snippet}
 
-<!-- A line with its state's shape and words: never the colour alone. -->
-{#snippet line(glyph: 'ok' | 'warn' | 'err' | 'done' | 'unknown', text: string)}
+<!-- A line with its state's shape and words: never the colour alone. With `names`,
+     the parts in backticks are names, in the data face (never for the cluster's words). -->
+{#snippet line(glyph: GlyphState, text: string, names = false)}
 	<p class="type-body-sm flex items-start gap-2 text-text">
-		<StatusGlyph
-			state={glyph}
-			class="mt-1 shrink-0 {glyph === 'ok'
-				? 'text-success'
-				: glyph === 'warn'
-					? 'text-warning'
-					: glyph === 'err'
-						? 'text-error'
-						: 'text-text-muted'}"
-		/>
-		<span class="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+		<StatusGlyph state={glyph} class="mt-1 shrink-0 {GLYPH_TONE[glyph]}" />
+		<span class="min-w-0 [overflow-wrap:anywhere]"
+			>{#if names}{@render sentence(text)}{:else}{text}{/if}</span
+		>
 	</p>
 {/snippet}
 
@@ -162,20 +183,22 @@
 	<span class="type-data-sm min-w-0 text-text [overflow-wrap:anywhere]">{name}</span>
 {/snippet}
 
+<!-- A pod the review did not show, found on the node once cordoned: never evicted. -->
+{#snippet arrivedRow(pod: PodRef)}
+	<li class="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_minmax(0,1.4fr)] items-baseline gap-x-4 py-1" data-arrived={pod.name}>
+		{@render podName(pod.namespace, pod.name)}
+		<span class="type-body-sm flex min-w-0 items-start gap-2 text-text">
+			<StatusGlyph state="warn" class="mt-1 shrink-0 text-warning" />
+			<span class="min-w-0">still on the node (arrived after the review)</span>
+		</span>
+	</li>
+{/snippet}
+
 {#snippet progressRow(pod: PodProgress)}
 	<li class="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_minmax(0,1.4fr)] items-baseline gap-x-4 py-1" data-pod={pod.name}>
 		{@render podName(pod.namespace, pod.name)}
 		<span class="type-body-sm flex min-w-0 items-start gap-2 text-text" data-pod-state={pod.state}>
-			<StatusGlyph
-				state={podStateGlyph(pod)}
-				class="mt-1 shrink-0 {pod.state === 'gone'
-					? 'text-success'
-					: pod.state === 'refused'
-						? 'text-error'
-						: pod.state === 'waiting'
-							? 'text-text-muted'
-							: 'text-warning'}"
-			/>
+			<StatusGlyph state={podStateGlyph(pod)} class="mt-1 shrink-0 {GLYPH_TONE[podStateGlyph(pod)]}" />
 			<span class="min-w-0 [overflow-wrap:anywhere]">{podStateText(pod, plan?.budgets ?? [], ended)}</span>
 		</span>
 	</li>
@@ -203,10 +226,17 @@
 					<p class="type-body-sm text-text-muted">Reading the pods on {node}…</p>
 				{:else if entry?.planError}
 					{@render line('err', entry.planError)}
-				{:else if entry?.startError}
-					{@render line('err', entry.startError)}
-				{:else if confirm !== null && !entry?.confirmed}
-					<p class="type-body-sm text-text-muted">Tick the box above to drain: it names what is lost.</p>
+				{:else}
+					{#if warnings !== null}
+						{@render line('warn', warnings)}
+					{/if}
+					{#if entry?.startError}
+						{@render line('err', entry.startError)}
+					{:else if writing !== null}
+						<p class="type-body-sm text-text-muted">Waiting for the {writing} of {node} to be written.</p>
+					{:else if confirm !== null && !entry?.confirmed}
+						<p class="type-body-sm text-text-muted">Tick the box above to drain: it names what is lost.</p>
+					{/if}
 				{/if}
 			{:else if step === 'progress'}
 				{#if entry?.stopping}
@@ -216,9 +246,9 @@
 						Closing this keeps the drain running: the node's panel shows its progress.
 					</p>
 				{/if}
-			{:else if progress !== null && plan !== null}
+			{:else if progress !== null}
 				{@render line(
-					progress.end === 'drained' ? 'ok' : 'warn',
+					progress.end === 'drained' ? 'ok' : cordonRefused ? 'err' : 'warn',
 					drainEndSentence(plan, progress, cluster)
 				)}
 			{/if}
@@ -268,7 +298,9 @@
 						<section aria-labelledby="{ids}-{group.group}" data-group={group.group}>
 							<h3 id="{ids}-{group.group}" class="{PANEL_SECTION} flex items-baseline justify-between gap-4">
 								<span>{group.title}</span>
-								<span class="type-data-sm text-text" aria-label="{group.pods.length} pods">{group.pods.length}</span>
+								<!-- The number in view, the words for a screen reader: "1 pod", "9 pods". -->
+								<span class="type-data-sm text-text" aria-hidden="true">{group.pods.length}</span>
+								<span class="sr-only">{group.pods.length === 1 ? '1 pod' : `${group.pods.length} pods`}</span>
 							</h3>
 							{#if shown.length > 0}
 								<ul class="{PANEL_CARD} flex flex-col px-3 py-1.5" aria-labelledby="{ids}-{group.group}">
@@ -279,6 +311,12 @@
 											{@render podName(pod.namespace, pod.name)}
 											<span class="type-body-sm flex min-w-0 flex-col text-text-muted">
 												{#if detail}<span class="[overflow-wrap:anywhere]">{detail}</span>{/if}
+												{#if pod.group === 'deleted'}
+													<span class="flex items-start gap-1.5 text-text" data-testid="not-recreated">
+														<StatusGlyph state="warn" class="mt-1 shrink-0 text-warning" />
+														<span>not recreated</span>
+													</span>
+												{/if}
 												{#if mark}
 													<span class="flex items-start gap-1.5 text-text" data-testid="empty-dir">
 														<StatusGlyph state="warn" class="mt-1 shrink-0 text-warning" />
@@ -298,7 +336,7 @@
 										size="inline"
 										aria-expanded={open}
 										aria-label="{open ? 'Show fewer' : group.evicted ? 'Show all' : 'Show'} {group.title}"
-										onclick={() => (expanded = { ...expanded, [group.group]: !open })}
+										onclick={(event) => toggle(group.group, open, event.currentTarget as HTMLElement)}
 										>{open ? 'Show fewer' : group.evicted ? 'Show all' : 'Show'}</Button
 									>
 								</p>
@@ -324,7 +362,7 @@
 													><span class="type-data-sm [overflow-wrap:anywhere]">{b.name}</span> {budgetSentence(b)}</span
 												>
 												{#if wait}
-													{@render line('warn', wait)}
+													{@render line('warn', wait, true)}
 												{/if}
 											</span>
 										</li>
@@ -360,12 +398,15 @@
 				<p class="type-body-sm text-text-muted [overflow-wrap:anywhere]" data-testid="drain-context">
 					{progressContext(cluster, progress, elapsed)}
 				</p>
-				{#if step === 'end' && left.length > 0 && !cordonRefused}
+				{#if step === 'end' && left.length + arrived.length > 0 && !cordonRefused}
 					<section aria-labelledby="{ids}-left">
 						<h3 id="{ids}-left" class={PANEL_SECTION}>Still on {node}</h3>
 						<ul class="{PANEL_CARD} flex flex-col px-3 py-1.5" aria-labelledby="{ids}-left">
 							{#each left as pod (`${pod.namespace}/${pod.name}`)}
 								{@render progressRow(pod)}
+							{/each}
+							{#each arrived as pod (`${pod.namespace}/${pod.name}`)}
+								{@render arrivedRow(pod)}
 							{/each}
 						</ul>
 					</section>
@@ -385,6 +426,16 @@
 							{@render progressRow(pod)}
 						{/each}
 					</ul>
+					{#if arrived.length > 0}
+						<section aria-labelledby="{ids}-arrived">
+							<h3 id="{ids}-arrived" class={PANEL_SECTION}>Arrived after the review</h3>
+							<ul class="{PANEL_CARD} flex flex-col px-3 py-1.5" aria-labelledby="{ids}-arrived">
+								{#each arrived as pod (`${pod.namespace}/${pod.name}`)}
+									{@render arrivedRow(pod)}
+								{/each}
+							</ul>
+						</section>
+					{/if}
 				{:else if !cordonRefused}
 					<p class="type-body-sm text-text-muted">Nothing to evict: the drain only cordons the node.</p>
 				{/if}

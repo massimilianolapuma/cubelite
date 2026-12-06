@@ -15,7 +15,6 @@
 	import StatusHero from '#lib/components/ui/StatusHero.svelte';
 	import {
 		cordonAction,
-		drainLine,
 		nodeHeroLabel,
 		nodeHeroReason,
 		nodeStatusTone,
@@ -62,10 +61,17 @@
 	// A drain of this node on the cluster on screen, once started: it runs in
 	// the backend whether its modal is open or not (§5.4).
 	const drain = $derived(drains.entry(name));
-	const run = $derived(drain?.id && drain.progress ? drain.progress : null);
-	const runLine = $derived(run === null ? null : drainLine(run));
+	const runLine = $derived(drains.runLine(name));
 	// Drain… only shows a drain that runs: nothing is written, so never locked then.
-	const drainBlocked = $derived(drain?.id ? null : lockReason);
+	const running = $derived(drain?.id != null && drain.progress?.end == null);
+	const drainBlocked = $derived(running ? null : lockReason);
+	// While a cordon or an uncordon is being written, a review would start from a state about to change.
+	const drainWaits = $derived(!running && writing);
+
+	/** Cordon or uncordon: the end of an earlier drain no longer says how the node is. */
+	async function setSchedulable(schedulable: boolean) {
+		if (await nodeMaintenance.setSchedulable(name, schedulable)) drains.forgetEnded(name);
+	}
 
 	// The modal belongs to the node shown: another node, or the panel closing
 	// (a cluster switch closes it too), closes it. A drain that runs goes on.
@@ -91,7 +97,7 @@
 			variant="tonal"
 			pending={writing}
 			blockedReason={lockReason}
-			onclick={() => void nodeMaintenance.setSchedulable(name, node.unschedulable)}
+			onclick={() => void setSchedulable(node.unschedulable)}
 		>
 			{#snippet icon()}
 				{#if node.unschedulable}
@@ -103,7 +109,13 @@
 			{cordonAction(node)}
 		</Button>
 		<!-- The primary: a review first, or the progress of the drain that runs (§5.1, §5.4). -->
-		<Button variant="primary" data-drain-action blockedReason={drainBlocked} onclick={() => drains.open(name)}>
+		<Button
+			variant="primary"
+			data-drain-action
+			blockedReason={drainBlocked}
+			unavailable={drainWaits}
+			onclick={() => drains.open(name)}
+		>
 			Drain…
 		</Button>
 	{/if}
@@ -121,7 +133,13 @@
 			<div class="flex items-center gap-2" data-testid="drain-line">
 				<StatusGlyph
 					state={runLine.glyph}
-					class="shrink-0 {runLine.glyph === 'ok' ? 'text-success' : runLine.glyph === 'err' ? 'text-error' : 'text-warning'}"
+					class="shrink-0 {runLine.glyph === 'ok'
+						? 'text-success'
+						: runLine.glyph === 'err'
+							? 'text-error'
+							: runLine.glyph === 'warn'
+								? 'text-warning'
+								: 'text-text-muted'}"
 				/>
 				<p class="type-body-sm min-w-0 flex-1 text-text">{runLine.text}</p>
 				<Button variant="text" size="inline" aria-label="Show the drain of {name}" onclick={() => drains.open(name)}>Show</Button>

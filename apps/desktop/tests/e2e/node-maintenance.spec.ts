@@ -196,7 +196,9 @@ test("a drain through the review with the checkbox, the progress with a budget r
 
   const drain = modal.getByRole("button", { name: "Drain", exact: true });
   await expect(drain).toHaveAttribute("aria-disabled", "true");
-  await expect(drain).toHaveAccessibleDescription("Tick the box above to drain: it names what is lost.");
+  await expect(drain).toHaveAccessibleDescription(
+    "2 budgets hold pods back (details below) Tick the box above to drain: it names what is lost.",
+  );
   await modal.getByRole("checkbox", { name: "I understand that 1 pod is deleted for good and 1 pod loses emptyDir data." }).check();
   await expect(drain).not.toHaveAttribute("aria-disabled");
   await drain.click();
@@ -216,7 +218,11 @@ test("a drain through the review with the checkbox, the progress with a budget r
   await expect(modal.locator("footer").getByRole("button")).toHaveText(["Uncordon", "Close"]);
   const started = await page.evaluate(() => window.__drains);
   expect(started).toEqual([
-    expect.objectContaining({ name: "aks-pool1-0", cordon: true, context: "prod-aks", pods: expect.any(Array) }),
+    expect.objectContaining({ name: "aks-pool1-0", context: "prod-aks", pods: expect.any(Array) }),
+  ]);
+  // The cordon is the backend's call: it went through the cordon's own write.
+  expect(await page.evaluate(() => window.__nodeWrites)).toEqual([
+    expect.objectContaining({ name: "aks-pool1-0", schedulable: false, context: "prod-aks" }),
   ]);
   expect((started?.[0].pods as unknown[]).length).toBe(9);
   // The list follows the cordon.
@@ -235,10 +241,14 @@ test("closed mid-drain, it goes on: the panel's line, and a toast at its end", a
   await expect(modal.getByRole("heading", { level: 2 })).toHaveText("Draining aks-pool1-0");
   await modal.locator("footer").getByRole("button", { name: "Close" }).click();
   const line = panelOf(page, "aks-pool1-0").getByTestId("drain-line");
-  await expect(line).toHaveText(/Draining: \d+ of 9 evicted\s*Show/);
+  await expect(line).toHaveText(/Draining: \d+ of 9 evicted/);
+  // Neutral while it runs well, warn once the budget holds a pod back.
+  await expect(line.locator("[data-glyph='warn']")).toHaveCount(1);
+  await expect(line).toContainText("1 held by a budget");
   await expect(toast(page, "aks-pool1-0 drained: 9 pods evicted. It stays cordoned.")).toBeVisible({ timeout: 15_000 });
-  await expect(line).toHaveText(/Drained: 9 of 9 evicted\s*Show/);
-  await line.getByRole("button", { name: "Show the drain of aks-pool1-0" }).click();
+  // The end was toasted: the line goes, and the toast shows the end.
+  await expect(line).toHaveCount(0);
+  await page.getByRole("button", { name: "Show", exact: true }).click();
   await expect(drainModal(page).getByRole("heading", { level: 2 })).toHaveText("aks-pool1-0 drained");
 });
 
@@ -274,4 +284,68 @@ test("a refused list of the node's pods: no review, the sentence, no drain", asy
   await expect(drain).toHaveAccessibleDescription(message);
   await drain.click({ force: true });
   expect(await page.evaluate(() => window.__drains ?? [])).toEqual([]);
+});
+
+test("a cordon refused inside a drain: nothing evicted, said as the cordon's refusal", async ({ page }) => {
+  const message = "You are not allowed to change nodes on prod-aks.";
+  await boot(page, { nodeWriteError: { kind: "not_allowed", message } });
+  const modal = await openDrain(page);
+  await modal.getByRole("checkbox").check();
+  await modal.getByRole("button", { name: "Drain", exact: true }).click();
+  await expect(modal.getByRole("heading", { level: 2 })).toHaveText("Drain of aks-pool1-0 not finished");
+  await expect(modal.getByTestId("drain-status")).toHaveText(
+    "aks-pool1-0 was not cordoned: You are not allowed to change nodes on prod-aks. Nothing was evicted.",
+  );
+  await expect(modal.locator("footer").getByRole("button")).toHaveText(["Retry", "Close"]);
+  // The drain's cordon goes through the same write as Cordon.
+  expect(await page.evaluate(() => window.__nodeWrites)).toEqual([
+    expect.objectContaining({ name: "aks-pool1-0", schedulable: false, context: "prod-aks" }),
+  ]);
+  await expect(row(page, "aks-pool1-0").locator("[data-state]")).toHaveText("Ready");
+});
+
+test("an eviction refused by a webhook: that pod in the cluster's words, the others go", async ({ page }) => {
+  const words = 'admission webhook "deny-evict.policy.example" denied the request: debug-shell is protected';
+  await boot(page, { drainRefusals: { "debug-shell": words }, drainBudgetRefusals: {} });
+  const modal = await openDrain(page);
+  await modal.getByRole("checkbox").check();
+  await modal.getByRole("button", { name: "Drain", exact: true }).click();
+  await expect(modal.getByRole("heading", { level: 2 })).toHaveText("Drain of aks-pool1-0 not finished", { timeout: 15_000 });
+  await expect(modal.getByTestId("drain-status")).toHaveText(
+    "1 pod is still on aks-pool1-0: its eviction was refused. The node stays cordoned.",
+  );
+  const left = modal.getByRole("list", { name: "Still on aks-pool1-0" });
+  await expect(left.getByRole("listitem")).toHaveCount(1);
+  await expect(left).toContainText(`refused: ${words}`);
+  await expect(left.locator("[data-glyph='err']")).toHaveCount(1);
+  await expect(modal.getByRole("list", { name: "Evicted" }).getByRole("listitem")).toHaveCount(8);
+  await expect(modal.getByTestId("drain-context")).toContainText("8 of 9 evicted · 1 refused");
+});
+
+test("a drain the backend runs when the window loads: its line, its progress, its end", async ({ page }) => {
+  const running = {
+    node: "aks-pool1-0",
+    cordon: { state: "done" as const },
+    pods: [
+      { namespace: "default", name: "api-7c9f-x2k", state: "gone" as const },
+      { namespace: "default", name: "web-0", state: "terminating" as const },
+    ],
+    arrived: [],
+    end: null,
+  };
+  await boot(page, {
+    listedDrains: [{ id: "d9", kubeconfig_path: "/home/test/.kube/config", context: "prod-aks", node: "aks-pool1-0", progress: running }],
+  });
+  await row(page, "aks-pool1-0").click();
+  const line = panelOf(page, "aks-pool1-0").getByTestId("drain-line");
+  await expect(line).toHaveText(/Draining: 1 of 2 evicted/);
+  await line.getByRole("button", { name: "Show the drain of aks-pool1-0" }).click();
+  const modal = drainModal(page);
+  await expect(modal.getByRole("heading", { level: 2 })).toHaveText("Draining aks-pool1-0");
+  await expect(modal.getByTestId("drain-context")).toHaveText("prod-aks · cordoned · 1 of 2 evicted");
+  await page.evaluate((p) => {
+    window.__emitTauriEvent?.("drain-progress:d9", { ...p, pods: p.pods.map((pod) => ({ ...pod, state: "gone" })), end: "drained" });
+  }, running);
+  await expect(modal.getByRole("heading", { level: 2 })).toHaveText("aks-pool1-0 drained");
+  await expect(modal.getByTestId("drain-status")).toHaveText("aks-pool1-0 is drained: 2 pods evicted. It stays cordoned.");
 });

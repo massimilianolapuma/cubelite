@@ -114,6 +114,7 @@ import {
   budgetSentence,
   budgetWait,
   canStartDrain,
+  reviewWarnings,
 } from "./node-maintenance.ts";
 import type { BudgetInfo, DrainPlan, DrainPod, DrainProgress, PodProgress } from "#lib/tauri.ts";
 
@@ -210,11 +211,12 @@ describe("the drain's review", () => {
   });
 
   it("says which pods will wait for a budget, and for how long at most", () => {
+    // Pod names in backticks: shown in the data face.
     expect(budgetWait(budget({}))).toBe(
-      "evictions of worker-5d8-qq1 will wait until another pod is ready, for up to 10 minutes",
+      "evictions of `worker-5d8-qq1` will wait until another pod is ready, for up to 10 minutes",
     );
     expect(budgetWait(budget({ pods: ["a", "b", "c"], disruptions_allowed: 1 }))).toBe(
-      "only 1 of a, b and c can be evicted now; the others will wait until another pod is ready, for up to 10 minutes",
+      "only 1 of `a`, `b` and `c` can be evicted now; the others will wait until another pod is ready, for up to 10 minutes",
     );
     expect(budgetWait(budget({ disruptions_allowed: 1 }))).toBeNull();
   });
@@ -245,6 +247,24 @@ describe("the drain's review", () => {
       tone: "ok",
       text: "No pod is recreated elsewhere: nothing needs room.",
     });
+  });
+
+  it("sums up what the review warns of, for the status beside Drain", () => {
+    const room = (cpu: number, memory: number, other_nodes = 1) => ({
+      requested: { cpu_millis: 3200, memory_bytes: 6 * GiB },
+      free: { cpu_millis: 3200 - cpu, memory_bytes: 6 * GiB - memory },
+      other_nodes,
+      short: { cpu_millis: cpu, memory_bytes: memory },
+    });
+    expect(reviewWarnings(plan())).toBeNull();
+    expect(reviewWarnings(plan({ budgets: [budget({})], room: room(1400, 0) }))).toBe(
+      "1 budget holds pods back · short by 1.4 CPU (details below)",
+    );
+    expect(
+      reviewWarnings(plan({ budgets: [budget({}), budget({ name: "b" }), budget({ name: "c", disruptions_allowed: 5 })] })),
+    ).toBe("2 budgets hold pods back (details below)");
+    expect(reviewWarnings(plan({ room: room(1400, 2 * GiB) }))).toBe("short by 1.4 CPU and 2 GiB (details below)");
+    expect(reviewWarnings(plan({ room: room(3200, 6 * GiB, 0) }))).toBe("no other schedulable node (details below)");
   });
 
   it("names what could not be read as not checked, with its reason", () => {
@@ -313,9 +333,17 @@ const progress = (pods: PodProgress[], end: DrainProgress["end"] = null, cordon:
 });
 
 describe("the drain's progress", () => {
-  it("counts what is gone, and the time", () => {
+  it("counts what is gone, what is refused or held back, and the time", () => {
     const p = progress([progressPod("a", "gone"), progressPod("b", "terminating"), progressPod("c", "waiting")]);
     expect(progressContext("prod-aks", p, 80_000)).toBe("prod-aks · cordoned · 1 of 3 evicted · 1 min 20 s");
+    const troubled = progress([
+      progressPod("a", "gone"),
+      progressPod("b", "refused", { message: "no" }),
+      progressPod("c", "waiting_for_budget", { refusals: 1, seconds_left: 600 }),
+    ]);
+    expect(progressContext("prod-aks", troubled, 4_000)).toBe(
+      "prod-aks · cordoned · 1 of 3 evicted · 1 refused · 1 held by a budget · 4 s",
+    );
     expect(progressContext("prod-aks", progress([], null, { state: "pending" }), 4_000)).toBe(
       "prod-aks · cordoning · 0 of 0 evicted · 4 s",
     );
@@ -327,7 +355,8 @@ describe("the drain's progress", () => {
     const budgets = [budget({ namespace: "default", pods: ["w"] })];
     const cases: [PodProgress, string, string][] = [
       [progressPod("a", "waiting"), "waiting", "unknown"],
-      [progressPod("a", "evicting"), "evicting", "warn"],
+      // In flight: a neutral half circle; warn is for a pod held back.
+      [progressPod("a", "evicting"), "evicting", "busy"],
       [
         progressPod("w", "waiting_for_budget", { refusals: 6, seconds_left: 545, message: "m" }),
         "waiting: worker-pdb allows 0 (retry 6, 9 min left)",
@@ -338,7 +367,7 @@ describe("the drain's progress", () => {
         "waiting: its disruption budget allows 0 (retry 1, 40 s left)",
         "warn",
       ],
-      [progressPod("a", "terminating"), "terminating", "warn"],
+      [progressPod("a", "terminating"), "terminating", "busy"],
       [progressPod("a", "gone"), "gone", "ok"],
       [progressPod("a", "refused", { message: 'admission webhook "deny-evict" said no' }), 'refused: admission webhook "deny-evict" said no', "err"],
     ];
@@ -355,6 +384,8 @@ describe("the drain's progress", () => {
       "held back: worker-pdb allows 0",
     );
     expect(podStateText(progressPod("a", "terminating"), budgets, true)).toBe("still terminating");
+    // Stopped or timed out while its eviction was asked: no answer came.
+    expect(podStateText(progressPod("a", "evicting"), budgets, true)).toBe("no answer to its eviction");
   });
 
   it("titles each step", () => {
@@ -381,6 +412,14 @@ describe("the drain's progress", () => {
       "stopped",
     );
     expect(leftOnNode(left).map((p) => p.name)).toEqual(["b", "c"]);
+    // Refused first, then held back, then the rest.
+    const mixed = progress([
+      progressPod("a", "terminating"),
+      progressPod("b", "waiting_for_budget", { refusals: 1, seconds_left: 0 }),
+      progressPod("c", "refused", { message: "no" }),
+      progressPod("d", "waiting"),
+    ]);
+    expect(leftOnNode(mixed).map((p) => p.name)).toEqual(["c", "b", "a", "d"]);
     expect(drainEndSentence(plan(), left, "prod-aks")).toBe(
       "2 pods are still on aks-pool1-1: the drain was stopped. The node stays cordoned.",
     );
@@ -393,6 +432,27 @@ describe("the drain's progress", () => {
     );
   });
 
+  it("names the pods that arrived after the review: not evicted, still there", () => {
+    const arrived = { ...progress([progressPod("a", "gone")], "arrived"), arrived: [{ namespace: "default", name: "late" }] };
+    expect(drainEndSentence(plan(), arrived, "prod-aks")).toBe(
+      "1 pod is still on aks-pool1-1: it arrived after the review and was not evicted. The node stays cordoned.",
+    );
+    const two = { ...arrived, arrived: [...arrived.arrived, { namespace: "default", name: "later" }] };
+    expect(drainEndSentence(plan(), two, "prod-aks")).toBe(
+      "2 pods are still on aks-pool1-1: they arrived after the review and were not evicted. The node stays cordoned.",
+    );
+    const stopped = { ...progress([progressPod("b", "waiting")], "stopped"), arrived: [{ namespace: "default", name: "late" }] };
+    expect(drainEndSentence(plan(), stopped, "prod-aks")).toBe(
+      "2 pods are still on aks-pool1-1: the drain was stopped, and 1 arrived after the review. The node stays cordoned.",
+    );
+    expect(drainTitle("aks-pool1-1", arrived)).toBe("Drain of aks-pool1-1 not finished");
+    expect(drainToast(arrived, "", "prod-aks")).toEqual({
+      tone: "warn",
+      message: "Drain of aks-pool1-1 not finished: 1 pod is still there.",
+    });
+    expect(drainLine(arrived)).toEqual({ glyph: "err", text: "Drain not finished: 1 pod still there" });
+  });
+
   it("ends with nothing evicted when the cordon was refused", () => {
     const notAllowed = progress([progressPod("a", "waiting")], "refused", { state: "not_allowed" });
     expect(drainEndSentence(plan(), notAllowed, "prod-aks")).toBe(
@@ -402,20 +462,46 @@ describe("the drain's progress", () => {
     expect(drainEndSentence(plan(), failed, "prod-aks")).toBe(
       "aks-pool1-1 was not cordoned: nodes are managed. Nothing was evicted.",
     );
+    // The cluster's words already end their sentence: no second full stop.
+    const ended = progress([], "refused", { state: "failed", message: "nodes are managed by Karpenter." });
+    expect(drainEndSentence(plan(), ended, "prod-aks")).toBe(
+      "aks-pool1-1 was not cordoned: nodes are managed by Karpenter. Nothing was evicted.",
+    );
   });
 
   it("toasts the end, naming the cluster when it is not on screen", () => {
     const done = progress([progressPod("a", "gone")], "drained");
-    expect(drainToast(done, "")).toEqual({ tone: "ok", message: "aks-pool1-1 drained: 1 pod evicted. It stays cordoned." });
-    expect(drainToast(progress([progressPod("a", "terminating")], "timed_out"), " on prod-aks")).toEqual({
+    expect(drainToast(done, "", "prod-aks")).toEqual({ tone: "ok", message: "aks-pool1-1 drained: 1 pod evicted. It stays cordoned." });
+    expect(drainToast(progress([progressPod("a", "terminating")], "timed_out"), " on prod-aks", "prod-aks")).toEqual({
       tone: "warn",
       message: "Drain of aks-pool1-1 on prod-aks not finished: 1 pod is still there.",
     });
   });
 
+  it("toasts and lines a refused cordon as the end sentence says it", () => {
+    const notAllowed = progress([progressPod("a", "waiting")], "refused", { state: "not_allowed" });
+    expect(drainToast(notAllowed, " on prod-aks", "prod-aks")).toEqual({
+      tone: "err",
+      message: "aks-pool1-1 on prod-aks was not cordoned: You are not allowed to change nodes on prod-aks. Nothing was evicted.",
+    });
+    const failed = progress([], "refused", { state: "failed", message: "nodes are managed." });
+    expect(drainToast(failed, "", "prod-aks")).toEqual({
+      tone: "err",
+      message: "aks-pool1-1 was not cordoned: nodes are managed. Nothing was evicted.",
+    });
+    expect(drainLine(notAllowed)).toEqual({ glyph: "err", text: "Not cordoned: nothing was evicted" });
+  });
+
   it("is one line in the panel while it runs and once it ended", () => {
+    // Neutral while it runs well; warn once a pod is refused or held back, with the counts.
     const running = progress([progressPod("a", "gone"), progressPod("b", "evicting")]);
-    expect(drainLine(running)).toEqual({ glyph: "warn", text: "Draining: 1 of 2 evicted" });
+    expect(drainLine(running)).toEqual({ glyph: "busy", text: "Draining: 1 of 2 evicted" });
+    const troubled = progress([
+      progressPod("a", "gone"),
+      progressPod("b", "refused", { message: "no" }),
+      progressPod("c", "waiting_for_budget", { refusals: 1, seconds_left: 600 }),
+    ]);
+    expect(drainLine(troubled)).toEqual({ glyph: "warn", text: "Draining: 1 of 3 evicted · 1 refused · 1 held by a budget" });
     expect(drainLine(progress([progressPod("a", "gone")], "drained"))).toEqual({ glyph: "ok", text: "Drained: 1 of 1 evicted" });
     expect(drainLine(progress([progressPod("a", "waiting")], "stopped"))).toEqual({
       glyph: "err",

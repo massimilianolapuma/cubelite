@@ -57,6 +57,12 @@ class NodeMaintenanceStore {
     return onScreen(on) && this.#showsOld(name, write.schedulable);
   }
 
+  /** What is being written to `name` on `on` while it is pending: "cordon" or "uncordon"; null otherwise. */
+  writing(name: string, on: ClusterRef | null = activeClusterRef()): "cordon" | "uncordon" | null {
+    if (on === null || !this.isPending(name, on)) return null;
+    return this.pending[key(on, name)]?.schedulable ? "uncordon" : "cordon";
+  }
+
   /**
    * Cordon the node `name` (`schedulable` false) or uncordon it (true) on
    * `on`, the active cluster by default. No confirmation: the pods it runs are

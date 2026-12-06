@@ -20,6 +20,7 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => {
     drainPlan: vi.fn(),
     startDrain: vi.fn(async (_kc: string, id: string) => id),
     stopDrain: vi.fn(async () => undefined),
+    listDrains: vi.fn(async () => []),
     setNodeSchedulable: vi.fn(async () => undefined),
     listNodes: vi.fn(async () => []),
     listPods: vi.fn(async () => []),
@@ -144,7 +145,7 @@ beforeEach(() => {
   toasts.items = [];
   clusterSettings.reset();
   resources.clear();
-  nodeMaintenance.pending = {};
+  nodeMaintenance.reset();
   app.kubeconfigPath = KC;
   app.activeCluster = "prod-aks";
   app.connecting = null;
@@ -185,7 +186,7 @@ describe("the review", () => {
   it("shows every group, five rows of an evicted one with Show all, and the ones left in place on request", async () => {
     await openReview();
     const group = (g: string) => drainDialog().querySelector<HTMLElement>(`[data-group='${g}']`)!;
-    expect(within(group("recreated")).getByRole("heading")).toHaveTextContent(/^Evicted, and recreated by their controller\s*9$/);
+    expect(within(group("recreated")).getByRole("heading")).toHaveTextContent(/^Evicted, and recreated by their controller\s*9\s*9 pods$/);
     expect(within(group("recreated")).getAllByRole("listitem")).toHaveLength(5);
     expect(group("recreated")).toHaveTextContent("… 4 more");
     await fireEvent.click(within(group("recreated")).getByRole("button", { name: /^Show all/ }));
@@ -194,7 +195,7 @@ describe("the review", () => {
     expect(within(group("finished")).getByText("Job migrate")).toBeInTheDocument();
     // Left in place: the count, the rows on request.
     expect(within(group("daemon_set")).queryAllByRole("listitem")).toHaveLength(0);
-    expect(within(group("static")).getByRole("heading")).toHaveTextContent(/^Left in place: static pods managed by the kubelet\s*1$/);
+    expect(within(group("static")).getByRole("heading")).toHaveTextContent(/^Left in place: static pods managed by the kubelet\s*1\s*1 pod$/);
     await fireEvent.click(within(group("daemon_set")).getByRole("button", { name: /^Show Left in place/ }));
     expect(within(group("daemon_set")).getByText("agent-x")).toBeInTheDocument();
   });
@@ -241,7 +242,10 @@ describe("the review", () => {
     });
     expect(drainButton()).toHaveAttribute("aria-disabled", "true");
     expect(drainButton()).not.toBeDisabled();
-    expect(drainButton()).toHaveAccessibleDescription("Tick the box above to drain: it names what is lost.");
+    // The status beside it: the warnings of the review, then why it is off.
+    expect(drainButton()).toHaveAccessibleDescription(
+      "1 budget holds pods back (details below) Tick the box above to drain: it names what is lost.",
+    );
     await fireEvent.click(drainButton());
     expect(startDrain).not.toHaveBeenCalled();
     await fireEvent.click(box);
@@ -332,13 +336,16 @@ describe("the progress", () => {
     );
     await vi.waitFor(() => expect(heading()).toHaveTextContent("Draining aks-pool1-1"));
     await vi.waitFor(() => expect(document.activeElement).toBe(heading()));
-    expect(within(drainDialog()).getByTestId("drain-context")).toHaveTextContent(/^prod-aks · cordoned · 1 of 5 evicted · \d+ s$/);
+    expect(within(drainDialog()).getByTestId("drain-context")).toHaveTextContent(
+      /^prod-aks · cordoned · 1 of 5 evicted · 1 refused · 1 held by a budget · \d+ s$/,
+    );
     const state = (name: string) => drainDialog().querySelector<HTMLElement>(`[data-pod='${name}'] [data-pod-state]`)!;
     expect(state("api-0")).toHaveTextContent("gone");
     expect(state("api-0").querySelector("[data-glyph='ok']")).not.toBeNull();
     expect(state("worker-5d8-qq1")).toHaveTextContent("waiting: worker-pdb allows 0 (retry 2, 9 min left)");
     expect(state("worker-5d8-qq1").querySelector("[data-glyph='warn']")).not.toBeNull();
     expect(state("web-0")).toHaveTextContent("terminating");
+    expect(state("web-0").querySelector("[data-glyph='busy']")).not.toBeNull();
     expect(state("api-1")).toHaveTextContent('refused: admission webhook "deny-evict" denied the request');
     expect(state("api-1").querySelector("[data-glyph='err']")).not.toBeNull();
     expect(state("api-2").querySelector("[data-glyph='unknown']")).not.toBeNull();
@@ -365,7 +372,7 @@ describe("the progress", () => {
     await fireEvent.click(await actionsOf().findByRole("button", { name: "Close" }));
     const line = await screen.findByTestId("drain-line");
     expect(line).toHaveTextContent("Draining: 1 of 2 evicted");
-    expect(line.querySelector("[data-glyph='warn']")).not.toBeNull();
+    expect(line.querySelector("[data-glyph='busy']")).not.toBeNull();
     emit(running([["api-0", "gone"], ["api-1", "gone"]]));
     await vi.waitFor(() => expect(line).toHaveTextContent("Draining: 2 of 2 evicted"));
     await fireEvent.click(within(line).getByRole("button", { name: "Show the drain of aks-pool1-1" }));
@@ -463,5 +470,104 @@ describe("the end", () => {
     const uncordon = await within(drainDialog()).findByRole("button", { name: "Uncordon" });
     expect(uncordon).toHaveAttribute("aria-disabled", "true");
     expect(actionsOf().getByRole("button", { name: "Close" })).not.toHaveAttribute("aria-disabled");
+  });
+});
+
+describe("the review's fixes", () => {
+  it("marks a pod deleted for good as not recreated, with a shape", async () => {
+    await openReview();
+    const row = drainDialog().querySelector<HTMLElement>("[data-group='deleted'] li")!;
+    const mark = within(row).getByTestId("not-recreated");
+    expect(mark).toHaveTextContent("not recreated");
+    expect(mark.querySelector("[data-glyph='warn']")).not.toBeNull();
+  });
+
+  it("names each group's count in words, singular or plural", async () => {
+    await openReview();
+    const d = drainDialog();
+    expect(within(d).getByRole("heading", { level: 3, name: "Deleted for good: no controller recreates them 1 pod" })).toBeInTheDocument();
+    expect(within(d).getByRole("heading", { level: 3, name: "Evicted, and recreated by their controller 9 pods" })).toBeInTheDocument();
+    expect(d.querySelector("h3 [aria-label]")).toBeNull();
+  });
+
+  it("brings Show fewer back into view", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    await openReview();
+    const group = drainDialog().querySelector<HTMLElement>("[data-group='recreated']")!;
+    await fireEvent.click(within(group).getByRole("button", { name: /^Show all/ }));
+    const fewer = within(group).getByRole("button", { name: /^Show fewer/ });
+    await fireEvent.click(fewer);
+    await vi.waitFor(() => expect(scrolled).toHaveBeenCalledWith({ block: "nearest" }));
+    expect(scrolled.mock.contexts.at(-1)).toBe(within(group).getByRole("button", { name: /^Show all/ }));
+  });
+
+  it("sums up the warnings beside Drain, so nothing important is below the fold", async () => {
+    await openReview({ ...PLAN, room: { ...PLAN.room!, free: { cpu_millis: 1800, memory_bytes: 21 * GiB }, short: { cpu_millis: 1400, memory_bytes: 0 } } });
+    expect(status()).toHaveTextContent("1 budget holds pods back · short by 1.4 CPU (details below)");
+    expect(status().querySelector("[data-glyph='warn']")).not.toBeNull();
+  });
+
+  it("shows the pod names of a budget's wait in the data face", async () => {
+    await openReview();
+    const budget = drainDialog().querySelector<HTMLElement>("[data-budget='worker-pdb']")!;
+    const name = within(budget).getAllByText("worker-5d8-qq1").find((el) => el.classList.contains("type-data-sm"));
+    expect(name).toBeDefined();
+    expect(budget.textContent).not.toContain("`");
+  });
+
+  it("keeps Drain, in the panel and in the review, off while a cordon of the node is being written", async () => {
+    await openReview({ ...PLAN, pods: [pod({ name: "api" })], budgets: [] });
+    expect(drainButton()).not.toHaveAttribute("aria-disabled");
+    nodeMaintenance.pending = { [JSON.stringify(["prod-aks", "", "aks-pool1-1"])]: { schedulable: true, written: false } };
+    await vi.waitFor(() => expect(drainButton()).toHaveAttribute("aria-disabled", "true"));
+    expect(drainButton()).toHaveAccessibleDescription("Waiting for the uncordon of aks-pool1-1 to be written.");
+    await fireEvent.click(drainButton());
+    expect(startDrain).not.toHaveBeenCalled();
+    await fireEvent.click(within(drainDialog()).getByRole("button", { name: "Cancel" }));
+    const panelDrain = within(footer()).getByRole("button", { name: "Drain…" });
+    expect(panelDrain).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("names the pods that arrived after the review, while it runs and at its end", async () => {
+    await started();
+    emit({ ...running([["api-0", "evicting"]]), arrived: [{ namespace: "default", name: "late-1" }] });
+    const arrived = await within(drainDialog()).findByRole("list", { name: "Arrived after the review" });
+    expect(arrived).toHaveTextContent("late-1");
+    expect(arrived).toHaveTextContent("still on the node (arrived after the review)");
+    emit({ ...running([["api-0", "gone"]], "arrived"), arrived: [{ namespace: "default", name: "late-1" }] });
+    const left = await within(drainDialog()).findByRole("list", { name: "Still on aks-pool1-1" });
+    expect(left).toHaveTextContent("late-1");
+    expect(status()).toHaveTextContent(
+      "1 pod is still on aks-pool1-1: it arrived after the review and was not evicted. The node stays cordoned.",
+    );
+  });
+
+  it("Cordon or Uncordon from the panel forgets an ended drain: its line goes", async () => {
+    await started();
+    await fireEvent.click(actionsOf().getByRole("button", { name: "Close" }));
+    app.activeCluster = "dev-aks";
+    emit(running([["api-0", "gone"]], "drained"));
+    app.activeCluster = "prod-aks";
+    // Toasted while not on screen: the line is gone, and Drain… reviews again.
+    expect(screen.queryByTestId("drain-line")).toBeNull();
+    expect(drains.entry("aks-pool1-1")).not.toBeNull();
+    await fireEvent.click(within(footer()).getByRole("button", { name: "Cordon" }));
+    await vi.waitFor(() => expect(setNodeSchedulable).toHaveBeenCalled());
+    await vi.waitFor(() => expect(drains.entry("aks-pool1-1")).toBeNull());
+  });
+
+  it("a drain found again after a reload shows its progress without a review", async () => {
+    const { listDrains } = await import("#lib/tauri.ts");
+    vi.mocked(listDrains).mockResolvedValue([
+      { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: running([["api-0", "evicting"]]) },
+    ]);
+    await drains.reattach();
+    render(NodeDrawer, { props: { name: "aks-pool1-1", info: node, onClose: vi.fn() } });
+    const line = await screen.findByTestId("drain-line");
+    await fireEvent.click(within(line).getByRole("button", { name: "Show the drain of aks-pool1-1" }));
+    expect(heading()).toHaveTextContent("Draining aks-pool1-1");
+    expect(within(drainDialog()).getByTestId("drain-context")).toHaveTextContent(/^prod-aks · cordoned · 0 of 1 evicted$/);
+    expect(drainPlan).not.toHaveBeenCalled();
   });
 });

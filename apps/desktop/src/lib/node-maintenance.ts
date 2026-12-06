@@ -178,9 +178,11 @@ export function budgetWait(b: BudgetInfo): string | null {
   const allowed = Math.max(0, b.disruptions_allowed);
   if (allowed >= b.pods.length) return null;
   const until = `will wait until another pod is ready, for up to ${DRAIN_TIMEOUT_MINUTES} minutes`;
+  // Names in backticks: shown in the data face.
+  const names = listed(b.pods.map((p) => `\`${p}\``));
   return allowed === 0
-    ? `evictions of ${listed(b.pods)} ${until}`
-    : `only ${allowed} of ${listed(b.pods)} can be evicted now; the others ${until}`;
+    ? `evictions of ${names} ${until}`
+    : `only ${allowed} of ${names} can be evicted now; the others ${until}`;
 }
 
 /** "250m CPU" below a core, then one decimal: "3.2 CPU", "21 CPU". */
@@ -207,6 +209,30 @@ export function roomSentence(room: DrainRoom): { text: string; tone: "ok" | "war
   return missing.length === 0
     ? { tone: "ok", text: `${has}.` }
     : { tone: "warn", text: `${has}: short by ${missing.join(" and ")}.` };
+}
+
+/**
+ * What the review warns of, in one line for the status beside Drain, so it
+ * is in view when Drain can be pressed: the budgets that hold pods back and
+ * the room that is short. Null when there is nothing to warn of.
+ */
+export function reviewWarnings(plan: DrainPlan): string | null {
+  const parts: string[] = [];
+  const holding = plan.budgets.filter((b) => budgetWait(b) !== null).length;
+  if (holding > 0) parts.push(`${count(holding, "budget")} ${holding === 1 ? "holds" : "hold"} pods back`);
+  const room = plan.room;
+  if (room !== null && (room.short.cpu_millis > 0 || room.short.memory_bytes > 0)) {
+    if (room.other_nodes === 0) {
+      parts.push("no other schedulable node");
+    } else {
+      const missing = [
+        room.short.cpu_millis > 0 ? cpu(room.short.cpu_millis) : null,
+        room.short.memory_bytes > 0 ? formatSize(room.short.memory_bytes) : null,
+      ].filter((m): m is string => m !== null);
+      parts.push(`short by ${missing.join(" and ")}`);
+    }
+  }
+  return parts.length === 0 ? null : `${parts.join(" · ")} (details below)`;
 }
 
 /** A part of the review that could not be read. */
@@ -296,14 +322,24 @@ function cordonWord(progress: DrainProgress): string {
   }
 }
 
-/** The progress view's context line: "prod-aks · cordoned · 12 of 18 evicted · 1 min 20 s". */
-export function progressContext(cluster: string, progress: DrainProgress, elapsedMs: number): string {
+/** "12 of 18 evicted", then " · 1 refused · 1 held by a budget" when those are not zero. */
+function counts(progress: DrainProgress): string {
+  const refused = progress.pods.filter((p) => p.state === "refused").length;
+  const held = progress.pods.filter((p) => p.state === "waiting_for_budget").length;
   return [
-    cluster,
-    cordonWord(progress),
     `${goneCount(progress)} of ${progress.pods.length} evicted`,
-    elapsedText(elapsedMs),
-  ].join(" · ");
+    refused > 0 ? `${refused} refused` : null,
+    held > 0 ? `${held} held by a budget` : null,
+  ]
+    .filter((p) => p !== null)
+    .join(" · ");
+}
+
+/** The progress view's context line: "prod-aks · cordoned · 12 of 18 evicted · 1 min 20 s". */
+export function progressContext(cluster: string, progress: DrainProgress, elapsedMs: number | null): string {
+  return [cluster, cordonWord(progress), counts(progress), elapsedMs === null ? null : elapsedText(elapsedMs)]
+    .filter((p) => p !== null)
+    .join(" · ");
 }
 
 /** The budgets that cover `pod`, by name. */
@@ -320,8 +356,9 @@ function timeLeft(seconds: number): string {
 export function podStateText(pod: PodProgress, budgets: BudgetInfo[], ended: boolean): string {
   switch (pod.state) {
     case "waiting":
-    case "evicting":
       return ended ? "not evicted" : pod.state;
+    case "evicting":
+      return ended ? "no answer to its eviction" : pod.state;
     case "waiting_for_budget":
       return ended
         ? `held back: ${budgetsOf(pod, budgets)} allows 0`
@@ -335,7 +372,10 @@ export function podStateText(pod: PodProgress, budgets: BudgetInfo[], ended: boo
   }
 }
 
-/** A pod state's shape: never the colour alone. */
+/**
+ * A pod state's shape: never the colour alone. In flight (evicting,
+ * terminating) is a neutral half circle; warn is for a pod a budget holds back.
+ */
 export function podStateGlyph(pod: PodProgress): GlyphState {
   switch (pod.state) {
     case "waiting":
@@ -344,8 +384,10 @@ export function podStateGlyph(pod: PodProgress): GlyphState {
       return "ok";
     case "refused":
       return "err";
-    default:
+    case "waiting_for_budget":
       return "warn";
+    default:
+      return "busy";
   }
 }
 
@@ -356,9 +398,27 @@ export function drainTitle(node: string, progress: DrainProgress | null): string
   return progress.end === "drained" ? `${node} drained` : `Drain of ${node} not finished`;
 }
 
-/** The pods still on the node: every one not gone. */
+/** Refused first, then held back by a budget, then the rest. */
+const LEFT_ORDER: Partial<Record<PodProgress["state"], number>> = { refused: 0, waiting_for_budget: 1 };
+
+/** The reviewed pods still on the node: every one not gone, refused first, then held back. */
 export function leftOnNode(progress: DrainProgress): PodProgress[] {
-  return progress.pods.filter((p) => p.state !== "gone");
+  const rank = (p: PodProgress) => LEFT_ORDER[p.state] ?? 2;
+  return progress.pods.filter((p) => p.state !== "gone").sort((a, b) => rank(a) - rank(b));
+}
+
+/** The cluster's words, as one sentence: the full stop added only when they lack one. */
+function sentenceOf(words: string): string {
+  const text = words.trim();
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/** Why a refused cordon was refused; null when the cordon was not refused. */
+function cordonRefusal(progress: DrainProgress, cluster: string): string | null {
+  const cordon = progress.cordon;
+  if (cordon.state === "not_allowed") return `You are not allowed to change nodes on ${cluster}.`;
+  if (cordon.state === "failed") return sentenceOf(cordon.message ?? "");
+  return null;
 }
 
 /** The pods left in place, in words: "(DaemonSet and static pods)". */
@@ -372,50 +432,71 @@ function inPlace(plan: DrainPlan): string | null {
 }
 
 /** The end state's sentence (§5.3); `cluster` names it in a refusal of RBAC. */
-export function drainEndSentence(plan: DrainPlan, progress: DrainProgress, cluster: string): string {
+export function drainEndSentence(plan: DrainPlan | null, progress: DrainProgress, cluster: string): string {
   const node = progress.node;
-  const cordon = progress.cordon;
-  if (cordon.state === "not_allowed" || cordon.state === "failed") {
-    const why =
-      cordon.state === "not_allowed" ? `You are not allowed to change nodes on ${cluster}.` : `${cordon.message ?? ""}.`;
-    return `${node} was not cordoned: ${why} Nothing was evicted.`;
-  }
+  const refusal = cordonRefusal(progress, cluster);
+  if (refusal !== null) return `${node} was not cordoned: ${refusal} Nothing was evicted.`;
   if (progress.end === "drained") {
     const evicted = goneCount(progress);
-    const parts = [evicted === 0 ? "nothing to evict" : `${count(evicted, "pod")} evicted`, inPlace(plan)].filter(
-      (p) => p !== null,
-    );
+    const parts = [
+      evicted === 0 ? "nothing to evict" : `${count(evicted, "pod")} evicted`,
+      plan === null ? null : inPlace(plan),
+    ].filter((p) => p !== null);
     return `${node} is drained: ${parts.join(", ")}. It stays cordoned.`;
   }
-  const left = leftOnNode(progress);
-  const why =
-    progress.end === "stopped"
-      ? "the drain was stopped"
-      : progress.end === "timed_out"
-        ? `the drain timed out after ${DRAIN_TIMEOUT_MINUTES} minutes`
-        : left.length === 1
-          ? "its eviction was refused"
-          : "evictions were refused";
-  return `${count(left.length, "pod")} ${left.length === 1 ? "is" : "are"} still on ${node}: ${why}. The node stays cordoned.`;
+  const left = leftOnNode(progress).length;
+  const arrived = progress.arrived.length;
+  const total = left + arrived;
+  let why: string;
+  if (progress.end === "arrived") {
+    why = arrived === 1 ? "it arrived after the review and was not evicted" : "they arrived after the review and were not evicted";
+  } else {
+    why =
+      progress.end === "stopped"
+        ? "the drain was stopped"
+        : progress.end === "timed_out"
+          ? `the drain timed out after ${DRAIN_TIMEOUT_MINUTES} minutes`
+          : left === 1
+            ? "its eviction was refused"
+            : "evictions were refused";
+    if (arrived > 0) why += `, and ${arrived} arrived after the review`;
+  }
+  return `${count(total, "pod")} ${total === 1 ? "is" : "are"} still on ${node}: ${why}. The node stays cordoned.`;
 }
 
 /** The toast of an end, for when the modal is closed; `where` is `elsewhere()`. */
-export function drainToast(progress: DrainProgress, where: string): { message: string; tone: "ok" | "warn" } {
+export function drainToast(
+  progress: DrainProgress,
+  where: string,
+  cluster: string,
+): { message: string; tone: "ok" | "warn" | "err" } {
   const node = progress.node;
+  const refusal = cordonRefusal(progress, cluster);
+  if (refusal !== null) {
+    return { tone: "err", message: `${node}${where} was not cordoned: ${refusal} Nothing was evicted.` };
+  }
   if (progress.end === "drained") {
     return { tone: "ok", message: `${node} drained${where}: ${count(goneCount(progress), "pod")} evicted. It stays cordoned.` };
   }
-  const left = leftOnNode(progress).length;
+  const left = leftOnNode(progress).length + progress.arrived.length;
   return {
     tone: "warn",
     message: `Drain of ${node}${where} not finished: ${count(left, "pod")} ${left === 1 ? "is" : "are"} still there.`,
   };
 }
 
-/** The panel's line for a drain that runs or ended: "Draining: 12 of 18 evicted". */
+/**
+ * The panel's line for a drain that runs or ended: "Draining: 12 of 18
+ * evicted". Neutral while it runs well; warn, with the counts, once a pod is
+ * refused or held back by a budget.
+ */
 export function drainLine(progress: DrainProgress): { text: string; glyph: GlyphState } {
-  const evicted = `${goneCount(progress)} of ${progress.pods.length} evicted`;
-  if (progress.end === null) return { glyph: "warn", text: `Draining: ${evicted}` };
-  if (progress.end === "drained") return { glyph: "ok", text: `Drained: ${evicted}` };
-  return { glyph: "err", text: `Drain not finished: ${count(leftOnNode(progress).length, "pod")} still there` };
+  if (cordonRefusal(progress, "") !== null) return { glyph: "err", text: "Not cordoned: nothing was evicted" };
+  if (progress.end === null) {
+    const troubled = progress.pods.some((p) => p.state === "refused" || p.state === "waiting_for_budget");
+    return { glyph: troubled ? "warn" : "busy", text: `Draining: ${counts(progress)}` };
+  }
+  if (progress.end === "drained") return { glyph: "ok", text: `Drained: ${counts(progress)}` };
+  const left = leftOnNode(progress).length + progress.arrived.length;
+  return { glyph: "err", text: `Drain not finished: ${count(left, "pod")} still there` };
 }

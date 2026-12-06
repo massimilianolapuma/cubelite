@@ -6,18 +6,22 @@
  * namespace switch does not stop it, and its end toast names its cluster when
  * that is not on screen. Closing the modal hides a drain that runs; Drain…
  * or the panel's progress line shows it again. A review never started, or an
- * end already seen, is forgotten when the modal closes. A plan that lands
- * after the modal closed or the review was asked again is dropped.
+ * end already seen (in the modal, or through its toast), is forgotten: Drain…
+ * then starts a fresh review. A plan that lands after the modal closed or the
+ * review was asked again is dropped. After a reload of the window, `reattach`
+ * listens again to every drain the backend runs.
  */
 
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { GlyphState } from "#lib/components/ui/StatusGlyph.svelte";
 import { readOnlyRefusal } from "#lib/access.ts";
 import { errorMessage } from "#lib/errors.ts";
-import { canStartDrain, drainToast, evictTargets } from "#lib/node-maintenance.ts";
-import { drainPlan, startDrain, stopDrain, type DrainPlan, type DrainProgress } from "#lib/tauri.ts";
+import { canStartDrain, drainLine, drainToast, evictTargets } from "#lib/node-maintenance.ts";
+import { drainPlan, listDrains, startDrain, stopDrain, type DrainPlan, type DrainProgress } from "#lib/tauri.ts";
 import { app } from "./app.svelte";
 import { activeClusterRef, elsewhere, onScreen, refKey, type ClusterRef } from "./cluster-ref";
 import { clusterSettings } from "./cluster-settings.svelte";
+import { nodeMaintenance } from "./nodeMaintenance.svelte";
 import { resources } from "./resources.svelte";
 import { toasts } from "./toasts.svelte";
 
@@ -26,6 +30,7 @@ export interface DrainEntry {
   /** The cluster it was reviewed on. */
   on: ClusterRef;
   node: string;
+  /** Null for a drain found again after a reload: its review is gone. */
   plan: DrainPlan | null;
   /** The plan could not be read: the sentence to show. */
   planError: string | null;
@@ -36,8 +41,11 @@ export interface DrainEntry {
   id: string | null;
   /** The run's last progress; null until the first one arrives. */
   progress: DrainProgress | null;
+  /** Null for a drain found again after a reload: its start is not known. */
   startedAt: number | null;
   endedAt: number | null;
+  /** Its end was shown in the modal or toasted: Drain… then starts a fresh review. */
+  endSeen: boolean;
   starting: boolean;
   /** The start was refused (read-only, or by the backend). */
   startError: string | null;
@@ -59,6 +67,7 @@ function fresh(on: ClusterRef, node: string): DrainEntry {
     progress: null,
     startedAt: null,
     endedAt: null,
+    endSeen: false,
     starting: false,
     startError: null,
     stopping: false,
@@ -80,10 +89,16 @@ class DrainsStore {
     return this.shown === null ? null : (this.entries[this.shown] ?? null);
   }
 
-  /** Drain can be pressed in the modal now. */
+  /** Drain can be pressed in the modal now: not while a cordon or an uncordon of the node is being written. */
   get canStart(): boolean {
     const e = this.current;
-    return e !== null && e.id === null && !e.loading && canStartDrain(e.plan, e.confirmed);
+    return (
+      e !== null &&
+      e.id === null &&
+      !e.loading &&
+      !nodeMaintenance.isPending(e.node, e.on) &&
+      canStartDrain(e.plan, e.confirmed)
+    );
   }
 
   /** The drain of `node` on `on`, the active cluster by default: its review or its run. */
@@ -97,17 +112,29 @@ class DrainsStore {
     return on !== null && this.shown === key(on, node);
   }
 
+  /** The panel's line: a drain that runs, or ended with its end not seen yet; null otherwise. */
+  runLine(node: string, on: ClusterRef | null = activeClusterRef()): { text: string; glyph: GlyphState } | null {
+    const e = this.entry(node, on);
+    if (e === null || e.id === null || e.progress === null || e.endSeen) return null;
+    return drainLine(e.progress);
+  }
+
   /**
-   * Show the drain of `node` on `on`: its progress when one runs or ended,
-   * else a new review, its plan read now (§5.4: at most one drain per node).
+   * Show the drain of `node` on `on`: its progress when one runs or its end
+   * is not seen yet, else a new review, its plan read now (§5.4: at most one
+   * drain per node). The one shown already stays as it is.
    */
   open(node: string, on: ClusterRef | null = activeClusterRef()): void {
     if (on === null) return;
     const k = key(on, node);
-    if (this.entries[k]?.id) {
+    if (this.shown === k && this.entries[k] !== undefined) return;
+    const e = this.entries[k];
+    if (e?.id && !e.endSeen) {
       this.shown = k;
+      if (e.progress?.end != null) e.endSeen = true;
       return;
     }
+    if (e !== undefined) this.#forget(k);
     this.entries[k] = fresh(on, node);
     this.shown = k;
     void this.#load(k);
@@ -122,6 +149,7 @@ class DrainsStore {
     if (e.id !== null && e.progress?.end == null) return;
     this.#forget(k);
     this.entries[k] = fresh(e.on, e.node);
+    this.shown = k;
     void this.#load(k);
   }
 
@@ -143,6 +171,15 @@ class DrainsStore {
     if (e.id === null || e.progress?.end != null) this.#forget(k);
   }
 
+  /** Forget the drain of `node` on `on` once it ended (an uncordon from the panel); one that runs stays. */
+  forgetEnded(node: string, on: ClusterRef | null = activeClusterRef()): void {
+    if (on === null) return;
+    const k = key(on, node);
+    const e = this.entries[k];
+    if (e?.progress?.end == null || this.shown === k) return;
+    this.#forget(k);
+  }
+
   /** Start the reviewed drain: it listens to its progress first, then asks the backend. */
   async start(): Promise<void> {
     const k = this.shown;
@@ -161,11 +198,11 @@ class DrainsStore {
     e.startError = null;
     e.startedAt = Date.now();
     try {
-      const unlisten = await listen<DrainProgress>(`drain-progress:${id}`, (event) =>
-        this.#progress(k, id, event.payload),
-      );
-      this.#unlisten.set(k, unlisten);
+      await this.#listen(k, id);
       await startDrain(e.on.kubeconfig, id, e.node, evictTargets(plan), e.on.cluster);
+      // A Stop pressed while the start was on its way: sent now that the backend knows the id.
+      const now = this.entries[k];
+      if (now?.id === id && now.stopping) await stopDrain(id);
     } catch (err) {
       this.#stopListening(k);
       const now = this.entries[k];
@@ -173,6 +210,7 @@ class DrainsStore {
         now.id = null;
         now.startedAt = null;
         now.progress = null;
+        now.stopping = false;
         now.startError = errorMessage(err);
       }
     } finally {
@@ -181,16 +219,61 @@ class DrainsStore {
     }
   }
 
-  /** Stop the drain shown: no new eviction is asked. Allowed on a read-only cluster: it writes nothing. */
+  /**
+   * Stop the drain shown: no new eviction is asked. Allowed on a read-only
+   * cluster: it writes nothing. Pressed while the start is on its way, it is
+   * sent once the start answers.
+   */
   async stop(): Promise<void> {
     const e = this.current;
     if (e === null || e.id === null || e.progress?.end != null || e.stopping) return;
     e.stopping = true;
+    if (e.starting) return;
     try {
       await stopDrain(e.id);
     } catch (err) {
       e.stopping = false;
       toasts.push(`Could not stop the drain of ${e.node}${elsewhere(e.on)}: ${errorMessage(err)}`, "err");
+    }
+  }
+
+  /**
+   * After a reload of the window: every drain the backend runs, or ended a
+   * moment ago, becomes an entry again, listened to. It lists twice, around
+   * the listeners, so an end that came in between is not missed.
+   */
+  async reattach(): Promise<void> {
+    let found;
+    try {
+      found = await listDrains();
+    } catch {
+      return;
+    }
+    const attached: { k: string; id: string }[] = [];
+    for (const d of found) {
+      // A drain with no context cannot be keyed to a cluster.
+      if (d.context === null) continue;
+      const on: ClusterRef = { kubeconfig: d.kubeconfig_path, cluster: d.context };
+      const k = key(on, d.node);
+      if (this.entries[k]?.id) continue;
+      this.entries[k] = { ...fresh(on, d.node), id: d.id, progress: d.progress };
+      if (d.progress?.end != null) {
+        this.entries[k].endedAt = Date.now();
+        continue;
+      }
+      await this.#listen(k, d.id);
+      attached.push({ k, id: d.id });
+    }
+    if (attached.length === 0) return;
+    let again;
+    try {
+      again = await listDrains();
+    } catch {
+      return;
+    }
+    for (const { k, id } of attached) {
+      const latest = again.find((d) => d.id === id)?.progress;
+      if (latest) this.#progress(k, id, latest);
     }
   }
 
@@ -200,6 +283,13 @@ class DrainsStore {
     this.#seq.clear();
     this.entries = {};
     this.shown = null;
+  }
+
+  async #listen(k: string, id: string): Promise<void> {
+    const unlisten = await listen<DrainProgress>(`drain-progress:${id}`, (event) =>
+      this.#progress(k, id, event.payload),
+    );
+    this.#unlisten.set(k, unlisten);
   }
 
   async #load(k: string): Promise<void> {
@@ -233,11 +323,17 @@ class DrainsStore {
     e.stopping = false;
     this.#stopListening(k);
     if (nodesShown) void resources.loadKind("nodes");
-    // The modal shows the end; the toast is for when it is closed.
+    e.endSeen = true;
+    // The modal shows the end; the toast is for when it is closed, and shows it on request.
     if (this.shown !== k || !onScreen(e.on)) {
-      const { message, tone } = drainToast(p, elsewhere(e.on));
-      toasts.push(message, tone);
+      const { message, tone } = drainToast(p, elsewhere(e.on), e.on.cluster);
+      toasts.push(message, tone, { label: "Show", run: () => this.#showEnd(k, id) });
     }
+  }
+
+  /** Show the end of the drain `id` from its toast, while its entry is there. */
+  #showEnd(k: string, id: string): void {
+    if (this.entries[k]?.id === id) this.shown = k;
   }
 
   #stopListening(k: string): void {
