@@ -72,7 +72,7 @@ function dep(overrides: Partial<DeploymentInfo> = {}): DeploymentInfo {
 }
 
 const node = (overrides: Partial<NodeInfo> = {}): NodeInfo =>
-  ({ name: "node-1", status: "Ready", roles: ["worker"], version: "v1.30.2", creation_timestamp: null, ...overrides }) as NodeInfo;
+  ({ name: "node-1", status: "Ready", roles: ["worker"], version: "v1.30.2", creation_timestamp: null, unschedulable: false, taints: [], ...overrides }) as NodeInfo;
 
 const endpoint: PromEndpoint = {
   target: { kind: "in-cluster", namespace: "monitoring", service: "prometheus-operated", port: 9090, https: false },

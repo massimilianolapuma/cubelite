@@ -75,7 +75,7 @@ pub use metrics::{ContainerUsageInfo, NodeCapacityInfo, PodMetricsInfo};
 pub use resources::{
     ConfigMapInfo, ConfigMapKeyInfo, ContainerDetail, CronJobInfo, DeploymentInfo, EventInfo,
     IngressInfo, JobInfo, NamespaceInfo, NodeInfo, PodInfo, PvcInfo, SecretInfo, SecretKeyInfo,
-    ServiceInfo, StatefulSetInfo, WorkloadRef,
+    ServiceInfo, StatefulSetInfo, TaintInfo, WorkloadRef,
 };
 pub use secret_env::{EnvFile, LeftOut, LeftOutKey};
 pub use secrets::{NotOffered, RevealedSecret, SecretValue, MAX_SHOWN_BYTES};

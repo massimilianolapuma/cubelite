@@ -268,8 +268,10 @@ export const STATUS_CHIPS = {
     { key: "ok", label: "Deployed", state: "ok" },
     { key: "neutral", label: "Other", state: "unknown" },
   ],
+  // Keys are `nodeStatusTone`'s: a cordoned Ready node is warn (#664).
   nodes: [
     { key: "err", label: "Not ready", state: "err" },
+    { key: "warn", label: "Cordoned", state: "warn" },
     { key: "ok", label: "Ready", state: "ok" },
   ],
   events: [
