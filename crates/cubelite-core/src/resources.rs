@@ -430,6 +430,21 @@ pub struct NodeInfo {
     pub version: Option<String>,
     /// RFC 3339 creation timestamp, when reported by the API server.
     pub creation_timestamp: Option<String>,
+    /// `spec.unschedulable`: the node is cordoned and takes no new pods.
+    pub unschedulable: bool,
+    /// `spec.taints`, in the order the API server lists them.
+    pub taints: Vec<TaintInfo>,
+}
+
+/// One taint of a node (`spec.taints[]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaintInfo {
+    /// The taint key (e.g. `node.kubernetes.io/unschedulable`).
+    pub key: String,
+    /// The taint value; `None` when absent or empty, as `kubectl` shows it.
+    pub value: Option<String>,
+    /// `NoSchedule`, `PreferNoSchedule` or `NoExecute`.
+    pub effect: String,
 }
 
 /// Lightweight representation of a Kubernetes PersistentVolumeClaim.

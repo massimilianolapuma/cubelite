@@ -6,12 +6,14 @@
 # each gate is kept in a log file whose path is printed at the end. Exits
 # non-zero when any gate failed.
 #
-# Usage: scripts/gates.sh [--no-e2e] [--rust] [--only a,b,c] [repo-root]
+# Usage: scripts/gates.sh [--no-e2e] [--rust] [--only a,b,c] [--port N] [repo-root]
 #   gates: lint types unit design lint-test design-lint e2e
 #          (and, with --rust: rust)
 #   --no-e2e   skip the Playwright suite (the slowest gate)
 #   --rust     also run cargo fmt --check, clippy and the workspace tests
 #   --only     run just the named gates, comma-separated
+#   --port     serve the Playwright suite on port N (default 4173, or E2E_PORT):
+#              a second checkout running at the same time needs its own port
 set -uo pipefail
 
 ROOT=""
@@ -23,7 +25,12 @@ while [ $# -gt 0 ]; do
     --no-e2e) E2E=0 ;;
     --rust) RUST=1 ;;
     --only) ONLY="$2"; shift ;;
-    -h | --help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --port)
+      case "${2:-}" in
+        '' | *[!0-9]*) echo "gates: --port needs a number" >&2; exit 2 ;;
+      esac
+      export E2E_PORT="$2"; shift ;;
+    -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) ROOT="$1" ;;
   esac
   shift
