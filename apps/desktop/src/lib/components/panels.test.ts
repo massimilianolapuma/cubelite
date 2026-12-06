@@ -571,7 +571,7 @@ describe("DeploymentDrawer", () => {
 });
 
 describe("NodeDrawer", () => {
-  const info = { name: "node-1", status: "Ready", roles: ["control-plane"], version: "v1.30.2", creation_timestamp: null };
+  const info = { name: "node-1", status: "Ready", roles: ["control-plane"], version: "v1.30.2", creation_timestamp: null, unschedulable: false, taints: [] };
 
   it("shows the node's status, and a node that is not ready as a failure hero", () => {
     const ready = render(NodeDrawer, { props: { name: "node-1", info, onClose: vi.fn() } });

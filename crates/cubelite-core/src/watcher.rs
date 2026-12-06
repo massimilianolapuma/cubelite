@@ -39,7 +39,7 @@ use crate::resources::{
     ConfigMapInfo, ConfigMapKeyInfo, ContainerInfo, ContainerResourcesInfo, CronJobInfo,
     DeploymentConditionInfo, DeploymentInfo, IngressInfo, JobInfo, NamespaceInfo, NodeInfo,
     PodInfo, PvcInfo, QuantityInfo, ResourcePairInfo, SecretInfo, SecretKeyInfo, ServiceInfo,
-    StatefulSetInfo, TemplateContainerInfo,
+    StatefulSetInfo, TaintInfo, TemplateContainerInfo,
 };
 
 /// Selects which Kubernetes resource type to watch.
@@ -813,12 +813,26 @@ pub(crate) fn node_to_info(n: Node) -> Option<NodeInfo> {
         .status
         .and_then(|s| s.node_info)
         .map(|ni| ni.kubelet_version);
+    let spec = n.spec.unwrap_or_default();
+    let taints = spec
+        .taints
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| TaintInfo {
+            key: t.key,
+            // `kubectl` shows an empty value as no value (`key:effect`).
+            value: t.value.filter(|v| !v.is_empty()),
+            effect: t.effect,
+        })
+        .collect();
     Some(NodeInfo {
         name,
         status: if ready { "Ready" } else { "NotReady" }.to_string(),
         roles,
         version,
         creation_timestamp: creation,
+        unschedulable: spec.unschedulable.unwrap_or(false),
+        taints,
     })
 }
 

@@ -95,7 +95,7 @@ describe("Overview alerts (#530)", () => {
     useContext();
     const pod = { name: "api-0", namespace: "shop" } as PodInfo;
     resources.pods = [pod];
-    resources.nodeInventory = [{ name: "minikube", status: "Ready", roles: [], version: null, creation_timestamp: null }];
+    resources.nodeInventory = [{ name: "minikube", status: "Ready", roles: [], version: null, creation_timestamp: null, unschedulable: false, taints: [] }];
     vi.mocked(prometheusAlerts).mockResolvedValue({
       source: "alerts-api",
       alerts: [

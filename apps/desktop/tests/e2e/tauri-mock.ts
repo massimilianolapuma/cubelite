@@ -1185,7 +1185,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         };
       }
       case "list_nodes":
-        return [{ name: "node-1", status: "NotReady", roles: ["worker"], version: "v1.30.2", creation_timestamp: null }];
+        return [{ name: "node-1", status: "NotReady", roles: ["worker"], version: "v1.30.2", creation_timestamp: null, unschedulable: false, taints: [] }];
       case "list_daemonsets":
         return [{ name: "node-agent", namespace: "default" }];
       case "probe_cluster":
