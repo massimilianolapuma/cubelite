@@ -1206,9 +1206,14 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     const dialog = '[role="dialog"][aria-label="Welcome to CubeLite"]';
     await expect(page.locator(dialog)).toBeVisible();
     for (let step = 0; step < 3; step++) {
-      // The walk passes the app behind the dialog too (the onboarding does not keep
-      // the focus inside it): it counts and checks only what is inside.
-      await ringsIn(page, dialog, `onboarding step ${step + 1}`, 1, 150);
+      // The onboarding keeps the focus inside it (#628): the walk comes back round
+      // to its first control within a few presses, and never leaves it.
+      await ringsIn(page, dialog, `onboarding step ${step + 1}`, 1, 6);
+      for (let press = 1; press <= 4; press++) {
+        await page.keyboard.press("Tab");
+        const inside = await page.locator(dialog).evaluate((el) => el.contains(document.activeElement));
+        expect(inside, `onboarding step ${step + 1}, Tab ${press}`).toBe(true);
+      }
       await page.evaluate((sel) => document.querySelectorAll(`${sel} [data-walked]`).forEach((n) => n.removeAttribute("data-walked")), dialog);
       if (step < 2) await page.locator(dialog).getByRole("button", { name: "Continue" }).click();
     }
