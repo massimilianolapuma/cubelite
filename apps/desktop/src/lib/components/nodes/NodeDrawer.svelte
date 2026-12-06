@@ -6,7 +6,7 @@
 	import FactRows from '#lib/components/ui/FactRows.svelte';
 	import StatCard from '#lib/components/ui/StatCard.svelte';
 	import StatusHero from '#lib/components/ui/StatusHero.svelte';
-	import { nodeHeroLabel, nodeStatusTone, taintText } from '#lib/node-maintenance.ts';
+	import { nodeHeroLabel, nodeHeroReason, nodeStatusTone, taintText } from '#lib/node-maintenance.ts';
 	import { toneGlyph } from '#lib/status.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
@@ -43,7 +43,7 @@
 	<div class="flex flex-col gap-4">
 		{#if info}
 			<!-- A cordoned Ready node is an attention hero: it takes no new pods (#664). -->
-			<StatusHero state={toneGlyph(nodeStatusTone(info))} label={nodeHeroLabel(info)} />
+			<StatusHero state={toneGlyph(nodeStatusTone(info))} label={nodeHeroLabel(info)} reason={nodeHeroReason(info)} />
 		{/if}
 		<div class="grid grid-cols-2 gap-2">
 			<!-- A count only once the pods answered: a zero would read as "no pods". -->

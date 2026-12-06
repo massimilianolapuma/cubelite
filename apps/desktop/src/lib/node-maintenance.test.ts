@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nodeHeroLabel, nodeStatusText, nodeStatusTone, taintText } from "./node-maintenance.ts";
+import { nodeHeroLabel, nodeHeroReason, nodeStatusText, nodeStatusTone, taintText } from "./node-maintenance.ts";
 
 const node = (status: string, unschedulable: boolean) => ({ status, unschedulable });
 
@@ -24,12 +24,16 @@ describe("nodeStatusTone", () => {
   });
 });
 
-describe("nodeHeroLabel", () => {
-  it("says what a cordon means", () => {
+describe("nodeHeroLabel and nodeHeroReason", () => {
+  it("name the cordon in the label and say what it means as the reason", () => {
     expect(nodeHeroLabel(node("Ready", false))).toBe("Ready");
-    expect(nodeHeroLabel(node("Ready", true))).toBe("Ready · cordoned: takes no new pods");
+    expect(nodeHeroLabel(node("Ready", true))).toBe("Ready · cordoned");
     expect(nodeHeroLabel(node("NotReady", false))).toBe("NotReady");
-    expect(nodeHeroLabel(node("NotReady", true))).toBe("NotReady · cordoned: takes no new pods");
+    expect(nodeHeroLabel(node("NotReady", true))).toBe("NotReady · cordoned");
+    expect(nodeHeroReason(node("Ready", false))).toBeUndefined();
+    expect(nodeHeroReason(node("NotReady", false))).toBeUndefined();
+    expect(nodeHeroReason(node("Ready", true))).toBe("Takes no new pods.");
+    expect(nodeHeroReason(node("NotReady", true))).toBe("Takes no new pods.");
   });
 });
 

@@ -593,7 +593,8 @@ describe("NodeDrawer", () => {
   it("says a cordoned node takes no new pods, as an attention hero (#664)", () => {
     render(NodeDrawer, { props: { name: "node-1", info: { ...info, unschedulable: true }, onClose: vi.fn() } });
     expect(hero()).toHaveAttribute("data-hero", "warning");
-    expect(hero()).toHaveTextContent("Ready · cordoned: takes no new pods");
+    expect(within(hero() as HTMLElement).getByText("Ready · cordoned")).toBeInTheDocument();
+    expect(within(hero() as HTMLElement).getByText("Takes no new pods.")).toBeInTheDocument();
   });
 
   it("lists the taints, key=value or the key alone, each with its effect (#664)", () => {

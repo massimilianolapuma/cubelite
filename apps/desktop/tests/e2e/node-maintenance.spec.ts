@@ -47,7 +47,8 @@ test("the panel of a cordoned node says it takes no new pods and lists its taint
   const panel = page.getByRole("dialog", { name: "aks-pool1-1" });
   const hero = panel.locator("[data-hero]");
   await expect(hero).toHaveAttribute("data-hero", "warning");
-  await expect(hero).toHaveText("Ready · cordoned: takes no new pods");
+  await expect(hero.getByText("Ready · cordoned", { exact: true })).toBeVisible();
+  await expect(hero.getByText("Takes no new pods.", { exact: true })).toBeVisible();
   await expect(hero.locator("[data-glyph='warn']")).toHaveCount(1);
 
   const taints = panel.getByRole("list", { name: "Taints" }).getByRole("listitem");

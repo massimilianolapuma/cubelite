@@ -66,7 +66,8 @@ aks-pool1-2     ✕ NotReady                    agent    v1.30.4   41d
 
 ```
 aks-pool1-1                                                      ✕
-◐ Ready · cordoned: takes no new pods
+◐ Ready · cordoned
+  Takes no new pods.
 
 [ Pods in default  4 ]   [ CPU  38% ]
 
@@ -82,7 +83,9 @@ Taints
 Metrics …
 ```
 
-- The hero label is "Ready" or "Ready · cordoned: takes no new pods", with the warn glyph.
+- The hero label is "Ready" or "Ready · cordoned", with the warn glyph; a cordoned node's hero
+  has the reason "Takes no new pods." under it. A cordoned NotReady node reads "NotReady ·
+  cordoned" with the same reason, and stays err.
 - **Taints** is a `PANEL_SECTION` that lists `key=value` (or `key`) in `type-data` and the effect on
   the right. The section is left out when there are none. The taint the cordon adds,
   `node.kubernetes.io/unschedulable`, is listed like the others.

@@ -23,9 +23,14 @@ export function nodeStatusTone(node: NodeState): StatusTone {
   return tone === "ok" && node.unschedulable ? "warn" : tone;
 }
 
-/** The panel's hero: the state, and what a cordon means for the node. */
+/** The panel's hero label: the state, and the cordon when there is one. */
 export function nodeHeroLabel(node: NodeState): string {
-  return node.unschedulable ? `${node.status} · cordoned: takes no new pods` : node.status;
+  return node.unschedulable ? `${node.status} · cordoned` : node.status;
+}
+
+/** The hero's reason under the label: what a cordon means. None without a cordon. */
+export function nodeHeroReason(node: NodeState): string | undefined {
+  return node.unschedulable ? "Takes no new pods." : undefined;
 }
 
 /** A taint as `kubectl` writes it: `key=value`, or the key alone without a value. */
