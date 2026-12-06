@@ -799,7 +799,7 @@ describe("rollout history", () => {
   });
 
   it("compareRevisions sends both revision numbers, the opened one first", async () => {
-    mockedInvoke.mockResolvedValueOnce({ from: 5, to: 7, containers: [], changes: [], other: [] });
+    mockedInvoke.mockResolvedValueOnce({ from: 5, to: 7, containers: [], changes: [], other: [], override_change: null });
     await compareRevisions("/k", "default", "api", 5, 7);
     expect(mockedInvoke).toHaveBeenCalledWith("compare_revisions", {
       kubeconfigPath: "/k",

@@ -43,9 +43,10 @@ const HISTORY: DeploymentHistory = {
   paused: false,
   resource_version: "812",
   without_number: 0,
+  replicas: 2, rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
 };
 
-const COMPARISON: RevisionComparison = { from: 5, to: 7, containers: [], changes: [], other: [] };
+const COMPARISON: RevisionComparison = { from: 5, to: 7, containers: [], changes: [], other: [], override_change: null };
 
 const history = vi.mocked(deploymentHistory);
 const compare = vi.mocked(compareRevisions);

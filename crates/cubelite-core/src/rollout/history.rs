@@ -4,16 +4,19 @@
 
 use k8s_openapi::api::apps::v1::{Deployment, ReplicaSet};
 use k8s_openapi::api::core::v1::PodSpec;
-use kube::api::{Api, ListParams};
+use kube::api::{GetParams, ListParams};
 use kube::core::{Request, Selector};
 use kube::Resource;
 use serde::Deserialize;
 use serde_yaml::Value;
 
 use super::compare::{compare_templates, strip_template_hash};
+use super::mark::override_change;
 use super::{ContainerImage, DeploymentHistory, RevisionComparison, RevisionInfo, RevisionSummary};
-use crate::limits::facts::{api_message, api_status_is};
-use crate::watcher::creation_timestamp;
+use crate::limits::facts::{api_message, api_status_is, rollout_facts};
+use crate::limits::OVERRIDE_ANNOTATION;
+use crate::resources::TemplateContainerInfo;
+use crate::watcher::{creation_timestamp, template_containers};
 use crate::{KubeClient, KubeconfigError};
 
 /// A ReplicaSet's revision number, and the Deployment's current one.
@@ -31,17 +34,32 @@ const NOT_ALLOWED: &str = "Not allowed to list ReplicaSets in this namespace.";
 
 /// One revision as read: the ReplicaSet, and its pod template as YAML in the
 /// API's key order without `pod-template-hash`.
-struct Revision {
-    number: u64,
-    replica_set: ReplicaSet,
-    template: Value,
+pub(super) struct Revision {
+    pub(super) number: u64,
+    pub(super) replica_set: ReplicaSet,
+    pub(super) template: Value,
+}
+
+impl Revision {
+    /// Its containers with their requests and limits, as the override mark reads them.
+    fn containers(&self) -> Vec<TemplateContainerInfo> {
+        self.replica_set
+            .spec
+            .as_ref()
+            .and_then(|s| s.template.as_ref())
+            .and_then(|t| t.spec.as_ref())
+            .map(template_containers)
+            .unwrap_or_default()
+    }
 }
 
 /// The Deployment and its revisions, newest first.
-struct Read {
-    deployment: Deployment,
-    revisions: Vec<Revision>,
-    without_number: u32,
+pub(super) struct Read {
+    pub(super) deployment: Deployment,
+    /// The Deployment's pod template as YAML in the API's key order.
+    pub(super) template: Value,
+    pub(super) revisions: Vec<Revision>,
+    pub(super) without_number: u32,
 }
 
 /// The items of a list answer, whatever they are.
@@ -51,12 +69,12 @@ struct Items<T> {
     items: Vec<T>,
 }
 
-fn client_error(reason: String) -> KubeconfigError {
+pub(super) fn client_error(reason: String) -> KubeconfigError {
     KubeconfigError::ClientError { reason }
 }
 
 /// The annotation `key` of an object's metadata.
-fn annotation<'a>(
+pub(super) fn annotation<'a>(
     meta: &'a k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta,
     key: &str,
 ) -> Option<&'a str> {
@@ -67,19 +85,36 @@ fn annotation<'a>(
 }
 
 /// A revision number as Kubernetes writes it.
-fn number(text: &str) -> Option<u64> {
+pub(super) fn number(text: &str) -> Option<u64> {
     text.trim().parse().ok()
 }
 
 impl KubeClient {
     /// The Deployment and the ReplicaSets its UID controls, numbered.
-    async fn read_revisions(&self, namespace: &str, name: &str) -> Result<Read, KubeconfigError> {
+    pub(super) async fn read_revisions(
+        &self,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Read, KubeconfigError> {
         crate::names::check_object(namespace, name)?;
         let client = self.client();
-        let deployment = Api::<Deployment>::namespaced(client.clone(), namespace)
-            .get(name)
+        // As text too: the template keeps the API's key order in the YAML.
+        let request = Request::new(Deployment::url_path(&(), Some(namespace)))
+            .get(name, &GetParams::default())
+            .map_err(|e| client_error(e.to_string()))?;
+        let text = client
+            .request_text(request)
             .await
             .map_err(|e| client_error(api_message(&e)))?;
+        let deployment: Deployment = serde_json::from_str(&text)
+            .map_err(|e| client_error(format!("The deployment cannot be read: {e}")))?;
+        let raw: Value = serde_json::from_str(&text)
+            .map_err(|e| client_error(format!("The deployment cannot be read: {e}")))?;
+        let template = raw
+            .get("spec")
+            .and_then(|s| s.get("template"))
+            .cloned()
+            .unwrap_or(Value::Null);
         let selector = deployment
             .spec
             .as_ref()
@@ -137,6 +172,7 @@ impl KubeClient {
         revisions.sort_by_key(|r| std::cmp::Reverse(r.number));
         Ok(Read {
             deployment,
+            template,
             revisions,
             without_number,
         })
@@ -157,6 +193,8 @@ impl KubeClient {
         let read = self.read_revisions(namespace, name).await?;
         let current = annotation(&read.deployment.metadata, REVISION).and_then(number);
         let spec = read.deployment.spec.as_ref();
+        // The API defaults an unset replica count to 1.
+        let replicas = spec.and_then(|s| s.replicas).unwrap_or(1);
         let revisions = read
             .revisions
             .iter()
@@ -186,6 +224,8 @@ impl KubeClient {
                 .clone()
                 .unwrap_or_default(),
             without_number: read.without_number,
+            replicas,
+            rollout: rollout_facts(spec.and_then(|s| s.strategy.as_ref()), replicas),
         })
     }
 
@@ -222,6 +262,11 @@ impl KubeClient {
             containers: compared.containers,
             changes: compared.changes,
             other: compared.hunks,
+            override_change: override_change(
+                annotation(&read.deployment.metadata, OVERRIDE_ANNOTATION),
+                &before.containers(),
+                &after.containers(),
+            ),
         })
     }
 }
@@ -284,99 +329,12 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
+    use crate::rollout::fixtures::{
+        api, cluster, deployment, not_controller, replica_set, revision, DEPLOYMENT, REPLICA_SETS,
+        UID,
+    };
     use crate::rollout::{ChangeKind, ContainerImage, DiffOp, FieldChange};
     use crate::test_support::{mock_client, requests, Seen};
-
-    const UID: &str = "uid-api-2";
-    const DEPLOYMENT: &str = "/apis/apps/v1/namespaces/default/deployments/api";
-    const REPLICA_SETS: &str = "/apis/apps/v1/namespaces/default/replicasets";
-
-    fn deployment(revision: Option<&str>, spec: Value) -> Value {
-        let mut annotations = serde_json::Map::new();
-        if let Some(r) = revision {
-            annotations.insert(REVISION.into(), json!(r));
-        }
-        let mut spec_full = json!({
-            "replicas": 3,
-            "selector": { "matchLabels": { "app": "api" } },
-            "template": { "metadata": { "labels": { "app": "api" } }, "spec": { "containers": [] } }
-        });
-        if let (Some(base), Some(extra)) = (spec_full.as_object_mut(), spec.as_object()) {
-            for (k, v) in extra {
-                base.insert(k.clone(), v.clone());
-            }
-        }
-        json!({
-            "metadata": {
-                "name": "api", "namespace": "default", "uid": UID,
-                "resourceVersion": "812", "annotations": annotations
-            },
-            "spec": spec_full
-        })
-    }
-
-    /// A ReplicaSet of `owner` with these annotations and containers.
-    fn replica_set(
-        name: &str,
-        owner: &str,
-        annotations: Value,
-        containers: Value,
-        replicas: i32,
-    ) -> Value {
-        let hash = name.rsplit('-').next().unwrap_or("h");
-        json!({
-            "metadata": {
-                "name": name, "namespace": "default",
-                "creationTimestamp": "2026-12-01T10:00:00Z",
-                "annotations": annotations,
-                "labels": { "app": "api", "pod-template-hash": hash },
-                "ownerReferences": [{
-                    "apiVersion": "apps/v1", "kind": "Deployment", "name": "api",
-                    "uid": owner, "controller": true
-                }]
-            },
-            "spec": {
-                "replicas": replicas,
-                "selector": { "matchLabels": { "app": "api", "pod-template-hash": hash } },
-                "template": {
-                    "metadata": { "labels": { "app": "api", "pod-template-hash": hash } },
-                    "spec": { "containers": containers }
-                }
-            },
-            "status": { "replicas": replicas, "readyReplicas": replicas }
-        })
-    }
-
-    fn api(image: &str) -> Value {
-        json!([{ "name": "api", "image": image }])
-    }
-
-    fn revision(number: &str) -> Value {
-        json!({ REVISION: number })
-    }
-
-    /// Revisions 2 to 4 of api, 4 current; revision 1 of a deleted namesake;
-    /// a ReplicaSet whose controller is someone else; one without a number.
-    fn cluster() -> Vec<Value> {
-        vec![
-            replica_set("api-a2", UID, revision("2"), api("ghcr.io/x/api:2.1.3"), 0),
-            replica_set(
-                "api-a4",
-                UID,
-                json!({ REVISION: "4", CHANGE_CAUSE: "bump api", REVISION_HISTORY: "1,3" }),
-                api("ghcr.io/x/api:2.1.5"),
-                3,
-            ),
-            replica_set("api-a3", UID, revision("3"), api("ghcr.io/x/api:2.1.4"), 1),
-            replica_set("api-old", "uid-api-1", revision("9"), api("old"), 0),
-            replica_set("api-nonum", UID, json!({ REVISION: "x" }), api("n"), 0),
-        ]
-    }
-
-    fn not_controller(mut rs: Value) -> Value {
-        rs["metadata"]["ownerReferences"][0]["controller"] = json!(false);
-        rs
-    }
 
     fn client_with(
         deployment: Value,
@@ -496,6 +454,77 @@ mod tests {
         assert_eq!(h.revisions[1].change_cause, None);
         assert_eq!(h.revisions[1].earlier_numbers, Vec::<u64>::new());
         assert_eq!(h.revisions[1].replicas, 1);
+    }
+
+    #[tokio::test]
+    async fn the_history_says_how_many_pods_a_rollout_replaces_and_how() {
+        let h = history(
+            deployment(
+                Some("4"),
+                json!({
+                    "replicas": 6,
+                    "strategy": { "type": "RollingUpdate", "rollingUpdate": { "maxSurge": "50%", "maxUnavailable": 1 } }
+                }),
+            ),
+            cluster(),
+        )
+        .await;
+        assert_eq!(h.replicas, 6);
+        assert_eq!(
+            h.rollout,
+            crate::limits::RolloutFacts {
+                recreate: false,
+                max_surge: 3,
+                max_unavailable: 1
+            }
+        );
+        let recreate = history(
+            deployment(
+                Some("4"),
+                json!({ "replicas": null, "strategy": { "type": "Recreate" } }),
+            ),
+            cluster(),
+        )
+        .await;
+        // The API defaults an unset count to 1.
+        assert_eq!(recreate.replicas, 1);
+        assert!(recreate.rollout.recreate);
+    }
+
+    #[tokio::test]
+    async fn compare_says_what_going_to_the_revision_does_to_the_override_mark() {
+        let resources = |memory: &str| json!([{ "name": "api", "image": "a", "resources": { "limits": { "memory": memory } } }]);
+        let texts = |memory: &str| json!({ "cpu": { "request": null, "limit": null }, "memory": { "request": null, "limit": memory } });
+        let mark = json!({ "v": 1, "at": "2026-12-01T10:00:00Z", "containers": {
+            "api": { "original": texts("512Mi"), "applied": texts("768Mi") }
+        } })
+        .to_string();
+        let mut d = deployment(Some("4"), json!({}));
+        d["metadata"]["annotations"]["cubelite.app/resources-override"] = json!(mark);
+        let sets = vec![
+            replica_set("api-a3", UID, revision("3"), resources("512Mi"), 0),
+            replica_set("api-a4", UID, revision("4"), resources("768Mi"), 3),
+        ];
+        let (client, server) = client_with(d, sets, 200);
+        let back = client
+            .compare_revisions("default", "api", 4, 3)
+            .await
+            .expect("compared");
+        let forth = client
+            .compare_revisions("default", "api", 3, 4)
+            .await
+            .expect("compared");
+        let same = client
+            .compare_revisions("default", "api", 4, 4)
+            .await
+            .expect("compared");
+        requests(client, server).await;
+        let change = back.override_change.expect("the mark stops applying");
+        assert!(!change.applies);
+        assert_eq!(change.fields.len(), 1);
+        assert_eq!(change.fields[0].value.as_deref(), Some("512Mi"));
+        assert!(forth.override_change.expect("it applies again").applies);
+        assert_eq!(same.override_change, None);
     }
 
     #[tokio::test]

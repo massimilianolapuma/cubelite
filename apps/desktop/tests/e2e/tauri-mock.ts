@@ -317,6 +317,7 @@ export const API_HISTORY: DeploymentHistory = {
   paused: false,
   resource_version: "812",
   without_number: 0,
+  replicas: 2, rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
 };
 
 /** An environment variable whose name is longer than the comparison's label column. */
@@ -337,6 +338,7 @@ export const API_COMPARISONS: Record<string, RevisionComparison> = {
     from: 5,
     to: 7,
     containers: API_CONTAINERS,
+    override_change: null,
     changes: [
       workerImage("2.0.9", "2.1"),
       fieldChange({ kind: "env", label: "Env WORKERS", after: "8" }),
@@ -362,6 +364,7 @@ export const API_COMPARISONS: Record<string, RevisionComparison> = {
     from: 6,
     to: 7,
     containers: API_CONTAINERS,
+    override_change: null,
     changes: [workerImage("2.0.9", "2.1")],
     other: [],
   },
@@ -1294,7 +1297,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         for (const n of [args.from, args.to]) {
           if (!kept.includes(n)) throw new Error("Revision " + n + " is no longer kept: Kubernetes deleted its ReplicaSet.");
         }
-        return { from: args.from, to: args.to, containers: [{ name: "worker", init: false }, { name: "envoy", init: true }], changes: [], other: [] };
+        return { from: args.from, to: args.to, containers: [{ name: "worker", init: false }, { name: "envoy", init: true }], changes: [], other: [], override_change: null };
       }
       case "resource_facts":
         return JSON.parse(JSON.stringify(factsOf(args.namespace, args.name)));

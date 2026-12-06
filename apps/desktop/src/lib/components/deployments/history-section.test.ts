@@ -105,11 +105,13 @@ const SEVEN: DeploymentHistory = {
   paused: false,
   resource_version: "812",
   without_number: 0,
+  replicas: 2, rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
 };
 
 const COMPARISON: RevisionComparison = {
   from: 5,
   to: 7,
+  override_change: null,
   containers: [
     { name: "api", init: false },
     { name: "envoy", init: false },
@@ -369,7 +371,7 @@ describe("RevisionModal: the comparison of a revision", () => {
   });
 
   it("says when the two templates are the same", async () => {
-    await open(5, { ...COMPARISON, changes: [], other: [] });
+    await open(5, { ...COMPARISON, changes: [], other: [], override_change: null });
     const dialog = screen.getByRole("dialog", { name: "Revision 5 · api" });
     expect(dialog).toHaveTextContent("Revision 5 has the same pod template as the current one.");
     expect(within(dialog).queryByRole("list", { name: "Changes" })).toBeNull();

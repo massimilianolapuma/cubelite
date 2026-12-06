@@ -38,7 +38,7 @@ function revision(n: number, overrides: Partial<RevisionInfo> = {}): RevisionInf
 }
 
 function history(revisions: RevisionInfo[], overrides: Partial<DeploymentHistory> = {}): DeploymentHistory {
-  return { revisions, history_limit: 10, paused: false, resource_version: "812", without_number: 0, ...overrides };
+  return { revisions, history_limit: 10, paused: false, resource_version: "812", without_number: 0, replicas: 2, rollout: { recreate: false, max_surge: 1, max_unavailable: 0 }, ...overrides };
 }
 
 describe("imageChangeText", () => {
@@ -314,6 +314,7 @@ describe("comparisonRows", () => {
     const comparison: RevisionComparison = {
       from: 5,
       to: 7,
+      override_change: null,
       containers: [
         { name: "api", init: false },
         { name: "envoy", init: false },

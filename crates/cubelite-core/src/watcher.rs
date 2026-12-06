@@ -685,7 +685,7 @@ pub(crate) fn deployment_to_info(d: Deployment) -> Option<DeploymentInfo> {
 /// regular containers in spec order, then the native sidecars (init
 /// containers with `restartPolicy: Always`). Plain init containers are left
 /// out: they do not run beside the workload.
-fn template_containers(spec: &PodSpec) -> Vec<TemplateContainerInfo> {
+pub(crate) fn template_containers(spec: &PodSpec) -> Vec<TemplateContainerInfo> {
     let template = |c: &Container, sidecar: bool| TemplateContainerInfo {
         name: c.name.clone(),
         image: c.image.clone(),

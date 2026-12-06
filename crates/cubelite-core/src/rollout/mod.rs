@@ -6,14 +6,24 @@
 //! |---|---|
 //! | `compare` | Pure: two pod templates as field changes and YAML hunks |
 //! | `history` | `KubeClient::deployment_history`, `KubeClient::compare_revisions`: the reads |
+//! | `mark` | Pure: what moving to another template does to the override mark of #650 |
+//! | `rollback` | `KubeClient::rollback_deployment`: the write back to an earlier revision |
 
 mod compare;
+#[cfg(test)]
+pub(crate) mod fixtures;
 mod history;
+mod mark;
+mod rollback;
 
 use serde::{Deserialize, Serialize};
 
+use crate::limits::{ResourceField, ResourceName, RolloutFacts};
+
 pub use compare::{compare_templates, strip_template_hash, Compared, TEMPLATE_HASH_LABEL};
 pub use history::{CHANGE_CAUSE, REVISION, REVISION_HISTORY};
+pub use mark::override_change;
+pub use rollback::{rollback_patch, RollbackError};
 
 /// One image of a revision's pod template.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +151,61 @@ pub struct DeploymentHistory {
     pub resource_version: String,
     /// ReplicaSets it controls without a readable revision number: not listed.
     pub without_number: u32,
+    /// `spec.replicas`, 1 when unset: the pods a rollback replaces.
+    pub replicas: i32,
+    /// How the Deployment rolls out, its counts resolved against `replicas`.
+    pub rollout: RolloutFacts,
+}
+
+/// What the override mark of the resources editor (#650) records CubeLite
+/// did to one request or limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverrideEdit {
+    Raised,
+    Lowered,
+    /// The value was not set before.
+    Set,
+    /// CubeLite removed the value.
+    Removed,
+    /// Neither amount reads: another text.
+    Changed,
+}
+
+/// One request or limit the mark lists as changed by CubeLite, whose value
+/// differs between the two templates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverrideField {
+    pub container: String,
+    pub resource: ResourceName,
+    pub field: ResourceField,
+    /// Its value with the `to` template; `None` is not set.
+    pub value: Option<String>,
+    /// What CubeLite did to it.
+    pub edit: OverrideEdit,
+}
+
+/// What moving the Deployment from the `from` template to the `to` one does
+/// to its override mark (spec §6): it stops applying, or applies again.
+/// Nothing when the mark applies with both, or with neither.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverrideChange {
+    /// The mark applies with the `to` template (again); false: it no longer applies.
+    pub applies: bool,
+    /// The values CubeLite changed that move, in the mark's order; empty when
+    /// only a value CubeLite left alone moves.
+    pub fields: Vec<OverrideField>,
+}
+
+/// A rollback written, or checked by a dry run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollbackOutcome {
+    /// The revision rolled back to.
+    pub revision: u64,
+    /// The number it takes once the controller picks it up: one above the
+    /// highest kept.
+    pub new_revision: u64,
+    pub dry_run: bool,
 }
 
 /// Two revisions compared, `from` (left of the arrow) to `to`.
@@ -154,4 +219,6 @@ pub struct RevisionComparison {
     /// Every other difference of the pod template, `pod-template-hash` and
     /// the fields of `changes` left out.
     pub other: Vec<DiffHunk>,
+    /// What going from `from` to `to` does to the Deployment's override mark.
+    pub override_change: Option<OverrideChange>,
 }

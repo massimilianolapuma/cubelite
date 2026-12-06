@@ -1085,7 +1085,27 @@ export type DeploymentHistory = {
   resource_version: string;
   /** ReplicaSets it controls without a readable revision number: not listed. */
   without_number: number;
+  /** `spec.replicas`, 1 when unset: the pods a rollback replaces. */
+  replicas: number;
+  /** How it rolls out, its counts resolved against `replicas`. */
+  rollout: RolloutFacts;
 };
+/** What the override mark (#650) records CubeLite did to a request or limit. */
+export type OverrideEdit = "raised" | "lowered" | "set" | "removed" | "changed";
+/** A request or limit CubeLite changed that moves between the two templates; `value` is the `to` side's, null not set. */
+export type OverrideField = {
+  container: string;
+  resource: ResourceName;
+  field: ResourceField;
+  value: string | null;
+  edit: OverrideEdit;
+};
+/**
+ * What going from the `from` template to the `to` one does to the override
+ * mark: it applies again (`applies`), or no longer does. `fields` is empty when
+ * only a value CubeLite left alone moves.
+ */
+export type OverrideChange = { applies: boolean; fields: OverrideField[] };
 /** Revision `from` (left of each arrow) compared with `to`. */
 export type RevisionComparison = {
   from: number;
@@ -1095,6 +1115,8 @@ export type RevisionComparison = {
   changes: FieldChange[];
   /** Every other difference of the pod template, `pod-template-hash` left out. */
   other: DiffHunk[];
+  /** What going from `from` to `to` does to the deployment's override mark; null for nothing. */
+  override_change: OverrideChange | null;
 };
 
 /** The revisions of a deployment, newest first. Rejects with a message ready to show. */

@@ -18,7 +18,7 @@ use crate::resources::TemplateContainerInfo;
 use crate::{KubeClient, KubeconfigError};
 
 /// The field manager of every write of this feature.
-const FIELD_MANAGER: &str = "cubelite";
+pub(crate) const FIELD_MANAGER: &str = "cubelite";
 
 const UNDERNEATH: &str =
     "The deployment's resources changed since you opened this. Reopen and try again.";
@@ -185,7 +185,7 @@ fn rbac_refusal(error: &kube::Error) -> bool {
 }
 
 /// A write the API refused, as the sentence to show.
-fn write_error(error: &kube::Error) -> KubeconfigError {
+pub(crate) fn write_error(error: &kube::Error) -> KubeconfigError {
     if api_status_is(error, 403, "Forbidden") && rbac_refusal(error) {
         refused(NOT_ALLOWED)
     } else if api_status_is(error, 409, "Conflict") {

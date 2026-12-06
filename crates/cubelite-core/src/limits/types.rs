@@ -340,7 +340,7 @@ impl<T> Fact<T> {
 }
 
 /// How the Deployment rolls out, its counts already resolved.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RolloutFacts {
     /// Strategy `Recreate`: every old pod stops before a new one starts.
     pub recreate: bool,

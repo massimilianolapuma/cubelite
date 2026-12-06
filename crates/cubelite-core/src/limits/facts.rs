@@ -426,7 +426,7 @@ fn scaled(value: Option<&IntOrString>, replicas: i32, round_up: bool) -> i32 {
 }
 
 /// How the Deployment rolls out, its counts resolved against the replicas.
-fn rollout_facts(strategy: Option<&DeploymentStrategy>, replicas: i32) -> RolloutFacts {
+pub(crate) fn rollout_facts(strategy: Option<&DeploymentStrategy>, replicas: i32) -> RolloutFacts {
     if strategy.and_then(|s| s.type_.as_deref()) == Some("Recreate") {
         return RolloutFacts {
             recreate: true,
