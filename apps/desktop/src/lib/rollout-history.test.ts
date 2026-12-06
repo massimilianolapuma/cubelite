@@ -413,7 +413,7 @@ describe("the rollback (#663 §3.2, §3.3)", () => {
     const h = history([revision(7, { current: true }), revision(6), revision(5)]);
     expect(nextRevision(h)).toBe(8);
     expect(newRevisionSentence(5, 8)).toBe("Revision 5 becomes revision 8, the current one.");
-    expect(rollbackTitle("api", 5)).toBe("Roll back · api to revision 5");
+    expect(rollbackTitle("api", 5)).toBe("Roll back to revision 5 · api");
   });
 
   it("counts the YAML differences it does not repeat", () => {
@@ -500,7 +500,8 @@ describe("the rollback (#663 §3.2, §3.3)", () => {
     );
   });
 
-  it("names the cluster in the toast, and the number the revision takes", () => {
-    expect(rollbackToast("api", 5, "prod-aks", 8)).toBe("api rolled back to revision 5 on prod-aks (now revision 8)");
+  it("names the cluster in the toast only when it is not on screen, and the number the revision takes", () => {
+    expect(rollbackToast("api", 5, "", 8)).toBe("api rolled back to revision 5 (now revision 8)");
+    expect(rollbackToast("api", 5, " on prod-aks", 8)).toBe("api rolled back to revision 5 on prod-aks (now revision 8)");
   });
 });

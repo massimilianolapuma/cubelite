@@ -158,6 +158,23 @@ describe("Button", () => {
     expect(onclick).toHaveBeenCalledOnce();
   });
 
+  it("unavailable stays focusable, keeps the caller's description and ignores presses", async () => {
+    const onclick = vi.fn();
+    render(Button, {
+      props: { unavailable: true, "aria-describedby": "dry-run", onclick, children: text("Roll back") },
+    });
+    const button = screen.getByRole("button", { name: "Roll back" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveAttribute("aria-describedby", "dry-run");
+    expect(button).not.toHaveAttribute("title");
+    expect(button.className).toContain("aria-disabled:opacity-45");
+    await fireEvent.click(button);
+    expect(onclick).not.toHaveBeenCalled();
+    button.focus();
+    expect(button).toHaveFocus();
+  });
+
   it("is disabled without being busy", () => {
     render(Button, { props: { disabled: true, children: text("Scale") } });
     const button = screen.getByRole("button", { name: "Scale" });

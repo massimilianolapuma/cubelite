@@ -453,15 +453,18 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
     from: 7,
     to: 5,
     changes: [image("2.1.7", "2.1.5")],
+    other_fields: 2,
     override_change: {
       applies: false,
       fields: [{ container: "api", resource: "memory", field: "limit", value: "512Mi", edit: "raised" }],
     },
   };
   const CHANGED = { kind: "changed", message: "The deployment changed while you were reviewing. Check the changes again." };
+  const TITLE = "Roll back to revision 5 · api";
+  const dryRun = { revision: 5, new_revision: 8, dry_run: true };
 
   async function open(h: DeploymentHistory = SEVEN, deployment: DeploymentInfo = dep()) {
-    history.mockResolvedValueOnce(h);
+    history.mockResolvedValue(h);
     compare.mockResolvedValueOnce(COMPARISON);
     render(DeploymentDrawer, { props: { deployment, onClose: vi.fn() } });
     await settle();
@@ -472,22 +475,28 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
 
   async function review(deployment: DeploymentInfo = dep(), back: RevisionComparison = BACK) {
     const dialog = await open(SEVEN, deployment);
-    compare.mockResolvedValueOnce(back);
-    rollback.mockResolvedValueOnce({ revision: 5, new_revision: 8, dry_run: true });
+    compare.mockResolvedValue(back);
+    rollback.mockResolvedValueOnce(dryRun);
     await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back to revision 5" }));
-    await settle();
-    await settle();
-    return screen.getByRole("dialog", { name: "Roll back · api to revision 5" });
+    await waitFor(() => expect(screen.getByRole("dialog", { name: TITLE })).toHaveTextContent("The cluster accepts this change."));
+    return screen.getByRole("dialog", { name: TITLE });
   }
 
   const description = (button: HTMLElement) =>
-    document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
+    (button.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .join(" ")
+      .trim();
+  const rollBack = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Roll back", exact: true } as never);
 
-  it("says why the button is off on a paused deployment", async () => {
+  it("says why the button is off on a paused deployment, on the button and in the body", async () => {
     const dialog = await open({ ...SEVEN, paused: true });
     const button = within(dialog).getByRole("button", { name: "Roll back to revision 5" });
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(description(button)).toBe("The deployment is paused. Resume it before rolling back.");
+    expect(within(dialog).getByTestId("rollback-paused")).toHaveTextContent("The deployment is paused. Resume it before rolling back.");
+    expect(within(dialog).getByTestId("rollback-paused")).toBeVisible();
     await fireEvent.click(button);
     await settle();
     expect(rollback).not.toHaveBeenCalled();
@@ -501,9 +510,24 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
     expect(description(button)).toBe("prod-aks is read-only");
   });
 
+  it("keeps the footer in place while the comparison loads: Close as text, the primary there and off", async () => {
+    history.mockResolvedValue(SEVEN);
+    compare.mockReturnValueOnce(new Promise(() => {}));
+    render(DeploymentDrawer, { props: { deployment: dep(), onClose: vi.fn() } });
+    await settle();
+    await fireEvent.click(row(5)!);
+    await settle();
+    const dialog = screen.getByRole("dialog", { name: "Revision 5 · api" });
+    const button = within(dialog).getByRole("button", { name: "Roll back to revision 5" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    const close = within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!;
+    expect(close).toHaveAttribute("data-variant", "text");
+  });
+
   it("reviews the change in the rollback's direction and says what happens", async () => {
     const dialog = await review(
       dep({
+        replicas: 3,
         manager: { kind: "argo_cd", release: null },
         updated_replicas: 1,
         total_replicas: 4,
@@ -512,24 +536,34 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
     );
     expect(compare).toHaveBeenLastCalledWith("/k", "default", "api", 7, 5, "prod-aks");
     expect(rollback).toHaveBeenCalledWith("/k", "default", "api", 5, 3, true, "prod-aks");
+    // The namespace and the cluster stay in view, as in the resources editor's review.
+    expect(within(dialog).getByTestId("revision-context")).toHaveTextContent("default · prod-aks");
     const changes = within(dialog).getByRole("list", { name: "Changes" });
     expect(within(changes).getAllByRole("listitem")[0]).toHaveTextContent("api Image ghcr.io/x/api:2.1.7 → ghcr.io/x/api:2.1.5");
-    expect(dialog).toHaveTextContent("(and 1 other difference in the pod template)");
-    expect(within(dialog).queryByRole("region", { name: "Other differences in the pod template" })).toBeNull();
-    await fireEvent.click(within(dialog).getByRole("button", { name: "Show" }));
-    expect(within(dialog).getByRole("region", { name: "Other differences in the pod template" })).toBeInTheDocument();
+    // Counted as fields, as the history's summary counts them.
+    expect(dialog).toHaveTextContent("(and 2 other differences in the pod template)");
+    const show = within(dialog).getByRole("button", { name: "Show the other differences in the pod template" });
+    expect(show).toHaveAttribute("aria-expanded", "false");
+    const controlled = document.getElementById(show.getAttribute("aria-controls")!)!;
+    expect(controlled).not.toBeVisible();
+    await fireEvent.click(show);
+    expect(show).toHaveAttribute("aria-expanded", "true");
+    expect(show).toHaveAccessibleName("Hide the other differences in the pod template");
+    expect(within(dialog).getByRole("region", { name: "Other differences in the pod template" })).toBe(controlled);
+    expect(controlled).toBeVisible();
 
     const happens = within(within(dialog).getByRole("list", { name: "What happens" })).getAllByRole("listitem");
     expect(happens.map((l) => l.textContent?.replace("•", "").trim())).toEqual([
-      "The deployment rolls out: 2 pods are replaced (RollingUpdate, 1 at a time).",
+      // The live deployment's replicas, not the history's.
+      "The deployment rolls out: 3 pods are replaced (RollingUpdate, 1 at a time).",
       "Revision 5 becomes revision 8, the current one.",
       "Argo CD manages this workload. If self-heal is on, it will put the current revision back at its next sync.",
       "A rollout is in progress (1 of 3 pods updated). Rolling back replaces it.",
       "Memory limit goes back to 512Mi, which CubeLite had raised: the override mark no longer applies.",
     ]);
     const pinned = within(dialog).getByRole("region", { name: "Dry run" });
-    expect(pinned).toHaveTextContent("The cluster accepts this change.");
-    expect(within(dialog).getByRole("button", { name: "Roll back" })).not.toBeDisabled();
+    expect(within(pinned).getByRole("status")).toHaveTextContent("The cluster accepts this change.");
+    expect(rollBack(dialog)).not.toHaveAttribute("aria-disabled");
   });
 
   it("says nothing of a rollout or of the mark when there is none", async () => {
@@ -541,44 +575,94 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
     );
   });
 
-  it("rolls back, closes, and says so with the cluster and the new number", async () => {
+  it("keeps one status for the dry run, and Roll back focusable and described by it until it can be pressed", async () => {
+    const dialog = await open();
+    compare.mockResolvedValue(BACK);
+    let answer!: (o: typeof dryRun) => void;
+    rollback.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back to revision 5" }));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: TITLE })).toHaveTextContent("Checking with the cluster…"));
+    const step = screen.getByRole("dialog", { name: TITLE });
+    const status = within(within(step).getByRole("region", { name: "Dry run" })).getByRole("status");
+    const button = rollBack(step);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).not.toBeDisabled();
+    expect(button.getAttribute("aria-describedby")).toBe(status.id);
+    answer(dryRun);
+    await waitFor(() => expect(status).toHaveTextContent("The cluster accepts this change."));
+    // The same element: only its contents change.
+    expect(within(within(step).getByRole("region", { name: "Dry run" })).getByRole("status")).toBe(status);
+    expect(button).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("keeps Roll back off when the review's changes could not be read", async () => {
+    const dialog = await open();
+    compare.mockRejectedValueOnce("Revision 5 is no longer kept: Kubernetes deleted its ReplicaSet.");
+    rollback.mockResolvedValueOnce(dryRun);
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back to revision 5" }));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: TITLE })).toHaveTextContent("Revision 5 is no longer kept"));
+    const step = screen.getByRole("dialog", { name: TITLE });
+    expect(rollBack(step)).toHaveAttribute("aria-disabled", "true");
+    await fireEvent.click(rollBack(step));
+    await settle();
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it("rolls back, closes, says so, and puts the focus on the revision it became", async () => {
     const dialog = await review();
     rollback.mockResolvedValueOnce({ revision: 5, new_revision: 8, dry_run: false });
-    history.mockResolvedValueOnce(SEVEN);
-    await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
-    await settle();
+    const eight: DeploymentHistory = {
+      ...SEVEN,
+      revisions: [revision(8, { current: true, earlier_numbers: [5] }), ...SEVEN.revisions.filter((r) => r.revision !== 5).map((r) => ({ ...r, current: false }))],
+    };
+    history.mockResolvedValue(eight);
+    await fireEvent.click(rollBack(dialog));
     await settle();
     expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, 3, false, "prod-aks");
-    expect(screen.queryByRole("dialog", { name: /Roll back · api/ })).toBeNull();
-    expect(toasts.items.map((t) => t.message)).toEqual(["api rolled back to revision 5 on prod-aks (now revision 8)"]);
-    expect(history).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog", { name: TITLE })).toBeNull();
+    expect(toasts.items.map((t) => t.message)).toEqual(["api rolled back to revision 5 (now revision 8)"]);
+    await waitFor(() => expect(row(8)).toHaveFocus());
   });
 
   it("shows the cluster's refusal of the dry run in its words, Roll back off", async () => {
     const dialog = await open();
-    compare.mockResolvedValueOnce(BACK);
+    compare.mockResolvedValue(BACK);
     rollback.mockRejectedValueOnce({ kind: "failed", message: 'admission webhook "policy" denied the request: images must be signed' });
     await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back to revision 5" }));
-    await settle();
-    await settle();
-    const step = screen.getByRole("dialog", { name: "Roll back · api to revision 5" });
-    expect(within(step).getByRole("alert")).toHaveTextContent("images must be signed");
-    expect(within(step).getByRole("button", { name: "Roll back" })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole("dialog", { name: TITLE })).toHaveTextContent("images must be signed"));
+    const step = screen.getByRole("dialog", { name: TITLE });
+    expect(within(within(step).getByRole("region", { name: "Dry run" })).getByRole("status")).toHaveTextContent(
+      "images must be signed",
+    );
+    expect(rollBack(step)).toHaveAttribute("aria-disabled", "true");
   });
 
-  it("builds the review again when the deployment changed, and says so", async () => {
+  it("builds the review again when the deployment changed, says so beside the button, and takes the focus to the title", async () => {
     const dialog = await review();
-    compare.mockResolvedValueOnce(BACK);
-    rollback.mockRejectedValueOnce(CHANGED).mockResolvedValueOnce({ revision: 5, new_revision: 8, dry_run: true });
-    history.mockResolvedValueOnce({ ...SEVEN, resource_version: "815", generation: 4 });
-    await fireEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
-    await settle();
-    await settle();
-    await settle();
-    const step = screen.getByRole("dialog", { name: "Roll back · api to revision 5" });
-    expect(step).toHaveTextContent("The deployment changed while you were reviewing. Check the changes again.");
-    expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, 4, true, "prod-aks");
+    rollback.mockRejectedValueOnce(CHANGED).mockResolvedValueOnce(dryRun);
+    history.mockResolvedValue({ ...SEVEN, resource_version: "815", generation: 4 });
+    const button = rollBack(dialog);
+    button.focus();
+    await fireEvent.click(button);
+    await waitFor(() => expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, 4, true, "prod-aks"));
+    const step = screen.getByRole("dialog", { name: TITLE });
+    const pinned = within(step).getByRole("region", { name: "Dry run" });
+    await waitFor(() =>
+      expect(pinned).toHaveTextContent("The deployment changed while you were reviewing. Check the changes again."),
+    );
+    await waitFor(() => expect(within(step).getByRole("heading", { name: TITLE })).toHaveFocus());
     expect(toasts.items).toEqual([]);
+  });
+
+  it("changed again: Try again builds the review once more", async () => {
+    const dialog = await review();
+    rollback.mockRejectedValueOnce(CHANGED).mockRejectedValueOnce(CHANGED).mockRejectedValueOnce(CHANGED);
+    await fireEvent.click(rollBack(dialog));
+    const step = screen.getByRole("dialog", { name: TITLE });
+    const retry = await within(step).findByRole("button", { name: "Try again" });
+    rollback.mockResolvedValueOnce(dryRun);
+    await fireEvent.click(retry);
+    await waitFor(() => expect(rollBack(step)).not.toHaveAttribute("aria-disabled"));
   });
 
   it("Back returns to the comparison", async () => {

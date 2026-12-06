@@ -6,6 +6,7 @@
 	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 	import { rolloutSentence } from '#lib/resource-editor.ts';
 	import {
+		PAUSED_REASON,
 		comparedWithLine,
 		comparisonRows,
 		exactTime,
@@ -23,7 +24,7 @@
 	} from '#lib/rollout-history.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
 	import { rolloutHistory } from '#lib/stores/rolloutHistory.svelte.ts';
-	import type { DeploymentInfo, DiffHunk } from '#lib/tauri.ts';
+	import type { DeploymentInfo, DiffLine } from '#lib/tauri.ts';
 	import { PANEL_CARD, PANEL_SECTION } from '#lib/ui-classes.ts';
 
 	// The comparison a History row opens (#663 §3.2): the revision opened, left
@@ -48,13 +49,16 @@
 			? rollbackTitle(subject?.name ?? '', target?.opened ?? 0)
 			: `Revision ${target?.opened ?? ''} · ${subject?.name ?? ''}`
 	);
-	// The time carries the exact one as its title.
+	// The time carries the exact one as its title. The review keeps the
+	// namespace and the cluster, as the resources editor's does.
 	const context = $derived(
 		[
 			{ text: subject?.namespace ?? '' },
 			{ text: store.cluster ?? '' },
-			opened === null ? { text: '' } : { text: relativeTime(opened.created, Date.now()), title: exactTime(opened.created) },
-			{ text: opened?.change_cause ? `"${opened.change_cause}"` : '' }
+			reviewing || opened === null
+				? { text: '' }
+				: { text: relativeTime(opened.created, Date.now()), title: exactTime(opened.created) },
+			{ text: !reviewing && opened?.change_cause ? `"${opened.change_cause}"` : '' }
 		].filter((part) => part.text !== '')
 	);
 
@@ -72,19 +76,25 @@
 			? { offered: false, blocked: null }
 			: rollbackReason(store.history, target, lockReason)
 	);
-	const offered = $derived(offer.offered && comparison !== null && !same && store.comparisonError === null);
+	// Shown while the comparison loads too (off), so the footer does not move when it arrives.
+	const offered = $derived(offer.offered && !same && store.comparisonError === null);
+	const paused = $derived(offer.offered && (store.history?.paused ?? false));
 
 	// The review: what runs now (left of each arrow) to the revision opened.
 	const review = $derived(store.review);
 	const reviewRows = $derived(review === null ? [] : comparisonRows(review));
 	const reviewGroups = $derived(review === null ? [] : hunkGroups(review.other));
-	const others = $derived(otherDifferences(review?.other.length ?? 0));
+	const others = $derived(otherDifferences(review?.other_fields ?? 0));
 	let showOthers = $state(false);
+	const ids = $props.id();
+	const othersId = `${ids}-others`;
+	const dryRunId = `${ids}-dry-run`;
 	const happens = $derived.by(() => {
 		const history = store.history;
 		if (history === null || target === null) return [];
 		return [
-			rolloutSentence(history),
+			// The live deployment's replicas; the strategy's counts as the history read them.
+			rolloutSentence({ replicas: deployment.replicas, rollout: history.rollout }),
 			newRevisionSentence(target.opened, nextRevision(history)),
 			rollbackManagerSentence(deployment.manager ?? { kind: 'none', release: null }),
 			rolloutInProgressSentence(deployment),
@@ -114,10 +124,25 @@
 		if (scroller) scroller.scrollTop = 0;
 		if (h !== null) queueMicrotask(() => h.focus());
 	});
+	// Built again after the user's Roll back found the deployment changed: the
+	// title takes the focus and the body goes back to its top, so the new review
+	// reads from its start (the notice is beside the button, in the pinned part).
+	let wasChanged = false;
+	$effect(() => {
+		const changed = store.changed;
+		const h = heading;
+		if (changed && !wasChanged) {
+			const scroller = body?.parentElement;
+			if (scroller) scroller.scrollTop = 0;
+			if (h !== null) queueMicrotask(() => h.focus());
+		}
+		wasChanged = changed;
+	});
 	onDestroy(() => {
 		const revision = shownRevision;
 		queueMicrotask(() => {
-			if (revision === null) return;
+			// After a rollback the History moves the focus to the revision it became.
+			if (revision === null || store.focusRevision !== null) return;
 			document.querySelector<HTMLElement>(`[data-section="history"] [data-revision="${revision}"]`)?.focus();
 		});
 	});
@@ -140,8 +165,8 @@
 	</p>
 {/snippet}
 
-{#snippet yaml(groups: { path: string; hunks: DiffHunk['lines'][] }[])}
-	<section aria-label="Other differences in the pod template">
+{#snippet yaml(groups: { path: string; hunks: DiffLine[][] }[], id: string | undefined = undefined, hidden = false)}
+	<section aria-label="Other differences in the pod template" {id} {hidden}>
 		<h3 class={PANEL_SECTION}>Other differences in the pod template</h3>
 		<div class="flex flex-col gap-3">
 			{#each groups as group (group.path)}
@@ -162,19 +187,36 @@
 	</section>
 {/snippet}
 
-<!-- The review's dry run, kept in view under the scrolling body: what decides Roll back. -->
+<!-- The review's dry run, kept in view under the scrolling body beside Roll back: what
+     decides it, and the notice of a review built again. One status whose contents
+     change, so each answer is read out; one line is kept, so an answer moves nothing. -->
 {#snippet dryRun()}
-	<!-- One line is kept, so the answer arriving moves nothing. -->
-	<div class="min-h-5">
-		{#if store.dryRun === 'running'}
-			<p class="type-body-sm text-text-muted" role="status">Checking with the cluster…</p>
-		{:else if stepError !== null}
-			{@render problem(stepError)}
-		{:else if store.dryRun === 'ok'}
-			<p class="type-body-sm flex items-start gap-2 text-text-muted" role="status">
-				<StatusGlyph state="ok" class="mt-1 shrink-0 text-success" />
-				<span>The cluster accepts this change.</span>
-			</p>
+	<div class="flex flex-col gap-2">
+		<div class="min-h-5" role="status" id={dryRunId}>
+			{#if store.changed}
+				<p class="type-body-sm mb-1.5 flex items-start gap-2 text-text" data-testid="review-changed">
+					<StatusGlyph state="warn" class="mt-1 shrink-0 text-warning" />
+					<span class="font-semibold">The deployment changed while you were reviewing. Check the changes again.</span>
+				</p>
+			{/if}
+			{#if store.dryRun === 'running'}
+				<p class="type-body-sm text-text-muted">Checking with the cluster…</p>
+			{:else if stepError !== null}
+				<p class="type-body-sm flex items-start gap-2 text-text">
+					<StatusGlyph state="err" class="mt-1 shrink-0 text-error" />
+					<span class="min-w-0 break-words">{stepError}</span>
+				</p>
+			{:else if store.dryRun === 'ok'}
+				<p class="type-body-sm flex items-start gap-2 text-text-muted">
+					<StatusGlyph state="ok" class="mt-1 shrink-0 text-success" />
+					<span>The cluster accepts this change.</span>
+				</p>
+			{/if}
+		</div>
+		{#if store.retryable && store.dryRun === 'failed'}
+			<div>
+				<Button variant="tonal" size="inline" onclick={() => void store.retryReview()}>Try again</Button>
+			</div>
 		{/if}
 	</div>
 {/snippet}
@@ -193,12 +235,9 @@
 	>
 		<div class="flex flex-col gap-4" data-revision-step={store.step} bind:this={body}>
 			{#if reviewing}
-				{#if store.changed}
-					<p class="type-body-sm flex items-start gap-2 text-text" role="status" data-testid="review-changed">
-						<StatusGlyph state="warn" class="mt-1 shrink-0 text-warning" />
-						<span class="font-semibold">The deployment changed while you were reviewing. Check the changes again.</span>
-					</p>
-				{/if}
+				<p class="type-body-sm text-text-muted" data-testid="revision-context">
+					{#each context as part, i (i)}{#if i > 0}{SEPARATOR}{/if}{part.text}{/each}
+				</p>
 
 				{#if store.reviewError !== null}
 					<div class="flex flex-col items-start gap-3">
@@ -217,13 +256,15 @@
 									variant="text"
 									size="inline"
 									aria-expanded={showOthers}
+									aria-controls={othersId}
+									aria-label={`${showOthers ? 'Hide' : 'Show'} the other differences in the pod template`}
 									onclick={() => (showOthers = !showOthers)}>{showOthers ? 'Hide' : 'Show'}</Button
 								>
 							</p>
 						{/if}
 					</div>
-					{#if showOthers && reviewGroups.length > 0}
-						{@render yaml(reviewGroups)}
+					{#if reviewGroups.length > 0}
+						{@render yaml(reviewGroups, othersId, !showOthers)}
 					{/if}
 				{/if}
 
@@ -246,6 +287,14 @@
 					</p>
 					<p class="type-body-sm text-text">{comparedWithLine(target)}</p>
 				</div>
+
+				{#if paused}
+					<!-- Why there is no rollback, in view and not only in the button's tooltip. -->
+					<p class="type-body-sm flex items-start gap-2 text-text" data-testid="rollback-paused">
+						<StatusGlyph state="warn" class="mt-1 shrink-0 text-warning" />
+						<span>{PAUSED_REASON}</span>
+					</p>
+				{/if}
 
 				{#if store.comparisonError !== null}
 					<div class="flex flex-col items-start gap-3">
@@ -277,28 +326,32 @@
 		{#snippet footer()}
 			{#if reviewing}
 				<Button variant="text" size="inline" disabled={store.rollingBack} onclick={() => store.back()}>Back</Button>
+				<!-- Never natively disabled: it keeps the focus while the review is built again,
+				     and says why it cannot be pressed through the dry run's status. -->
 				<Button
 					variant="primary"
 					size="primary"
 					pending={store.rollingBack}
-					disabled={store.dryRun !== 'ok'}
+					unavailable={!store.canRollBack}
+					aria-describedby={store.canRollBack ? undefined : dryRunId}
 					blockedReason={lockReason}
 					onclick={() => void store.rollBack()}
 				>
 					Roll back
 				</Button>
+			{:else if offered}
+				<Button variant="text" size="inline" onclick={() => store.closeRevision()}>Close</Button>
+				<Button
+					variant="primary"
+					size="primary"
+					unavailable={comparison === null}
+					blockedReason={offer.blocked}
+					onclick={() => void store.startReview()}
+				>
+					Roll back to revision {target.opened}
+				</Button>
 			{:else}
 				<Button variant="tonal" onclick={() => store.closeRevision()}>Close</Button>
-				{#if offered}
-					<Button
-						variant="primary"
-						size="primary"
-						blockedReason={offer.blocked}
-						onclick={() => void store.startReview()}
-					>
-						Roll back to revision {target.opened}
-					</Button>
-				{/if}
 			{/if}
 		{/snippet}
 	</Modal>

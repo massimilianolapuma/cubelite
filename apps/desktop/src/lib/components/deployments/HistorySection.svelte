@@ -100,6 +100,21 @@
 		return Date.now();
 	});
 	const forbidden = $derived(store.error !== null && isNotAllowed(store.error));
+
+	// After a rollback (#663 §3.3) the row of the revision it became takes the
+	// focus once the history read again shows it; the section's heading when it
+	// does not (a read that failed, a row folded away).
+	let heading = $state<HTMLElement | null>(null);
+	$effect(() => {
+		const revision = store.focusRevision;
+		if (revision === null || store.loading || store.opened !== null) return;
+		void history;
+		void tick().then(() => {
+			const into = list?.querySelector<HTMLElement>(`[data-revision="${revision}"]`) ?? heading;
+			into?.focus();
+			store.focused();
+		});
+	});
 </script>
 
 {#snippet rowBody(r: RevisionInfo)}
@@ -138,7 +153,7 @@
 
 <section aria-label="History" data-section="history">
 	<div class="mb-2 flex items-center justify-between gap-2">
-		<div class="{PANEL_SECTION} mb-0!">History</div>
+		<div class="{PANEL_SECTION} mb-0!" tabindex="-1" bind:this={heading} data-history-heading>History</div>
 		<span class="flex items-center gap-2">
 			<!-- A reload after a new revision: the list stays, the circle turns. -->
 			<Loading label="Loading the history" active={store.loading && history !== null} />

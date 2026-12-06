@@ -319,9 +319,9 @@ export function nextRevision(history: DeploymentHistory): number {
   return Math.max(0, ...history.revisions.map((r) => r.revision)) + 1;
 }
 
-/** `Roll back · api to revision 5`. */
+/** `Roll back to revision 5 · api`: the number before the name, so a long name never hides it. */
 export function rollbackTitle(name: string, revision: number): string {
-  return `Roll back · ${name} to revision ${revision}`;
+  return `Roll back to revision ${revision} · ${name}`;
 }
 
 /** `Revision 5 becomes revision 8, the current one.` */
@@ -408,7 +408,10 @@ export function overrideSentence(change: OverrideChange | null): string | null {
   return `${what}, which CubeLite had ${verb}: the override mark no longer applies.`;
 }
 
-/** The toast of a rollback: the cluster named (#685), and the number the revision takes. */
-export function rollbackToast(name: string, revision: number, cluster: string, next: number): string {
-  return `${name} rolled back to revision ${revision} on ${cluster} (now revision ${next})`;
+/**
+ * The toast of a rollback, with the number the revision takes. `where` is
+ * `elsewhere()`'s: the cluster is named when it is no longer on screen (#685).
+ */
+export function rollbackToast(name: string, revision: number, where: string, next: number): string {
+  return `${name} rolled back to revision ${revision}${where} (now revision ${next})`;
 }

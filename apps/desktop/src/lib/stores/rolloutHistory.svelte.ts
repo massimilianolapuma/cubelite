@@ -25,7 +25,7 @@ import {
 import { errorMessage } from "#lib/errors.ts";
 import { comparisonTarget, rollbackReason, rollbackToast, type ComparisonTarget } from "#lib/rollout-history.ts";
 import { app } from "./app.svelte";
-import { activeClusterRef, onScreen, type ClusterRef } from "./cluster-ref";
+import { activeClusterRef, elsewhere, onScreen, type ClusterRef } from "./cluster-ref";
 import { toasts } from "./toasts.svelte";
 
 /** The deployment the panel shows, with its current revision as the list has it. */
@@ -61,10 +61,17 @@ class RolloutHistoryStore {
   reviewError = $state<string | null>(null);
   dryRun = $state<"idle" | "running" | "ok" | "failed">("idle");
   dryRunError = $state<string | null>(null);
-  /** The review was built again: the deployment changed while it was read. */
+  /**
+   * The user's Roll back found the deployment changed under the review shown:
+   * the review was built again on the new state, and says so.
+   */
   changed = $state(false);
+  /** The review could not be built (the history unreadable, or changed again): Try again builds it. */
+  retryable = $state(false);
   rollingBack = $state(false);
   rollbackError = $state<string | null>(null);
+  /** After a rollback: the revision whose row takes the focus once the History shows it. */
+  focusRevision = $state<number | null>(null);
 
   #subject = $state<HistorySubject | null>(null);
   #ref = $state<ClusterRef | null>(null);
@@ -88,6 +95,8 @@ class RolloutHistoryStore {
   #reviewSeq = 0;
   /** The deployment's generation the review was built on: the write carries it. */
   #reviewGeneration: number | null = null;
+  /** The newest read of the history while one runs. */
+  #reading: Promise<void> | null = null;
 
   /** The cluster the history was read on: the modal's header names it. */
   get cluster(): string | null {
@@ -211,9 +220,10 @@ class RolloutHistoryStore {
 
   /**
    * From the comparison of an older revision with the current one, to the
-   * rollback's review. Nothing when the comparison offers no rollback (the
-   * current revision's own row, no revision marked current), when the
-   * deployment is paused, or before the comparison has arrived.
+   * rollback's review, built on the history read fresh. Nothing when the
+   * comparison offers no rollback (the current revision's own row, no revision
+   * marked current), when the deployment is paused, when the templates are the
+   * same, or before the comparison has arrived.
    */
   async startReview(): Promise<void> {
     const history = this.history;
@@ -223,68 +233,87 @@ class RolloutHistoryStore {
     if (!rollbackReason(history, target, null).offered || history.paused) return;
     if (comparison.changes.length === 0 && comparison.other.length === 0) return;
     this.changed = false;
-    await this.#buildReview(true);
+    this.review = null;
+    await this.#prepare(++this.#reviewSeq);
   }
 
-  /** Back to the comparison; a dry run still on its way is dropped. */
+  /** Back to the comparison; what the review still waits for is dropped. */
   back(): void {
     if (this.step !== "review" || this.rollingBack) return;
     this.#resetReview();
   }
 
-  /** Build the review again, after its changes could not be read. */
+  /** Build the review again on the history read fresh: Try again. */
   async retryReview(): Promise<void> {
     if (this.step !== "review" || this.rollingBack) return;
-    await this.#buildReview(true);
+    await this.#prepare(++this.#reviewSeq);
+  }
+
+  /** Roll back can be pressed: the review's changes shown, the dry run accepted, nothing running. */
+  get canRollBack(): boolean {
+    return this.step === "review" && this.review !== null && this.dryRun === "ok" && !this.rollingBack;
   }
 
   /**
-   * Write what the dry run checked, on the version the review was built on.
-   * True once written: the modal closes, a toast names the cluster, the
-   * history is read again. When the deployment changed meanwhile, the review is
-   * built again and waits for a new confirmation.
+   * Write what the dry run checked, on the generation the review was built
+   * on. True once written: the modal closes, a toast says so (naming the
+   * cluster when it is no longer on screen, #685), the history is read again
+   * and its new current row takes the focus. When the deployment changed
+   * meanwhile, the review is built again, says so, and waits for a new
+   * confirmation.
    */
   async rollBack(): Promise<boolean> {
     const target = this.opened;
     const subject = this.#subject;
     const ref = this.#ref;
-    const version = this.#reviewGeneration;
-    if (target === null || subject === null || ref === null || version === null) return false;
-    if (this.step !== "review" || this.dryRun !== "ok" || this.rollingBack) return false;
+    const generation = this.#reviewGeneration;
+    if (target === null || subject === null || ref === null || generation === null || !this.canRollBack) return false;
     this.rollingBack = true;
     this.rollbackError = null;
-    // Still the review of this deployment on this cluster: what the answer may change.
-    const here = () => this.#ref === ref && this.opened !== null && this.#inPlace(ref);
+    // Still this review: the store shows this deployment on this cluster, the modal open.
+    const ours = () => this.#ref === ref && this.opened !== null;
     try {
       const outcome = await rollbackDeployment(
         ref.kubeconfig,
         subject.namespace,
         subject.name,
         target.opened,
-        version,
+        generation,
         false,
         ref.cluster,
       );
       this.rollingBack = false;
-      toasts.push(rollbackToast(subject.name, target.opened, ref.cluster, outcome.new_revision), "ok");
-      if (here()) {
+      toasts.push(rollbackToast(subject.name, target.opened, elsewhere(ref), outcome.new_revision), "ok");
+      if (ours()) {
+        const inPlace = this.#inPlace(ref);
+        if (inPlace) this.focusRevision = outcome.new_revision;
         this.closeRevision();
-        await this.#read();
+        if (inPlace) await this.#read();
       }
       return true;
     } catch (e) {
       this.rollingBack = false;
-      if (!here()) {
-        toasts.push(`Could not roll ${subject.name} back to revision ${target.opened} on ${ref.cluster}: ${errorMessage(e)}`, "err");
+      if (!ours() || !this.#inPlace(ref)) {
+        toasts.push(
+          `Could not roll ${subject.name} back to revision ${target.opened}${elsewhere(ref)}: ${errorMessage(e)}`,
+          "err",
+        );
+        if (ours()) this.closeRevision();
         return false;
       }
       if (isRollbackChanged(e)) {
-        await this.#rebuild();
+        this.changed = true;
+        await this.#prepare(++this.#reviewSeq);
         return false;
       }
       this.rollbackError = errorMessage(e);
       return false;
     }
+  }
+
+  /** The History section moved the focus to `focusRevision`. */
+  focused(): void {
+    this.focusRevision = null;
   }
 
   #resetReview(): void {
@@ -295,72 +324,90 @@ class RolloutHistoryStore {
     this.dryRun = "idle";
     this.dryRunError = null;
     this.changed = false;
+    this.retryable = false;
     this.rollingBack = false;
     this.rollbackError = null;
     this.#reviewGeneration = null;
   }
 
   /**
-   * The review on the history as it is: the current revision compared with the
-   * one opened, and the dry run on the history's resource version. A dry run
-   * that finds the deployment changed reads the history again and builds the
-   * review once more on it (`again`).
+   * The review on the history read fresh (`token`: the review it builds; a
+   * newer one, Back or a close drops it). A dry run that finds the deployment
+   * changed reads the history again and builds once more; changed a second
+   * time, or a history that cannot be read, ends on Try again. What was shown
+   * stays until the new answers arrive.
    */
-  async #buildReview(again: boolean): Promise<void> {
-    const history = this.history;
-    const target = this.opened;
-    const subject = this.#subject;
-    const ref = this.#ref;
-    if (history === null || target === null || subject === null || ref === null) return;
-    const revision = target.opened;
-    const current = history.revisions.find((r) => r.current)?.revision ?? target.to;
-    const version = history.generation;
-    const seq = ++this.#reviewSeq;
+  async #prepare(token: number): Promise<void> {
     this.step = "review";
-    this.review = null;
-    this.reviewError = null;
     this.dryRun = "running";
     this.dryRunError = null;
     this.rollbackError = null;
-    this.#reviewGeneration = version;
-    const [compared, checked] = await Promise.allSettled([
-      compareRevisions(ref.kubeconfig, subject.namespace, subject.name, current, revision, ref.cluster),
-      rollbackDeployment(ref.kubeconfig, subject.namespace, subject.name, revision, version, true, ref.cluster),
-    ]);
-    if (seq !== this.#reviewSeq) return;
-    if (!this.#inPlace(ref)) {
-      // A switch: the review of another cluster has no place on screen (#685).
-      this.closeRevision();
-      return;
-    }
-    if (compared.status === "fulfilled") this.review = compared.value;
-    else this.reviewError = errorMessage(compared.reason);
-    if (checked.status === "fulfilled") {
-      this.dryRun = "ok";
-      return;
-    }
-    if (again && isRollbackChanged(checked.reason)) {
-      await this.#rebuild();
-      return;
+    this.retryable = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await this.#read();
+      await this.#settled();
+      if (token !== this.#reviewSeq) return;
+      const ref = this.#ref;
+      if (ref === null || this.opened === null) return;
+      if (!this.#inPlace(ref)) {
+        // A switch: the review of another cluster has no place on screen (#685).
+        this.closeRevision();
+        return;
+      }
+      const history = this.history;
+      if (history === null) {
+        this.dryRun = "failed";
+        this.dryRunError = this.error ?? "The history could not be read.";
+        this.retryable = true;
+        return;
+      }
+      const result = await this.#build(token, history);
+      if (result !== "changed") return;
     }
     this.dryRun = "failed";
-    this.dryRunError = errorMessage(checked.reason);
+    this.dryRunError = "The deployment changed while you were reviewing. Check the changes again.";
+    this.retryable = true;
   }
 
-  /** The deployment changed under the review: read the history again, then build the review on it. */
-  async #rebuild(): Promise<void> {
-    const seq = this.#reviewSeq;
-    this.changed = true;
-    this.dryRun = "running";
-    await this.#read();
-    if (seq !== this.#reviewSeq || this.opened === null) return;
-    if (this.history === null) {
-      this.dryRun = "failed";
-      this.dryRunError = this.error;
-      return;
+  /** The review on `history`: the current revision compared with the one opened, and the dry run. */
+  async #build(token: number, history: DeploymentHistory): Promise<"ok" | "failed" | "changed" | "dropped"> {
+    const target = this.opened;
+    const subject = this.#subject;
+    const ref = this.#ref;
+    if (target === null || subject === null || ref === null) return "dropped";
+    const revision = target.opened;
+    const current = history.revisions.find((r) => r.current)?.revision ?? target.to;
+    const generation = history.generation;
+    this.#reviewGeneration = generation;
+    const [compared, checked] = await Promise.allSettled([
+      compareRevisions(ref.kubeconfig, subject.namespace, subject.name, current, revision, ref.cluster),
+      rollbackDeployment(ref.kubeconfig, subject.namespace, subject.name, revision, generation, true, ref.cluster),
+    ]);
+    if (token !== this.#reviewSeq) return "dropped";
+    if (!this.#inPlace(ref)) {
+      this.closeRevision();
+      return "dropped";
     }
-    await this.#buildReview(false);
-    this.changed = true;
+    if (compared.status === "fulfilled") {
+      this.review = compared.value;
+      this.reviewError = null;
+    } else {
+      this.review = null;
+      this.reviewError = errorMessage(compared.reason);
+    }
+    if (checked.status === "fulfilled") {
+      this.dryRun = "ok";
+      return "ok";
+    }
+    if (isRollbackChanged(checked.reason)) return "changed";
+    this.dryRun = "failed";
+    this.dryRunError = errorMessage(checked.reason);
+    return "failed";
+  }
+
+  /** Wait for the newest read of the history, one started meanwhile included. */
+  async #settled(): Promise<void> {
+    while (this.#reading !== null) await this.#reading;
   }
 
   /** The cluster and the namespace filter are still the ones the request was made for. */
@@ -368,7 +415,16 @@ class RolloutHistoryStore {
     return onScreen(ref) && app.namespace === this.#filter;
   }
 
-  async #read(): Promise<void> {
+  /** Read the history; the newest read is kept in `#reading` while it runs. */
+  #read(): Promise<void> {
+    const reading: Promise<void> = this.#readOnce().finally(() => {
+      if (this.#reading === reading) this.#reading = null;
+    });
+    this.#reading = reading;
+    return reading;
+  }
+
+  async #readOnce(): Promise<void> {
     const subject = this.#subject;
     const ref = this.#ref;
     if (subject === null || ref === null) return;

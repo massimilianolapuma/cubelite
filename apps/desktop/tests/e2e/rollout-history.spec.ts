@@ -223,9 +223,9 @@ test("roll back to revision 5 through the review: the dry run, the toast and the
   const { section, dialog } = await revisionFive(page);
   await dialog.getByRole("button", { name: "Roll back to revision 5" }).click();
 
-  const review = page.getByRole("dialog", { name: "Roll back · api to revision 5" });
+  const review = page.getByRole("dialog", { name: "Roll back to revision 5 · api" });
   await expect(review).toBeVisible();
-  await expect(review.getByRole("heading", { name: "Roll back · api to revision 5" })).toBeFocused();
+  await expect(review.getByRole("heading", { name: "Roll back to revision 5 · api" })).toBeFocused();
   // The rollback's direction: what runs now, then revision 5.
   const changes = review.getByRole("list", { name: "Changes" });
   await expect(changes.locator('[data-change="worker/Image"]')).toContainText(
@@ -233,9 +233,10 @@ test("roll back to revision 5 through the review: the dry run, the toast and the
   );
   await expect(changes.locator('[data-change="worker/Memory limit"]')).toContainText("512Mi → 384Mi");
   // The YAML differences are counted, and shown on demand.
-  await expect(review).toContainText("(and 1 other difference in the pod template)");
-  await expect(review.getByRole("region", { name: "Other differences in the pod template" })).toHaveCount(0);
-  await review.getByRole("button", { name: "Show" }).click();
+  // Counted as fields, as the history's summary counts them.
+  await expect(review).toContainText("(and 2 other differences in the pod template)");
+  await expect(review.getByRole("region", { name: "Other differences in the pod template" })).toBeHidden();
+  await review.getByRole("button", { name: "Show the other differences in the pod template" }).click();
   await expect(review.getByRole("region", { name: "Other differences in the pod template" })).toContainText(
     "prometheus.io/scrape",
   );
@@ -250,8 +251,10 @@ test("roll back to revision 5 through the review: the dry run, the toast and the
 
   await review.getByRole("button", { name: "Roll back", exact: true }).click();
   await expect(review).toBeHidden();
-  await expect(page.getByText("api rolled back to revision 5 on prod-aks (now revision 8)")).toBeVisible();
-  // The history read again: revision 5 is back as 8, the current one.
+  // The cluster is on screen: the toast does not name it (#685).
+  await expect(page.getByText("api rolled back to revision 5 (now revision 8)")).toBeVisible();
+  // The history read again: revision 5 is back as 8, the current one, and its row has the focus.
+  await expect(row(section, 8)).toBeFocused();
   await expect(row(section, 8)).toContainText("current");
   await expect(row(section, 8)).toContainText("was 5");
   await expect(row(section, 7)).not.toContainText("current");
@@ -265,15 +268,17 @@ test("a deployment changed during the review: the review is built again and asks
   await boot(page, { rollbackChangedOnce: true });
   const { dialog } = await revisionFive(page);
   await dialog.getByRole("button", { name: "Roll back to revision 5" }).click();
-  const review = page.getByRole("dialog", { name: "Roll back · api to revision 5" });
+  const review = page.getByRole("dialog", { name: "Roll back to revision 5 · api" });
   await expect(review.getByRole("region", { name: "Dry run" })).toContainText("The cluster accepts this change.");
   await review.getByRole("button", { name: "Roll back", exact: true }).click();
 
-  await expect(review).toContainText("The deployment changed while you were reviewing. Check the changes again.");
-  await expect(review.getByRole("region", { name: "Dry run" })).toContainText("The cluster accepts this change.");
+  const pinned = review.getByRole("region", { name: "Dry run" });
+  await expect(pinned).toContainText("The deployment changed while you were reviewing. Check the changes again.");
+  await expect(pinned).toContainText("The cluster accepts this change.");
+  await expect(review.getByRole("heading", { name: "Roll back to revision 5 · api" })).toBeFocused();
   await expect(page.getByText(/rolled back to revision 5/)).toHaveCount(0);
   await review.getByRole("button", { name: "Roll back", exact: true }).click();
-  await expect(page.getByText("api rolled back to revision 5 on prod-aks (now revision 8)")).toBeVisible();
+  await expect(page.getByText("api rolled back to revision 5 (now revision 8)")).toBeVisible();
   const generations = await page.evaluate(() => window.__rollbacks?.map((a) => [a.generation, a.dryRun]));
   expect(generations).toEqual([
     [3, true],
@@ -288,9 +293,9 @@ test("a dry run the cluster refuses says why in its words, Roll back off", async
   await boot(page, { rollbackDryRunError: why });
   const { dialog } = await revisionFive(page);
   await dialog.getByRole("button", { name: "Roll back to revision 5" }).click();
-  const review = page.getByRole("dialog", { name: "Roll back · api to revision 5" });
-  await expect(review.getByRole("alert")).toContainText(why);
-  await expect(review.getByRole("button", { name: "Roll back", exact: true })).toBeDisabled();
+  const review = page.getByRole("dialog", { name: "Roll back to revision 5 · api" });
+  await expect(review.getByRole("region", { name: "Dry run" }).getByRole("status")).toContainText(why);
+  await expect(review.getByRole("button", { name: "Roll back", exact: true })).toHaveAttribute("aria-disabled", "true");
   // Back to the comparison.
   await review.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Revision 5 · api" })).toBeVisible();
@@ -305,6 +310,6 @@ test("on a read-only cluster the rollback carries the lock reason, and nothing i
   // The panel under it says so in its footer, with the way out.
   await expect(panel.getByTestId("read-only-notice")).toContainText("prod-aks is read-only");
   await button.click({ force: true });
-  await expect(page.getByRole("dialog", { name: /Roll back · api/ })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: /Roll back to revision 5 · api/ })).toHaveCount(0);
   expect(await page.evaluate(() => window.__rollbacks)).toBeUndefined();
 });

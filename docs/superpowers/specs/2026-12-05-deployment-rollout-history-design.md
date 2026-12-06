@@ -150,10 +150,10 @@ Other differences in the pod template
 ### 3.3 Review step
 
 The same modal goes to its second step, as the resources editor does. Title
-"Roll back · api to revision 5".
+"Roll back to revision 5 · api": the number before the name, so a long name never hides it.
 
 ```
-Roll back · api to revision 5                                        ✕
+Roll back to revision 5 · api                                        ✕
 
 api     Image           ghcr.io/x/api:2.1.5  →  ghcr.io/x/api:2.1.3
 api     Env LOG_LEVEL   info  →  debug
@@ -188,8 +188,9 @@ Dry run  ● The cluster accepts this change.
 - **Dry run**, pinned as in the resources editor: "Checking with the cluster…", then "The cluster
   accepts this change." or the cluster's refusal (admission webhook, policy, quota) in its own
   words. **Roll back** is enabled only after an accepted dry run.
-- On success the modal closes, a toast says "api rolled back to revision 5 on prod-aks (now
-  revision 8)" — the cluster named as in #685 — and the History section reloads.
+- On success the modal closes, a toast says "api rolled back to revision 5 (now revision 8)",
+  naming the cluster as #685 does when it is no longer on screen ("… to revision 5 on prod-aks
+  (now revision 8)"), and the History section reloads.
 - On a conflict (the Deployment's spec changed after the review was built: the write carries its
   `metadata.generation`, which moves with the spec and not with the status a rollout updates every
   few seconds) the review is built again with the new state and says "The deployment changed while
