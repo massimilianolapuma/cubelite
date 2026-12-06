@@ -368,8 +368,17 @@ test("a pod panel shows the resource rows in its container card, inside the pane
   await expect(worker.locator('[data-resource-row="memory"]')).toContainText("498Mi of 512Mi · request 256Mi");
   expect(await fits(worker)).toBe(true);
   await expectRowsInside(panel, worker);
-  // A container without requests or limits in the payload has no rows.
-  await expect(panel.locator('[data-container="init-migrate"] [data-resource-row]')).toHaveCount(0);
+  // The native sidecar has its card, marked as in the Deployment's Resources
+  // section, with its rows; the plain init container has none (#653).
+  const envoy = panel.locator('[data-container="envoy"]');
+  await expect(envoy.locator("[data-container-sidecar]")).toHaveText("sidecar");
+  await expect(envoy.locator('[data-resource-row="cpu"]')).toContainText("38m used · request 100m · no limit");
+  expect(await fits(envoy)).toBe(true);
+  await expectRowsInside(panel, envoy);
+  await expect(worker.locator("[data-container-sidecar]")).toHaveCount(0);
+  await expect(panel.locator("[data-container]")).toHaveCount(2);
+  await expect(panel.locator('[data-container="init-migrate"]')).toHaveCount(0);
+  await expect(panel.getByText("2/2", { exact: true })).toBeVisible();
 });
 
 test("a long container name and long sentences wrap inside the panel instead of being cut", async ({ page }) => {

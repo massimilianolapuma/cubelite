@@ -165,7 +165,13 @@
 						<div class="{PANEL_CARD} flex flex-col gap-0.5 px-3 py-2" data-container={container.name}>
 							<div class="flex min-w-0 items-center gap-2">
 								<StatusGlyph state={container.ready ? 'ok' : 'warn'} class={container.ready ? 'text-success' : 'text-warning'} />
-								<span class="type-data-sm min-w-0 flex-1 truncate text-text" title={container.name}>{container.name}</span>
+								<!-- A long name gives way; "sidecar" follows it whole, as in the Deployment's Resources section. -->
+								<span class="flex min-w-0 flex-1 items-baseline">
+									<span class="type-data-sm min-w-0 truncate text-text" title={container.name}>{container.name}</span>
+									{#if container.sidecar}
+										<span class="type-body-sm ml-1.5 shrink-0 whitespace-nowrap text-text-muted" data-container-sidecar>sidecar</span>
+									{/if}
+								</span>
 								<span class="type-body-sm shrink-0 {container.ready ? 'text-text-muted' : 'font-semibold text-text'}">
 									{container.ready ? 'ready' : 'not ready'}
 								</span>
