@@ -33,6 +33,8 @@ import {
   clearResourcesOverride,
   deploymentHistory,
   compareRevisions,
+  isRollbackChanged,
+  rollbackDeployment,
   revealSecretValue,
   copySecretValue,
   exportSecretEnv,
@@ -798,8 +800,32 @@ describe("rollout history", () => {
     expect(result).toEqual(history);
   });
 
+  it("rollbackDeployment sends the revision, the generation the review was built on and the dry run", async () => {
+    const outcome = { revision: 5, new_revision: 8, dry_run: true };
+    mockedInvoke.mockResolvedValueOnce(outcome);
+    const result = await rollbackDeployment("/k", "default", "api", 5, 3, true, "prod");
+    expect(mockedInvoke).toHaveBeenCalledWith("rollback_deployment", {
+      kubeconfigPath: "/k",
+      namespace: "default",
+      name: "api",
+      revision: 5,
+      generation: 3,
+      dryRun: true,
+      context: "prod",
+    });
+    expect(result).toEqual(outcome);
+  });
+
+  it("isRollbackChanged matches the kind, never the text", () => {
+    const message = "The deployment changed while you were reviewing. Check the changes again.";
+    expect(isRollbackChanged({ kind: "changed", message })).toBe(true);
+    expect(isRollbackChanged({ kind: "failed", message })).toBe(false);
+    expect(isRollbackChanged(message)).toBe(false);
+    expect(isRollbackChanged(null)).toBe(false);
+  });
+
   it("compareRevisions sends both revision numbers, the opened one first", async () => {
-    mockedInvoke.mockResolvedValueOnce({ from: 5, to: 7, containers: [], changes: [], other: [] });
+    mockedInvoke.mockResolvedValueOnce({ from: 5, to: 7, containers: [], changes: [], other: [], override_change: null });
     await compareRevisions("/k", "default", "api", 5, 7);
     expect(mockedInvoke).toHaveBeenCalledWith("compare_revisions", {
       kubeconfigPath: "/k",

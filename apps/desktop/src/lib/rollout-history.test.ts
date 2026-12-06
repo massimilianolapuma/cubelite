@@ -7,7 +7,17 @@ import {
   historyNote,
   imageChangeText,
   isNotAllowed,
+  nextRevision,
+  otherDifferences,
+  overrideSentence,
+  PAUSED_REASON,
   podsRunning,
+  rollbackManagerSentence,
+  rollbackReason,
+  rollbackTitle,
+  rollbackToast,
+  rolloutInProgressSentence,
+  newRevisionSentence,
   relativeTime,
   revisionCount,
   sameTemplateSentence,
@@ -15,7 +25,15 @@ import {
   wasText,
 } from "./rollout-history";
 import { EMPTY } from "./empty";
-import type { DeploymentHistory, FieldChange, RevisionComparison, RevisionInfo } from "./tauri";
+import type {
+  DeploymentHistory,
+  DeploymentInfo,
+  FieldChange,
+  ManagerInfo,
+  OverrideField,
+  RevisionComparison,
+  RevisionInfo,
+} from "./tauri";
 
 function change(overrides: Partial<FieldChange>): FieldChange {
   return { container: "api", init: false, kind: "image", label: "Image", before: null, after: null, ...overrides };
@@ -38,7 +56,17 @@ function revision(n: number, overrides: Partial<RevisionInfo> = {}): RevisionInf
 }
 
 function history(revisions: RevisionInfo[], overrides: Partial<DeploymentHistory> = {}): DeploymentHistory {
-  return { revisions, history_limit: 10, paused: false, resource_version: "812", without_number: 0, ...overrides };
+  return {
+    revisions,
+    history_limit: 10,
+    paused: false,
+    resource_version: "812",
+    generation: 3,
+    without_number: 0,
+    replicas: 2,
+    rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
+    ...overrides,
+  };
 }
 
 describe("imageChangeText", () => {
@@ -314,6 +342,8 @@ describe("comparisonRows", () => {
     const comparison: RevisionComparison = {
       from: 5,
       to: 7,
+      override_change: null,
+      other_fields: 0,
       containers: [
         { name: "api", init: false },
         { name: "envoy", init: false },
@@ -355,5 +385,123 @@ describe("isNotAllowed", () => {
   it("knows the core's refusal to list ReplicaSets", () => {
     expect(isNotAllowed("Not allowed to list ReplicaSets in this namespace.")).toBe(true);
     expect(isNotAllowed("connection refused")).toBe(false);
+  });
+});
+
+describe("the rollback (#663 §3.2, §3.3)", () => {
+  it("is offered against the current revision only", () => {
+    const h = history([revision(7, { current: true }), revision(6), revision(5)]);
+    expect(rollbackReason(h, comparisonTarget(h, 5)!, null)).toEqual({ offered: true, blocked: null });
+    // The current revision's row compares it with the one before: no rollback.
+    expect(rollbackReason(h, comparisonTarget(h, 7)!, null)).toEqual({ offered: false, blocked: null });
+    // No revision marked current: the comparison is with the newest, not with what runs.
+    const unmarked = history([revision(7), revision(6)]);
+    expect(rollbackReason(unmarked, comparisonTarget(unmarked, 6)!, null).offered).toBe(false);
+  });
+
+  it("is blocked on a read-only cluster and on a paused deployment, the lock first", () => {
+    const h = history([revision(7, { current: true }), revision(5)]);
+    const paused = history(h.revisions, { paused: true });
+    const target = comparisonTarget(h, 5)!;
+    expect(rollbackReason(h, target, "prod-aks is read-only").blocked).toBe("prod-aks is read-only");
+    expect(rollbackReason(paused, target, null).blocked).toBe(PAUSED_REASON);
+    expect(PAUSED_REASON).toBe("The deployment is paused. Resume it before rolling back.");
+    expect(rollbackReason(paused, target, "prod-aks is read-only").blocked).toBe("prod-aks is read-only");
+  });
+
+  it("names the new revision one above the highest kept", () => {
+    const h = history([revision(7, { current: true }), revision(6), revision(5)]);
+    expect(nextRevision(h)).toBe(8);
+    expect(newRevisionSentence(5, 8)).toBe("Revision 5 becomes revision 8, the current one.");
+    expect(rollbackTitle("api", 5)).toBe("Roll back to revision 5 · api");
+  });
+
+  it("counts the YAML differences it does not repeat", () => {
+    expect(otherDifferences(0)).toBeNull();
+    expect(otherDifferences(1)).toBe("(and 1 other difference in the pod template)");
+    expect(otherDifferences(3)).toBe("(and 3 other differences in the pod template)");
+  });
+
+  it("says what the tool that manages the workload does next, in rollback words (§5)", () => {
+    const sentence = (kind: ManagerInfo["kind"], release: string | null = null) => rollbackManagerSentence({ kind, release });
+    expect(sentence("argo_cd")).toBe(
+      "Argo CD manages this workload. If self-heal is on, it will put the current revision back at its next sync.",
+    );
+    expect(sentence("flux_kustomization")).toBe(
+      "Flux manages this workload. It will put the current revision back at its next reconciliation.",
+    );
+    expect(sentence("flux_helm_release")).toBe(
+      "Flux manages this workload through a Helm release. The rollback stays until the next upgrade of the release, or less if drift detection is on.",
+    );
+    expect(sentence("helm", "shop")).toBe(
+      "Helm release `shop` manages this workload. Helm does not see the rollback: the release still records the current revision, and its next upgrade replaces this one.",
+    );
+    expect(sentence("helm")).toMatch(/^A Helm release manages this workload\. Helm does not see the rollback/);
+    expect(sentence("possibly_managed")).toBe(
+      "This workload carries labels that GitOps tools use, but no tool was recognised. If one applies it, the rollback will be undone.",
+    );
+    expect(sentence("none")).toBe(
+      "Nothing that manages this workload was recognised. The rollback stays until something applies the deployment again.",
+    );
+  });
+
+  it("says a rollout in progress is replaced, with its progress", () => {
+    const deployment = (overrides: Partial<DeploymentInfo>): DeploymentInfo => ({
+      name: "api",
+      namespace: "default",
+      replicas: 6,
+      ready_replicas: 6,
+      images: [],
+      selector: {},
+      strategy: "RollingUpdate",
+      conditions: [],
+      creation_timestamp: null,
+      ...overrides,
+    });
+    expect(rolloutInProgressSentence(deployment({ updated_replicas: 4, total_replicas: 8, available_replicas: 6 }))).toBe(
+      "A rollout is in progress (4 of 6 pods updated). Rolling back replaces it.",
+    );
+    expect(rolloutInProgressSentence(deployment({ updated_replicas: 6, total_replicas: 6, available_replicas: 6 }))).toBeNull();
+  });
+
+  it("says what the rollback does to the override mark, only when it matters (§6)", () => {
+    const field = (overrides: Partial<OverrideField>): OverrideField => ({
+      container: "api",
+      resource: "memory",
+      field: "limit",
+      value: "512Mi",
+      edit: "raised",
+      ...overrides,
+    });
+    expect(overrideSentence(null)).toBeNull();
+    expect(overrideSentence({ applies: false, fields: [field({})] })).toBe(
+      "Memory limit goes back to 512Mi, which CubeLite had raised: the override mark no longer applies.",
+    );
+    expect(overrideSentence({ applies: true, fields: [field({ value: "768Mi" })] })).toBe(
+      "Memory limit goes back to 768Mi, the value CubeLite set: the override mark applies again.",
+    );
+    expect(overrideSentence({ applies: false, fields: [field({ value: null, edit: "set" })] })).toBe(
+      "Memory limit goes back to no limit, which CubeLite had set: the override mark no longer applies.",
+    );
+    expect(
+      overrideSentence({ applies: false, fields: [field({ resource: "cpu", field: "request", value: "250m", edit: "lowered" }), field({})] }),
+    ).toBe(
+      "CPU request goes back to 250m and memory limit to 512Mi, which CubeLite had changed: the override mark no longer applies.",
+    );
+    // Two containers: each value names its own.
+    expect(overrideSentence({ applies: true, fields: [field({}), field({ container: "envoy", value: "64Mi" })] })).toBe(
+      "`api` memory limit goes back to 512Mi and `envoy` memory limit to 64Mi, the values CubeLite set: the override mark applies again.",
+    );
+    expect(overrideSentence({ applies: false, fields: [] })).toBe(
+      "The requests and limits go back to values CubeLite did not set: the override mark no longer applies.",
+    );
+    expect(overrideSentence({ applies: true, fields: [] })).toBe(
+      "The requests and limits go back to the values CubeLite set: the override mark applies again.",
+    );
+  });
+
+  it("names the cluster in the toast only when it is not on screen, and the number the revision takes", () => {
+    expect(rollbackToast("api", 5, "", 8)).toBe("api rolled back to revision 5 (now revision 8)");
+    expect(rollbackToast("api", 5, " on prod-aks", 8)).toBe("api rolled back to revision 5 on prod-aks (now revision 8)");
   });
 });

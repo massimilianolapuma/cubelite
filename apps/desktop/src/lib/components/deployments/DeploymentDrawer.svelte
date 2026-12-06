@@ -261,7 +261,7 @@
 
 <!-- The comparison a History row opens (#663 §3.2): after the panel, so its backdrop covers the panel too. -->
 {#if rolloutHistory.opened !== null}
-	<RevisionModal />
+	<RevisionModal {deployment} />
 {/if}
 
 {#if yamlOpen}

@@ -1,13 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("#lib/tauri.ts", () => ({
+vi.mock("#lib/tauri.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#lib/tauri.ts")>()),
   deploymentHistory: vi.fn(),
   compareRevisions: vi.fn(),
+  rollbackDeployment: vi.fn(),
 }));
 
-import { compareRevisions, deploymentHistory, type DeploymentHistory, type RevisionComparison, type RevisionInfo } from "#lib/tauri.ts";
+import {
+  compareRevisions,
+  deploymentHistory,
+  rollbackDeployment,
+  type DeploymentHistory,
+  type RevisionComparison,
+  type RevisionInfo,
+  type RollbackOutcome,
+} from "#lib/tauri.ts";
 import { HISTORY_REFRESH_MS, rolloutHistory } from "./rolloutHistory.svelte";
 import { app } from "./app.svelte";
+import { toasts } from "./toasts.svelte";
 
 const KC = "/home/u/.kube/config";
 const API = { namespace: "default", name: "api", revision: 7 };
@@ -42,17 +53,23 @@ const HISTORY: DeploymentHistory = {
   history_limit: 10,
   paused: false,
   resource_version: "812",
+  generation: 3,
   without_number: 0,
+  replicas: 2,
+  rollout: { recreate: false, max_surge: 1, max_unavailable: 0 },
 };
 
-const COMPARISON: RevisionComparison = { from: 5, to: 7, containers: [], changes: [], other: [] };
+const COMPARISON: RevisionComparison = { from: 5, to: 7, containers: [], changes: [], other: [], override_change: null, other_fields: 0 };
 
 const history = vi.mocked(deploymentHistory);
 const compare = vi.mocked(compareRevisions);
+const rollback = vi.mocked(rollbackDeployment);
 
 beforeEach(() => {
   history.mockReset();
   compare.mockReset();
+  rollback.mockReset();
+  toasts.items = [];
   app.kubeconfigPath = KC;
   app.activeCluster = "prod";
   app.connecting = null;
@@ -382,5 +399,266 @@ describe("rolloutHistory: the pods an older revision still runs", () => {
     rolloutHistory.close();
     vi.advanceTimersByTime(HISTORY_REFRESH_MS * 2);
     expect(history).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("rolloutHistory: the rollback (#663 §3.3)", () => {
+  const BACK: RevisionComparison = {
+    from: 7,
+    to: 5,
+    containers: [{ name: "api", init: false }],
+    changes: [{ container: "api", init: false, kind: "image", label: "Image", before: "api:2.1.7", after: "api:2.1.5" }],
+    other: [],
+    override_change: null,
+    other_fields: 0,
+  };
+  const CHANGED = { kind: "changed", message: "The deployment changed while you were reviewing. Check the changes again." };
+  const dryRun = (n = 5): RollbackOutcome => ({ revision: n, new_revision: 8, dry_run: true });
+  const written = (n = 5): RollbackOutcome => ({ revision: n, new_revision: 8, dry_run: false });
+  const MOVED: DeploymentHistory = { ...HISTORY, resource_version: "815", generation: 4 };
+
+  /** The comparison of revision 5 open, against the current 7; every read answers `h` unless told otherwise. */
+  async function opened(h: DeploymentHistory = HISTORY) {
+    history.mockResolvedValue(h);
+    await rolloutHistory.show(API);
+    // Revision 5 differs from what runs: a same template offers no rollback.
+    compare.mockResolvedValueOnce({ ...COMPARISON, containers: BACK.containers, changes: BACK.changes });
+    await rolloutHistory.openRevision(5);
+    compare.mockResolvedValue(BACK);
+  }
+
+  /** The review of revision 5 built, its dry run accepted. */
+  async function reviewed() {
+    await opened();
+    rollback.mockResolvedValueOnce(dryRun());
+    await rolloutHistory.startReview();
+    expect(rolloutHistory.dryRun).toBe("ok");
+  }
+
+  it("reads the history fresh, then builds the review in the rollback's direction on its generation", async () => {
+    await opened();
+    history.mockResolvedValueOnce(MOVED);
+    rollback.mockResolvedValueOnce(dryRun());
+    await rolloutHistory.startReview();
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(compare).toHaveBeenLastCalledWith(KC, "default", "api", 7, 5, "prod");
+    expect(rollback).toHaveBeenCalledWith(KC, "default", "api", 5, 4, true, "prod");
+    expect(rolloutHistory.step).toBe("review");
+    expect(rolloutHistory.review).toEqual(BACK);
+    expect(rolloutHistory.dryRun).toBe("ok");
+    expect(rolloutHistory.changed).toBe(false);
+  });
+
+  it("offers no review for the current revision's own row, a paused deployment or the same template", async () => {
+    history.mockResolvedValue(HISTORY);
+    await rolloutHistory.show(API);
+    compare.mockResolvedValueOnce({ ...COMPARISON, from: 6, changes: BACK.changes });
+    await rolloutHistory.openRevision(7);
+    await rolloutHistory.startReview();
+    expect(rolloutHistory.step).toBe("compare");
+    rolloutHistory.close();
+
+    await opened({ ...HISTORY, paused: true });
+    await rolloutHistory.startReview();
+    expect(rolloutHistory.step).toBe("compare");
+    rolloutHistory.close();
+
+    history.mockResolvedValue(HISTORY);
+    await rolloutHistory.show(API);
+    compare.mockResolvedValueOnce(COMPARISON);
+    await rolloutHistory.openRevision(5);
+    await rolloutHistory.startReview();
+    expect(rolloutHistory.step).toBe("compare");
+    expect(rollback).not.toHaveBeenCalled();
+  });
+
+  it("rolls back what the dry run checked, then closes, says so, and reads the history again", async () => {
+    await reviewed();
+    const reads = history.mock.calls.length;
+    rollback.mockResolvedValueOnce(written());
+    history.mockResolvedValueOnce(MOVED);
+    expect(await rolloutHistory.rollBack()).toBe(true);
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 3, false, "prod");
+    expect(rolloutHistory.opened).toBeNull();
+    expect(rolloutHistory.step).toBe("compare");
+    // On screen: the toast does not name the cluster (#685).
+    expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([["api rolled back to revision 5 (now revision 8)", "ok"]]);
+    expect(history).toHaveBeenCalledTimes(reads + 1);
+    expect(rolloutHistory.history?.generation).toBe(4);
+    // The panel puts the focus on the revision it became.
+    expect(rolloutHistory.focusRevision).toBe(8);
+  });
+
+  it("keeps Roll back off while the dry run runs and after the cluster refused it", async () => {
+    await opened();
+    const check = deferred<RollbackOutcome>();
+    rollback.mockReturnValueOnce(check.promise);
+    const building = rolloutHistory.startReview();
+    await vi.waitFor(() => expect(rollback).toHaveBeenCalledTimes(1));
+    expect(rolloutHistory.dryRun).toBe("running");
+    expect(await rolloutHistory.rollBack()).toBe(false);
+    check.reject({ kind: "failed", message: 'admission webhook "policy" denied the request' });
+    await building;
+    expect(rolloutHistory.dryRun).toBe("failed");
+    expect(rolloutHistory.dryRunError).toBe('admission webhook "policy" denied the request');
+    expect(await rolloutHistory.rollBack()).toBe(false);
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to roll back when the review's changes could not be read", async () => {
+    await opened();
+    compare.mockRejectedValueOnce("Revision 5 is no longer kept: Kubernetes deleted its ReplicaSet.");
+    rollback.mockResolvedValueOnce(dryRun());
+    await rolloutHistory.startReview();
+    expect(rolloutHistory.dryRun).toBe("ok");
+    expect(rolloutHistory.review).toBeNull();
+    expect(rolloutHistory.reviewError).toBe("Revision 5 is no longer kept: Kubernetes deleted its ReplicaSet.");
+    expect(rolloutHistory.canRollBack).toBe(false);
+    expect(await rolloutHistory.rollBack()).toBe(false);
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it("a first review that finds the deployment changed reads again, without the notice", async () => {
+    await opened();
+    rollback.mockRejectedValueOnce(CHANGED).mockResolvedValueOnce({ ...dryRun() });
+    history.mockResolvedValueOnce(HISTORY).mockResolvedValueOnce(MOVED);
+    await rolloutHistory.startReview();
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod");
+    expect(rolloutHistory.dryRun).toBe("ok");
+    // Nothing was reviewed yet: nothing to say.
+    expect(rolloutHistory.changed).toBe(false);
+  });
+
+  it("builds the review again when the write finds the deployment changed, says so, and waits for a new confirmation", async () => {
+    await reviewed();
+    rollback.mockRejectedValueOnce(CHANGED).mockResolvedValueOnce(dryRun());
+    history.mockResolvedValueOnce(MOVED);
+    expect(await rolloutHistory.rollBack()).toBe(false);
+    expect(rolloutHistory.opened).not.toBeNull();
+    expect(rolloutHistory.step).toBe("review");
+    expect(rolloutHistory.changed).toBe(true);
+    expect(rolloutHistory.rollingBack).toBe(false);
+    expect(rolloutHistory.dryRun).toBe("ok");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod");
+    expect(toasts.items).toEqual([]);
+    // Confirmed again: the write carries the new generation.
+    rollback.mockResolvedValueOnce(written());
+    expect(await rolloutHistory.rollBack()).toBe(true);
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, false, "prod");
+  });
+
+  it("changed twice: Try again instead of a dead end", async () => {
+    await reviewed();
+    rollback.mockRejectedValueOnce(CHANGED).mockRejectedValueOnce(CHANGED).mockRejectedValueOnce(CHANGED);
+    expect(await rolloutHistory.rollBack()).toBe(false);
+    expect(rolloutHistory.dryRun).toBe("failed");
+    expect(rolloutHistory.dryRunError).toBe(CHANGED.message);
+    expect(rolloutHistory.retryable).toBe(true);
+    rollback.mockResolvedValueOnce(dryRun());
+    history.mockResolvedValueOnce(MOVED);
+    await rolloutHistory.retryReview();
+    expect(rolloutHistory.dryRun).toBe("ok");
+    expect(rolloutHistory.retryable).toBe(false);
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod");
+  });
+
+  it("a history that cannot be read inside the rebuild says why, with Try again", async () => {
+    await reviewed();
+    rollback.mockRejectedValueOnce(CHANGED);
+    history.mockRejectedValueOnce("connection refused");
+    expect(await rolloutHistory.rollBack()).toBe(false);
+    expect(rolloutHistory.dryRun).toBe("failed");
+    expect(rolloutHistory.dryRunError).toBe("connection refused");
+    expect(rolloutHistory.retryable).toBe(true);
+    rollback.mockResolvedValueOnce(dryRun());
+    await rolloutHistory.retryReview();
+    expect(rolloutHistory.dryRun).toBe("ok");
+  });
+
+  it("the rebuild waits for the newest read: one started meanwhile wins", async () => {
+    await reviewed();
+    const first = deferred<DeploymentHistory>();
+    const second = deferred<DeploymentHistory>();
+    rollback.mockRejectedValueOnce(CHANGED).mockResolvedValueOnce(dryRun());
+    history.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const writing = rolloutHistory.rollBack();
+    await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(3));
+    // The watch brings a new revision number: the panel reads again.
+    const showing = rolloutHistory.show({ ...API, revision: 8 });
+    // The older read answers first, and the rebuild could go on with it.
+    first.resolve(HISTORY);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    second.resolve(MOVED);
+    await showing;
+    await writing;
+    expect(rolloutHistory.dryRun).toBe("ok");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod");
+  });
+
+  it("shows a refused write in the review, and stays open", async () => {
+    await reviewed();
+    rollback.mockRejectedValueOnce({ kind: "failed", message: "exceeded quota: compute" });
+    expect(await rolloutHistory.rollBack()).toBe(false);
+    expect(rolloutHistory.rollbackError).toBe("exceeded quota: compute");
+    expect(rolloutHistory.step).toBe("review");
+  });
+
+  it("drops a review that answers after a cluster switch, and closes it", async () => {
+    await opened();
+    const late = deferred<RollbackOutcome>();
+    rollback.mockReturnValueOnce(late.promise);
+    const building = rolloutHistory.startReview();
+    await vi.waitFor(() => expect(rollback).toHaveBeenCalledTimes(1));
+    app.activeCluster = "staging";
+    late.resolve(dryRun());
+    await building;
+    expect(rolloutHistory.dryRun).not.toBe("ok");
+    expect(rolloutHistory.opened).toBeNull();
+  });
+
+  it("Back returns to the comparison and drops the review on its way", async () => {
+    await opened();
+    const late = deferred<RollbackOutcome>();
+    rollback.mockReturnValueOnce(late.promise);
+    const building = rolloutHistory.startReview();
+    await vi.waitFor(() => expect(rollback).toHaveBeenCalledTimes(1));
+    rolloutHistory.back();
+    late.resolve(dryRun());
+    await building;
+    expect(rolloutHistory.step).toBe("compare");
+    expect(rolloutHistory.dryRun).toBe("idle");
+    expect(rolloutHistory.opened?.opened).toBe(5);
+  });
+
+  it("does not close while the rollback is written; a cluster switch still closes it, and the toast names the cluster", async () => {
+    await reviewed();
+    const reads = history.mock.calls.length;
+    const write = deferred<RollbackOutcome>();
+    rollback.mockReturnValueOnce(write.promise);
+    const writing = rolloutHistory.rollBack();
+    rolloutHistory.dismiss();
+    expect(rolloutHistory.opened).not.toBeNull();
+    app.activeCluster = "staging";
+    rolloutHistory.close();
+    write.resolve(written());
+    expect(await writing).toBe(true);
+    expect(toasts.items.map((t) => t.message)).toEqual(["api rolled back to revision 5 on prod (now revision 8)"]);
+    // The history of prod is not read onto staging.
+    expect(history).toHaveBeenCalledTimes(reads);
+  });
+
+  it("a namespace switch during the write: the rollback still lands, nothing is read into the new filter", async () => {
+    await reviewed();
+    const reads = history.mock.calls.length;
+    const write = deferred<RollbackOutcome>();
+    rollback.mockReturnValueOnce(write.promise);
+    const writing = rolloutHistory.rollBack();
+    app.namespace = "payments";
+    write.resolve(written());
+    expect(await writing).toBe(true);
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 3, false, "prod");
+    expect(toasts.items.map((t) => t.message)).toEqual(["api rolled back to revision 5 (now revision 8)"]);
+    expect(rolloutHistory.opened).toBeNull();
+    expect(history).toHaveBeenCalledTimes(reads);
   });
 });

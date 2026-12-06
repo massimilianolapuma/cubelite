@@ -11,7 +11,7 @@
 //! | `facts` | `KubeClient::resource_facts`: what the check needs, read from the cluster |
 //! | `apply` | The patch, `KubeClient::apply_resources` (dry run, mark, restore), `KubeClient::clear_resources_override` |
 
-mod apply;
+pub(crate) mod apply;
 pub mod evaluate;
 pub(crate) mod facts;
 #[cfg(test)]

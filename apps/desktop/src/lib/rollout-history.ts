@@ -1,13 +1,27 @@
 /**
  * A deployment's rollout history as the panel words it (#663 §3.1, §3.2):
  * the summary line of a revision, its "was N", the pods it still runs, the
- * note under the list, and the comparison a row opens. Pure: the store reads,
- * the components show.
+ * note under the list, the comparison a row opens, and the rollback's review
+ * (§3.3, §5, §6). Pure: the store reads, the components show.
  */
 
 import { EMPTY } from "./empty";
 import { parseImageRef, shortDigest } from "./image-ref";
-import type { DeploymentHistory, DiffHunk, DiffLine, FieldChange, RevisionComparison, RevisionInfo } from "./tauri";
+import { changeLabel } from "./resource-editor";
+import { deploymentStatus } from "./status";
+import type {
+  DeploymentHistory,
+  DeploymentInfo,
+  DiffHunk,
+  DiffLine,
+  FieldChange,
+  ManagerInfo,
+  OverrideChange,
+  OverrideEdit,
+  OverrideField,
+  RevisionComparison,
+  RevisionInfo,
+} from "./tauri";
 
 /** Rows the History section shows before "Show N older". */
 export const VISIBLE_REVISIONS = 4;
@@ -279,4 +293,125 @@ export function hunkGroups(other: DiffHunk[]): { path: string; hunks: DiffLine[]
 /** The core's refusal to list ReplicaSets: a state of the section, not an error to retry. */
 export function isNotAllowed(message: string): boolean {
   return message.startsWith("Not allowed to list ReplicaSets");
+}
+
+// --- The rollback (#663 §3.2, §3.3, §5, §6) ---
+
+/** Why Kubernetes would ignore the rollback, on the button (§3.2). */
+export const PAUSED_REASON = "The deployment is paused. Resume it before rolling back.";
+
+/**
+ * Whether the comparison offers "Roll back to revision N", and why it is off
+ * when it is: only against what runs now (the current revision's own row has
+ * none), off on a read-only cluster (`lock`, #662) and on a paused deployment.
+ */
+export function rollbackReason(
+  history: DeploymentHistory,
+  target: ComparisonTarget,
+  lock: string | null,
+): { offered: boolean; blocked: string | null } {
+  if (target.relation !== "current") return { offered: false, blocked: null };
+  return { offered: true, blocked: lock ?? (history.paused ? PAUSED_REASON : null) };
+}
+
+/** The number the revision rolled back to takes: one above the highest kept. */
+export function nextRevision(history: DeploymentHistory): number {
+  return Math.max(0, ...history.revisions.map((r) => r.revision)) + 1;
+}
+
+/** `Roll back to revision 5 · api`: the number before the name, so a long name never hides it. */
+export function rollbackTitle(name: string, revision: number): string {
+  return `Roll back to revision ${revision} · ${name}`;
+}
+
+/** `Revision 5 becomes revision 8, the current one.` */
+export function newRevisionSentence(revision: number, next: number): string {
+  return `Revision ${revision} becomes revision ${next}, the current one.`;
+}
+
+/** The YAML differences the review counts instead of repeating; null when none. */
+export function otherDifferences(n: number): string | null {
+  if (n <= 0) return null;
+  return `(and ${plural(n, "other difference", "other differences")} in the pod template)`;
+}
+
+/** What the tool that manages the workload does after a rollback (§5): the facts of `managerSentence`, rollback words. */
+export function rollbackManagerSentence(manager: ManagerInfo): string {
+  switch (manager.kind) {
+    case "argo_cd":
+      return "Argo CD manages this workload. If self-heal is on, it will put the current revision back at its next sync.";
+    case "flux_kustomization":
+      return "Flux manages this workload. It will put the current revision back at its next reconciliation.";
+    case "flux_helm_release":
+      return "Flux manages this workload through a Helm release. The rollback stays until the next upgrade of the release, or less if drift detection is on.";
+    case "helm": {
+      const who = manager.release === null ? "A Helm release" : `Helm release \`${manager.release}\``;
+      return `${who} manages this workload. Helm does not see the rollback: the release still records the current revision, and its next upgrade replaces this one.`;
+    }
+    case "possibly_managed":
+      return "This workload carries labels that GitOps tools use, but no tool was recognised. If one applies it, the rollback will be undone.";
+    case "none":
+      return "Nothing that manages this workload was recognised. The rollback stays until something applies the deployment again.";
+  }
+}
+
+/** A rollout still running or stalled: the rollback replaces it. Null when none runs. */
+export function rolloutInProgressSentence(deployment: DeploymentInfo): string | null {
+  const rollout = deploymentStatus(deployment).rollout;
+  if (rollout === null) return null;
+  const updated = Math.min(rollout.updated, rollout.desired);
+  return `A rollout is in progress (${updated} of ${plural(rollout.desired, "pod", "pods")} updated). Rolling back replaces it.`;
+}
+
+/** `memory limit`, `` `api` memory limit `` when the values span containers. */
+function overrideLabel(f: OverrideField, named: boolean): string {
+  const label = changeLabel(f);
+  return named ? `\`${f.container}\` ${inSentence(label)}` : label;
+}
+
+/** A value, or what not set reads as: `no limit`, `no request`. */
+function overrideValue(f: OverrideField): string {
+  return f.value ?? `no ${f.field}`;
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function listed(parts: string[]): string {
+  return parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+/**
+ * What the rollback does to the override mark of #650 (§6), when it does
+ * anything: the values CubeLite changed go back, so the mark no longer
+ * applies, or come back, so it applies again. Null when the mark is not touched.
+ */
+export function overrideSentence(change: OverrideChange | null): string | null {
+  if (change === null) return null;
+  const fields = change.fields;
+  if (fields.length === 0) {
+    return change.applies
+      ? "The requests and limits go back to the values CubeLite set: the override mark applies again."
+      : "The requests and limits go back to values CubeLite did not set: the override mark no longer applies.";
+  }
+  const named = new Set(fields.map((f) => f.container)).size > 1;
+  const parts = fields.map((f, i) => {
+    const label = overrideLabel(f, named);
+    const value = overrideValue(f);
+    if (i === 0) return `${label} goes back to ${value}`;
+    return `${named ? label : inSentence(label)} to ${value}`;
+  });
+  const what = listed(parts);
+  if (change.applies) {
+    return `${what}, ${fields.length === 1 ? "the value" : "the values"} CubeLite set: the override mark applies again.`;
+  }
+  // The edit's name is its verb: raised, lowered, set, removed, changed.
+  const verb: OverrideEdit = fields.length === 1 ? fields[0].edit : "changed";
+  return `${what}, which CubeLite had ${verb}: the override mark no longer applies.`;
+}
+
+/**
+ * The toast of a rollback, with the number the revision takes. `where` is
+ * `elsewhere()`'s: the cluster is named when it is no longer on screen (#685).
+ */
+export function rollbackToast(name: string, revision: number, where: string, next: number): string {
+  return `${name} rolled back to revision ${revision}${where} (now revision ${next})`;
 }

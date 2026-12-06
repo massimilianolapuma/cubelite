@@ -41,7 +41,7 @@ the user decide (warn, don't block).
 - Non-goal: pausing, resuming or undoing a rollout in progress as separate actions.
 - Non-goal: editing a revision before rolling back to it.
 - Anti-goal: a rollback that lands on something other than what the review showed. The write
-  carries the resource version the review was built on; if the Deployment changed meanwhile, the
+  carries the generation the review was built on; if the Deployment's spec changed meanwhile, the
   write is refused and the review is built again.
 - Anti-goal: a rollback that looks permanent on a workload Argo CD or Flux will put back. The
   review says it, every time.
@@ -150,10 +150,10 @@ Other differences in the pod template
 ### 3.3 Review step
 
 The same modal goes to its second step, as the resources editor does. Title
-"Roll back · api to revision 5".
+"Roll back to revision 5 · api": the number before the name, so a long name never hides it.
 
 ```
-Roll back · api to revision 5                                        ✕
+Roll back to revision 5 · api                                        ✕
 
 api     Image           ghcr.io/x/api:2.1.5  →  ghcr.io/x/api:2.1.3
 api     Env LOG_LEVEL   info  →  debug
@@ -188,10 +188,12 @@ Dry run  ● The cluster accepts this change.
 - **Dry run**, pinned as in the resources editor: "Checking with the cluster…", then "The cluster
   accepts this change." or the cluster's refusal (admission webhook, policy, quota) in its own
   words. **Roll back** is enabled only after an accepted dry run.
-- On success the modal closes, a toast says "api rolled back to revision 5 on prod-aks (now
-  revision 8)" — the cluster named as in #685 — and the History section reloads.
-- On a conflict (the Deployment changed after the review was built: the write carries its resource
-  version) the review is built again with the new state and says "The deployment changed while
+- On success the modal closes, a toast says "api rolled back to revision 5 (now revision 8)",
+  naming the cluster as #685 does when it is no longer on screen ("… to revision 5 on prod-aks
+  (now revision 8)"), and the History section reloads.
+- On a conflict (the Deployment's spec changed after the review was built: the write carries its
+  `metadata.generation`, which moves with the spec and not with the status a rollout updates every
+  few seconds) the review is built again with the new state and says "The deployment changed while
   you were reviewing. Check the changes again." The user confirms again.
 
 ### 3.4 Where else it shows
@@ -267,24 +269,27 @@ A new module `rollout/` (history, compare, rollback), tested against the mock AP
     `current: bool`, `summary: RevisionSummary` (the difference from the revision before, §3.1;
     `None` for the oldest);
   - `history_limit: i32` (10 when unset), `paused: bool`, `resource_version: String`,
-    `without_number: u32`.
+    `generation: i64` (what a rollback's review is built on), `without_number: u32`.
 - `compare_revisions(namespace, name, from, to) -> RevisionComparison`: reads both ReplicaSets
   fresh, strips `pod-template-hash`, and returns `changes: Vec<FieldChange>` (container, init,
   kind, label, before, after; `valueFrom` rendered as its reference) and `other: Vec<DiffHunk>`
   (path, lines with `-`/`+`/context), the YAML of the remaining template differences.
   The line diff uses the `similar` crate (Apache-2.0); the YAML comes from `serde_yaml`, which
   core already uses, with keys in the API's order.
-- `rollback_deployment(namespace, name, revision, resource_version, dry_run) -> RollbackOutcome`:
+- `rollback_deployment(namespace, name, revision, generation, dry_run) -> RollbackOutcome`:
   - refuses `paused`, a revision that is current, and a revision whose template already equals
     the current one (the same three refusals as `kubectl rollout undo`);
-  - writes one **JSON patch**: `test` `/metadata/resourceVersion` equals the version the review was
-    built on; `replace` `/spec/template` with the revision's template (without
+  - writes one **JSON patch**: `test` `/metadata/generation` equals the generation the review was
+    built on (not the resource version: it moves with every status update, so during a rollout in
+    progress the user would chase it); `replace` `/spec/template` with the revision's template (without
     `pod-template-hash`); and sets `kubernetes.io/change-cause` to the revision's own cause, or
     removes it when the revision has none (what `kubectl rollout undo` leaves). No other
     annotation of the Deployment is touched (§11);
   - `PatchParams { field_manager: FIELD_MANAGER, dry_run }` as the resources editor;
-  - a failed `test` (422) or a 409 comes back as `RollbackError::Changed`, so the UI builds the
-    review again (§3.3); other API errors come back with their message.
+  - a Deployment read at another generation, a 409, or a 422 after which the generation or the
+    change cause the patch touches is no longer as read comes back as `RollbackError::Changed`, so
+    the UI builds the review again (§3.3); a status-only change is not a change; other API errors
+    come back with their message.
 - `DeploymentInfo` gains `revision: Option<u64>` from the Deployment's revision annotation, so the
   panel knows when to reload the history (watch events already carry the object).
 
@@ -355,10 +360,11 @@ Two pull requests, as the issue proposes:
 - The current revision's row opens "what the last deploy changed" instead of nothing.
 - Field rows for images, env, resources, ports, command/args; everything else as a YAML line diff.
   The diff is computed in core (`similar` crate), the desktop only renders it.
-- The rollback writes a JSON patch guarded by a `test` of the resource version, and touches only
-  the template and the change cause. `kubectl rollout undo` also replaces every other annotation of
-  the Deployment with the ReplicaSet's copy; the app does not, so annotations added since (by
-  other tools, or the override mark) are not rolled back silently.
+- The rollback writes a JSON patch guarded by a `test` of the generation (the spec's version: the
+  resource version also moves with the status, which a rollout updates every few seconds), and
+  touches only the template and the change cause. `kubectl rollout undo` also replaces every
+  other annotation of the Deployment with the ReplicaSet's copy; the app does not, so annotations
+  added since (by other tools, or the override mark) are not rolled back silently.
 - The override mark is left untouched: its own "active only while the values match" rule already
   gives the right result in both directions (§6).
 - No rollback on a paused deployment, as `kubectl`.

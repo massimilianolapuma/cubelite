@@ -18,6 +18,7 @@
 		label,
 		disabled = false,
 		blockedReason = null,
+		unavailable = false,
 		icon,
 		children,
 		onclick,
@@ -42,6 +43,14 @@
 		 * Use it rather than `disabled` whenever the user can do something about it.
 		 */
 		blockedReason?: string | null;
+		/**
+		 * Off for now, for a reason shown elsewhere on screen (a dry run running or
+		 * refused): drawn and announced as `blockedReason` draws it, and as
+		 * focusable, but with no reason of its own. Point `aria-describedby` at the
+		 * text that says why. Use it rather than `disabled` where the button keeps
+		 * the focus while the state changes under it.
+		 */
+		unavailable?: boolean;
 		/** Leading icon; replaced by the spinner while pending. */
 		icon?: Snippet;
 		children?: Snippet;
@@ -53,7 +62,7 @@
 	// A blocked press does not reach what holds the button either (a list row
 	// would open its panel), as a natively disabled button's never does.
 	function click(event: MouseEvent) {
-		if (blocked) {
+		if (off) {
 			event.stopPropagation();
 			return;
 		}
@@ -62,6 +71,8 @@
 	}
 
 	const blocked = $derived(typeof blockedReason === 'string' && blockedReason !== '');
+	// Off and focusable: a reason given here, or one shown elsewhere.
+	const off = $derived(blocked || unavailable);
 	const reasonId = $props.id();
 	const describedBy = $derived(
 		blocked
@@ -107,7 +118,7 @@
 	data-icon-only={iconOnly ? 'true' : undefined}
 	aria-label={iconOnly ? (label ?? rest['aria-label']) : rest['aria-label']}
 	aria-busy={pending ? 'true' : rest['aria-busy']}
-	aria-disabled={pending || blocked ? 'true' : rest['aria-disabled']}
+	aria-disabled={pending || off ? 'true' : rest['aria-disabled']}
 	aria-describedby={describedBy}
 	title={blocked ? blockedReason : rest.title}
 	data-blocked={blocked ? 'true' : undefined}
@@ -115,7 +126,7 @@
 	onclick={click}
 	class="focus-ring relative inline-flex shrink-0 items-center justify-center gap-2 rounded-full font-semibold disabled:cursor-default disabled:opacity-45 {pending
 		? 'cursor-progress'
-		: blocked
+		: off
 			? 'cursor-default aria-disabled:opacity-45'
 			: hover[variant]} {size === 'primary' ? 'type-title' : 'type-body'} {height[size]} {iconOnly
 		? width[size]

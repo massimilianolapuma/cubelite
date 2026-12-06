@@ -1083,9 +1083,31 @@ export type DeploymentHistory = {
   history_limit: number;
   paused: boolean;
   resource_version: string;
+  /** `metadata.generation`: what a rollback's review is built on; it moves with the spec, not the status. */
+  generation: number;
   /** ReplicaSets it controls without a readable revision number: not listed. */
   without_number: number;
+  /** `spec.replicas`, 1 when unset: the pods a rollback replaces. */
+  replicas: number;
+  /** How it rolls out, its counts resolved against `replicas`. */
+  rollout: RolloutFacts;
 };
+/** What the override mark (#650) records CubeLite did to a request or limit. */
+export type OverrideEdit = "raised" | "lowered" | "set" | "removed" | "changed";
+/** A request or limit CubeLite changed that moves between the two templates; `value` is the `to` side's, null not set. */
+export type OverrideField = {
+  container: string;
+  resource: ResourceName;
+  field: ResourceField;
+  value: string | null;
+  edit: OverrideEdit;
+};
+/**
+ * What going from the `from` template to the `to` one does to the override
+ * mark: it applies again (`applies`), or no longer does. `fields` is empty when
+ * only a value CubeLite left alone moves.
+ */
+export type OverrideChange = { applies: boolean; fields: OverrideField[] };
 /** Revision `from` (left of each arrow) compared with `to`. */
 export type RevisionComparison = {
   from: number;
@@ -1095,6 +1117,10 @@ export type RevisionComparison = {
   changes: FieldChange[];
   /** Every other difference of the pod template, `pod-template-hash` left out. */
   other: DiffHunk[];
+  /** The fields `other` covers, counted as the history's summary counts them. */
+  other_fields: number;
+  /** What going from `from` to `to` does to the deployment's override mark; null for nothing. */
+  override_change: OverrideChange | null;
 };
 
 /** The revisions of a deployment, newest first. Rejects with a message ready to show. */
@@ -1129,6 +1155,42 @@ export function compareRevisions(
     to,
     context: context ?? null,
   });
+}
+
+/** A rollback written, or checked by a dry run; `new_revision` is the number it takes. */
+export type RollbackOutcome = { revision: number; new_revision: number; dry_run: boolean };
+export type RollbackFailureKind = "changed" | "failed";
+/** Why a rollback was not written; `changed`: the deployment moved since the review was built. */
+export type RollbackFailure = { kind: RollbackFailureKind; message: string };
+
+/**
+ * Roll a deployment back to `revision`, if its spec is still at `generation`
+ * (the one its review was built on); `dryRun` only checks it. A write:
+ * refused on a read-only cluster (#662). Rejects with a {@link RollbackFailure}.
+ */
+export function rollbackDeployment(
+  kubeconfigPath: string,
+  namespace: string,
+  name: string,
+  revision: number,
+  generation: number,
+  dryRun: boolean,
+  context?: string,
+): Promise<RollbackOutcome> {
+  return invoke<RollbackOutcome>("rollback_deployment", {
+    kubeconfigPath,
+    namespace,
+    name,
+    revision,
+    generation,
+    dryRun,
+    context: context ?? null,
+  });
+}
+
+/** The rollback was refused because the deployment changed under the review; matched on `kind`. */
+export function isRollbackChanged(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === "changed";
 }
 
 // ---------------------------------------------------------------------------
