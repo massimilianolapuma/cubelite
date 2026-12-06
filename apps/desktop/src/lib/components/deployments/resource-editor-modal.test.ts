@@ -607,7 +607,7 @@ describe("ResourceEditor, step 2 (Review)", () => {
     await typeInto("worker memory limit", "768Mi");
     await fireEvent.click(screen.getByRole("button", { name: "Review" }));
     expect(screen.getByRole("status")).toHaveTextContent("Checking with the cluster…");
-    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true");
     expect(dryRuns(true)).toHaveLength(1);
     expect(dryRuns(true)[0][3]).toEqual({
       kind: "adjust",
@@ -616,7 +616,7 @@ describe("ResourceEditor, step 2 (Review)", () => {
     answer(reviewed());
     await settle();
     expect(screen.queryByText("Checking with the cluster…")).toBeNull();
-    expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Apply" })).not.toHaveAttribute("aria-disabled");
   });
 
   it("offers Apply when nothing needs a decision", async () => {
@@ -648,11 +648,11 @@ describe("ResourceEditor, step 2 (Review)", () => {
   it("shows a refused dry run inline, and offers nothing to apply", async () => {
     vi.mocked(applyResources).mockRejectedValueOnce(new Error("You are not allowed to change this deployment."));
     await toReview();
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("You are not allowed to change this deployment.");
-    expect(alert.querySelector('[data-glyph="err"]')).not.toBeNull();
+    const status = within(pinned()).getByRole("status");
+    expect(status).toHaveTextContent("You are not allowed to change this deployment.");
+    expect(status.querySelector('[data-glyph="err"]')).not.toBeNull();
     const apply = screen.getByRole("button", { name: "Apply" });
-    expect(apply).toBeDisabled();
+    expect(apply).toHaveAttribute("aria-disabled", "true");
     await fireEvent.click(apply);
     await settle();
     expect(dryRuns(false)).toHaveLength(0);
@@ -692,7 +692,7 @@ describe("ResourceEditor, step 2 (Review)", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await settle();
     expect(screen.getByRole("dialog", { name: "Review · api" })).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    expect(within(pinned()).getByRole("status")).toHaveTextContent(
       "The deployment's resources changed since you opened this. Reopen and try again.",
     );
   });
@@ -793,14 +793,94 @@ describe("ResourceEditor: what decides the primary button stays in view", () => 
     vi.mocked(applyResources).mockRejectedValueOnce(new Error("The deployment is changing too fast to update. Try again."));
     await fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await settle();
-    expect(within(pinned()).getByRole("alert")).toHaveTextContent("The deployment is changing too fast to update. Try again.");
+    expect(within(pinned()).getByRole("status")).toHaveTextContent("The deployment is changing too fast to update. Try again.");
 
     await fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await settle();
     vi.mocked(applyResources).mockRejectedValueOnce(new Error("You are not allowed to change this deployment."));
     await fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await settle();
-    expect(within(pinned()).getByRole("alert")).toHaveTextContent("You are not allowed to change this deployment.");
+    expect(within(pinned()).getByRole("status")).toHaveTextContent("You are not allowed to change this deployment.");
+  });
+});
+
+describe("ResourceEditor: the dry run is one status, and says why Apply is off (#725)", () => {
+  /** What the button's aria-describedby points at, read out. */
+  const description = (button: HTMLElement) =>
+    (button.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .join(" ")
+      .trim();
+  const status = () => within(pinned()).getByRole("status");
+
+  it("keeps the same status while checking, accepted and a failed apply", async () => {
+    let answer!: (e: ResourceEvaluation) => void;
+    vi.mocked(applyResources).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await toReview();
+    const first = status();
+    expect(first).toHaveTextContent("Checking with the cluster…");
+    answer(reviewed());
+    await settle();
+    // The same element: only its contents change, so the answer is read out.
+    expect(status()).toBe(first);
+    expect(first).toHaveTextContent("The cluster accepts this change.");
+    vi.mocked(applyResources).mockRejectedValueOnce(new Error("The deployment is changing too fast to update. Try again."));
+    await fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await settle();
+    expect(status()).toBe(first);
+    expect(first).toHaveTextContent("The deployment is changing too fast to update. Try again.");
+    expect(first.querySelector('[data-glyph="err"]')).not.toBeNull();
+  });
+
+  it("keeps the same status from checking to a refusal", async () => {
+    let refuse!: (e: unknown) => void;
+    vi.mocked(applyResources).mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)));
+    await toReview();
+    const first = status();
+    refuse(new Error("You are not allowed to change this deployment."));
+    await settle();
+    expect(status()).toBe(first);
+    expect(first).toHaveTextContent("You are not allowed to change this deployment.");
+  });
+
+  it("keeps Apply focusable while it cannot be pressed, described by the dry run", async () => {
+    let answer!: (e: ResourceEvaluation) => void;
+    vi.mocked(applyResources).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await toReview();
+    const apply = screen.getByRole("button", { name: "Apply" });
+    expect(apply).toHaveAttribute("aria-disabled", "true");
+    expect(apply).not.toBeDisabled();
+    expect(apply.getAttribute("aria-describedby")).toBe(status().id);
+    expect(description(apply)).toBe("Checking with the cluster…");
+    answer(reviewed());
+    await settle();
+    expect(apply).not.toHaveAttribute("aria-disabled");
+    expect(apply).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("after a refusal, Apply says why and a press sends nothing", async () => {
+    vi.mocked(applyResources).mockRejectedValueOnce(new Error("You are not allowed to change this deployment."));
+    await toReview();
+    const apply = screen.getByRole("button", { name: "Apply" });
+    expect(apply).toHaveAttribute("aria-disabled", "true");
+    expect(apply).not.toBeDisabled();
+    expect(description(apply)).toBe("You are not allowed to change this deployment.");
+    await fireEvent.click(apply);
+    await settle();
+    expect(dryRuns(false)).toHaveLength(0);
+  });
+
+  it("on a read-only cluster, Apply off for the dry run also carries the lock reason", async () => {
+    let answer!: (e: ResourceEvaluation) => void;
+    vi.mocked(applyResources).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await toReview();
+    setAccess("prod-aks", "read_only");
+    await settle();
+    const apply = screen.getByRole("button", { name: "Apply" });
+    expect(description(apply)).toBe("Checking with the cluster… prod-aks is read-only");
+    answer(reviewed());
+    await settle();
   });
 });
 

@@ -201,7 +201,9 @@ for the correct commands per stack.
 
 `scripts/gates.sh` runs every desktop gate below plus the design token tests, the design lint
 and the Playwright suite, and prints one line per gate (`--no-e2e` skips Playwright, `--rust`
-adds the Rust gates, `--only a,b` runs the named ones). It exits non-zero when any gate fails.
+adds the Rust gates, `--only a,b` runs the named ones, `--port N` serves the Playwright suite on
+another port: a second checkout running the gates at the same time needs its own). It exits non-zero
+when any gate fails.
 
 | Gate | Command |
 |---|---|

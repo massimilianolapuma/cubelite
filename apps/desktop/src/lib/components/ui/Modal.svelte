@@ -3,6 +3,8 @@
 	import { onMount } from 'svelte';
 	import X from '@lucide/svelte/icons/x';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { focusOrigin } from '#lib/focus-origin.ts';
+	import { holdFocus } from '#lib/modal-focus.ts';
 
 	let {
 		title,
@@ -11,7 +13,6 @@
 		children,
 		footer,
 		heading = $bindable(null),
-		focusableTitle = false,
 		placement = 'center',
 		pinned,
 		pinnedLabel,
@@ -22,10 +23,8 @@
 		onClose: () => void;
 		children: Snippet;
 		footer?: Snippet;
-		/** The title element, for a dialog that moves focus to it (a step of a wizard). */
+		/** The title element, for a dialog that moves focus to it again (a step of a wizard). */
 		heading?: HTMLElement | null;
-		/** The title takes focus from script (`tabindex="-1"`); off by default. */
-		focusableTitle?: boolean;
 		/**
 		 * `top` holds the dialog's top edge at 10% of the window, so a body that grows
 		 * (content arriving, a step changing) grows downwards and the title stays put.
@@ -51,6 +50,18 @@
 	// Esc closes the topmost overlay: register so app.closeTopOverlay() reaches
 	// this modal before any drawer underneath it.
 	onMount(() => app.pushModal(() => onClose()));
+
+	// Focus (#628): in on open, to the title unless the dialog's content chose a
+	// control of its own (Cancel of a confirmation, never a destructive confirm);
+	// kept in while open, the rest of the page inert; back on close to what had
+	// it before, read now, before the content mounts and takes it.
+	const opener = focusOrigin();
+	let card = $state<HTMLElement | null>(null);
+	let backdrop = $state<HTMLElement | null>(null);
+	onMount(() => {
+		if (card === null) return;
+		return holdFocus(card, { opener, initial: () => heading, keep: backdrop ? [backdrop] : [] });
+	});
 
 	// A modal opened from another (an unlock confirmation from Preferences) stacks
 	// above it: its backdrop covers the card below, which is dimmed and out of the
@@ -86,6 +97,7 @@
 
 <!-- Backdrop: black at 50 % (Tonal §7). -->
 <div
+	bind:this={backdrop}
 	class="animate-fadein fixed inset-0 bg-black/50"
 	style="z-index: {backdropZ};"
 	role="presentation"
@@ -93,6 +105,7 @@
 	onclick={onClose}
 ></div>
 <div
+	bind:this={card}
 	class="card animate-popin fixed left-1/2 flex max-h-[80vh] max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-surface-overlay shadow-overlay {placement ===
 	'top'
 		? 'top-[10vh]'
@@ -104,14 +117,8 @@
 	aria-label={title}
 >
 	<header class="flex shrink-0 items-center justify-between gap-3 px-6 pt-5 pb-3">
-		<!-- -1 or nothing: the title takes focus from script only, never from Tab. -->
-		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-		<h2
-			bind:this={heading}
-			class="type-headline min-w-0 truncate {focusableTitle ? 'focus-ring rounded-xs' : ''}"
-			{title}
-			tabindex={focusableTitle ? -1 : undefined}
-		>
+		<!-- -1: the title takes focus from script only (on open), never from Tab. -->
+		<h2 bind:this={heading} class="focus-ring type-headline min-w-0 truncate rounded-xs" {title} tabindex="-1">
 			{title}
 		</h2>
 		<button

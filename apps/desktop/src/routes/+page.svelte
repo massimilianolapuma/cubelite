@@ -234,11 +234,13 @@
 </div>
 
 <CommandPalette />
-{#if app.preferencesOpen}
-	<PreferencesModal />
-{/if}
+<!-- The onboarding before Preferences: Preferences opened over it (Mod+,) is the
+     newer dialog, which holds the focus, so it is drawn above it too (#628). -->
 {#if app.onboardingOpen}
 	<OnboardingModal />
+{/if}
+{#if app.preferencesOpen}
+	<PreferencesModal />
 {/if}
 <!-- After Preferences: an unlock asked for there opens above it. -->
 <UnlockDialog />
