@@ -101,6 +101,8 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("compare_revisions", Kind::Read),
     // The rollback to one of them, its dry run included, as apply_resources.
     ("rollback_deployment", Kind::Write),
+    // Cordon and uncordon a node (#664).
+    ("set_node_schedulable", Kind::Write),
     // Changes to the cluster.
     ("apply_resource_yaml", Kind::Write),
     ("resource_facts", Kind::Read),
@@ -302,7 +304,7 @@ mod tests {
 
     const PROD: &str = "aks-prod-01-emm";
 
-    const WRITES: [&str; 8] = [
+    const WRITES: [&str; 9] = [
         "apply_resource_yaml",
         "delete_pod",
         "restart_deployment",
@@ -310,6 +312,7 @@ mod tests {
         "apply_resources",
         "clear_resources_override",
         "rollback_deployment",
+        "set_node_schedulable",
         "start_exec",
     ];
 

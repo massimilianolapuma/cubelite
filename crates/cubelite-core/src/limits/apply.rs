@@ -184,9 +184,14 @@ fn rbac_refusal(error: &kube::Error) -> bool {
     }
 }
 
+/// A 403 of RBAC, not of an admission webhook: the write is not allowed.
+pub(crate) fn refused_by_rbac(error: &kube::Error) -> bool {
+    api_status_is(error, 403, "Forbidden") && rbac_refusal(error)
+}
+
 /// A write the API refused, as the sentence to show.
 pub(crate) fn write_error(error: &kube::Error) -> KubeconfigError {
-    if api_status_is(error, 403, "Forbidden") && rbac_refusal(error) {
+    if refused_by_rbac(error) {
         refused(NOT_ALLOWED)
     } else if api_status_is(error, 409, "Conflict") {
         refused(TOO_FAST)
