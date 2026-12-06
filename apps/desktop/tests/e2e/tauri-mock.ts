@@ -11,6 +11,7 @@ import type {
   DeploymentInfo,
   FieldChange,
   Finding,
+  NodeInfo,
   ResourceFacts,
   RevisionComparison,
   RevisionInfo,
@@ -84,8 +85,18 @@ const ENVOY_RESOURCES = {
 
 type QuantityFixture = { text: string; amount: number | null };
 type PairFixture = { request: QuantityFixture | null; limit: QuantityFixture | null };
-/** A pod's container as `list_pods` sends it; `resources` is absent in an older payload. */
-type ContainerFixture = { name: string; image: string; ready: boolean; resources?: { cpu: PairFixture; memory: PairFixture } };
+/**
+ * A pod's container as `list_pods` sends it: app containers, then native
+ * sidecars (`sidecar: true`); plain init containers are not sent. `sidecar`
+ * and `resources` are absent in an older payload.
+ */
+type ContainerFixture = {
+  name: string;
+  image: string;
+  ready: boolean;
+  sidecar?: boolean;
+  resources?: { cpu: PairFixture; memory: PairFixture };
+};
 
 type PodMetricsFixture = {
   name: string;
@@ -503,6 +514,29 @@ const configMapSize = (id: string) => new TextEncoder().encode(CONFIGMAP_VALUES[
  * binary mark, not the values. Not in the default fixtures (the Overview
  * counts them): a spec passes `{ configmaps: CONFIGMAPS }`.
  */
+/**
+ * What `list_nodes` answers (#664): node-1 is NotReady; aks-pool1-0 is Ready;
+ * aks-pool1-1 is cordoned, with the cordon's own taint and two others (one
+ * with a value, one without).
+ */
+export const NODES: NodeInfo[] = [
+  { name: "node-1", status: "NotReady", roles: ["worker"], version: "v1.30.2", creation_timestamp: null, unschedulable: false, taints: [] },
+  { name: "aks-pool1-0", status: "Ready", roles: ["agent"], version: "v1.30.4", creation_timestamp: null, unschedulable: false, taints: [] },
+  {
+    name: "aks-pool1-1",
+    status: "Ready",
+    roles: ["agent"],
+    version: "v1.30.4",
+    creation_timestamp: null,
+    unschedulable: true,
+    taints: [
+      { key: "node.kubernetes.io/unschedulable", value: null, effect: "NoSchedule" },
+      { key: "dedicated", value: "gpu", effect: "NoSchedule" },
+      { key: "CriticalAddonsOnly", value: null, effect: "PreferNoSchedule" },
+    ],
+  },
+];
+
 export const CONFIGMAPS: ConfigMapInfo[] = [
   {
     name: "app-config",
@@ -598,15 +632,16 @@ export const FIXTURES = {
       phase: "Running",
       ready: true,
       restarts: 0,
-      ready_containers: 3,
-      total_containers: 3,
+      // As kubectl's READY counts them: worker and the envoy sidecar; the
+      // plain init container init-migrate is neither counted nor sent (#653).
+      ready_containers: 2,
+      total_containers: 2,
       node: "node-1",
       pod_ip: "10.0.0.5",
       qos_class: "Burstable",
       containers: [
-        { name: "worker", image: "ghcr.io/x/worker:2.1", ready: true, resources: WORKER_RESOURCES },
-        { name: "envoy", image: "ghcr.io/x/envoy:1.29", ready: true, resources: ENVOY_RESOURCES },
-        { name: "init-migrate", image: "ghcr.io/x/init-migrate:1.0", ready: true },
+        { name: "worker", image: "ghcr.io/x/worker:2.1", ready: true, sidecar: false, resources: WORKER_RESOURCES },
+        { name: "envoy", image: "ghcr.io/x/envoy:1.29", ready: true, sidecar: true, resources: ENVOY_RESOURCES },
       ] as ContainerFixture[],
       labels: { app: "api" },
       creation_timestamp: "2026-07-10T09:00:00Z",
@@ -668,6 +703,8 @@ export const FIXTURES = {
   podMetrics: [] as PodMetricsFixture[] | null,
   /** What `cluster_capacity` answers; null is the call refused (a user who may not list nodes). */
   nodeCapacity: [] as unknown[] | null,
+  /** What `list_nodes` answers. */
+  nodes: NODES,
   /** What `list_events` answers (Overview's recent warnings, the Events list). */
   events: [] as {
     event_type: string | null;
@@ -696,10 +733,12 @@ export const FIXTURES = {
       last_terminated_reason: null,
       last_terminated_at: null,
     },
+    // A native sidecar: an init container with restartPolicy Always, which the
+    // core sends with init false (#653).
     {
       name: "envoy",
       init: false,
-      sidecar: false,
+      sidecar: true,
       restarts: 0,
       ready: true,
       state: "running",
@@ -1185,7 +1224,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         };
       }
       case "list_nodes":
-        return [{ name: "node-1", status: "NotReady", roles: ["worker"], version: "v1.30.2", creation_timestamp: null }];
+        return fixtures.nodes;
       case "list_daemonsets":
         return [{ name: "node-agent", namespace: "default" }];
       case "probe_cluster":

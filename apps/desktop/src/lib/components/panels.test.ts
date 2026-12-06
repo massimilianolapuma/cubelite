@@ -300,6 +300,39 @@ describe("PodDrawer", () => {
     expect(document.querySelector('[data-container="legacy"] [data-resource-row]')).toBeNull();
   });
 
+  it("marks a native sidecar's card as the Resources section does, with its image, readiness and rows (#653)", async () => {
+    const withSidecar = pod({
+      ready: false,
+      ready_containers: 1,
+      total_containers: 2,
+      containers: [
+        { name: "api", image: "registry.example/api:1.4", ready: true, sidecar: false, resources: API_RESOURCES },
+        { name: "mesh", image: "registry.example/mesh:1.0", ready: false, sidecar: true, resources: MESH_RESOURCES },
+      ],
+    });
+    const metrics = { ...API_0_METRICS, containers: [...(API_0_METRICS.containers ?? []), { name: "mesh", cpu_millis: 12, memory_bytes: 20 * Mi }] };
+    await loadWithMetrics([withSidecar], [metrics]);
+    render(PodDrawer, { props: { pod: withSidecar, onClose: vi.fn() } });
+
+    const card = (name: string) => document.querySelector<HTMLElement>(`[data-container="${name}"]`)!;
+    const mark = (name: string) => card(name).querySelector<HTMLElement>("[data-container-sidecar]");
+    expect(mark("mesh")).toHaveTextContent("sidecar");
+    // A long name gives way, the word does not.
+    expect(mark("mesh")).toHaveClass("whitespace-nowrap", "shrink-0");
+    expect(card("mesh").querySelector('[title="mesh"]')).toHaveClass("truncate");
+    expect(mark("api")).toBeNull();
+    expect(card("api")).not.toHaveTextContent("sidecar");
+
+    expect(card("mesh").querySelector("[data-image-tag]")).toHaveTextContent("1.0");
+    expect(card("mesh").querySelector("svg[data-glyph]")).toHaveAttribute("data-glyph", "warn");
+    expect(card("mesh")).toHaveTextContent("not ready");
+    expect(resourceRow(card("mesh"), "cpu")).toHaveTextContent("12m used · request 50m · no limit");
+    expect(resourceRow(card("mesh"), "memory")).toHaveTextContent("20Mi used · no request · no limit");
+    // The facts count it as kubectl's READY does: the core sends 1 of 2.
+    const ready = screen.getByText("Ready", { selector: "dt" }).nextElementSibling as HTMLElement;
+    expect(ready).toHaveTextContent("1/2");
+  });
+
   it("says no sample in a container card when metrics-server answers without this pod", async () => {
     const withResources = pod({
       containers: [{ name: "api", image: "registry.example/api:1.4", ready: true, resources: API_RESOURCES }],
@@ -571,7 +604,15 @@ describe("DeploymentDrawer", () => {
 });
 
 describe("NodeDrawer", () => {
-  const info = { name: "node-1", status: "Ready", roles: ["control-plane"], version: "v1.30.2", creation_timestamp: null };
+  const info = {
+    name: "node-1",
+    status: "Ready",
+    roles: ["control-plane"],
+    version: "v1.30.2",
+    creation_timestamp: null,
+    unschedulable: false,
+    taints: [] as { key: string; value: string | null; effect: string }[],
+  };
 
   it("shows the node's status, and a node that is not ready as a failure hero", () => {
     const ready = render(NodeDrawer, { props: { name: "node-1", info, onClose: vi.fn() } });
@@ -580,6 +621,36 @@ describe("NodeDrawer", () => {
     ready.unmount();
     render(NodeDrawer, { props: { name: "node-1", info: { ...info, status: "NotReady" }, onClose: vi.fn() } });
     expect(hero()).toHaveAttribute("data-hero", "error");
+  });
+
+  it("says a cordoned node takes no new pods, as an attention hero (#664)", () => {
+    render(NodeDrawer, { props: { name: "node-1", info: { ...info, unschedulable: true }, onClose: vi.fn() } });
+    expect(hero()).toHaveAttribute("data-hero", "warning");
+    expect(within(hero() as HTMLElement).getByText("Ready · cordoned")).toBeInTheDocument();
+    expect(within(hero() as HTMLElement).getByText("Takes no new pods.")).toBeInTheDocument();
+  });
+
+  it("lists the taints, key=value or the key alone, each with its effect (#664)", () => {
+    const taints = [
+      { key: "node.kubernetes.io/unschedulable", value: null, effect: "NoSchedule" },
+      { key: "dedicated", value: "gpu", effect: "NoSchedule" },
+      { key: "CriticalAddonsOnly", value: null, effect: "PreferNoSchedule" },
+    ];
+    render(NodeDrawer, { props: { name: "node-1", info: { ...info, unschedulable: true, taints }, onClose: vi.fn() } });
+    const list = screen.getByRole("list", { name: "Taints" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => [...r.children].map((c) => c.textContent?.trim()))).toEqual([
+      ["node.kubernetes.io/unschedulable", "NoSchedule"],
+      ["dedicated=gpu", "NoSchedule"],
+      ["CriticalAddonsOnly", "PreferNoSchedule"],
+    ]);
+    expect(within(rows[1]).getByText("dedicated=gpu")).toHaveClass("type-data");
+  });
+
+  it("leaves the Taints section out when the node has none (#664)", () => {
+    render(NodeDrawer, { props: { name: "node-1", info, onClose: vi.fn() } });
+    expect(screen.queryByText("Taints")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Taints" })).toBeNull();
   });
 
   it("shows the pods on the node and its CPU use as the two tiles", async () => {

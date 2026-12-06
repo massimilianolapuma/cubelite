@@ -1,0 +1,162 @@
+/**
+ * Keyboard focus for a modal dialog (#628, #676, #723): focus goes in when it
+ * opens, stays in while it is open and goes back to its opener when it closes.
+ *
+ * While a dialog is open the rest of the page is `inert`: out of the pointer's,
+ * the keyboard's and assistive technology's reach. The dialog may sit anywhere
+ * in the document (the YAML window is rendered inside a detail panel), so what
+ * is made inert is every sibling of the dialog and of each of its ancestors up
+ * to `<body>`: everything but the path to the dialog. A dialog opened from
+ * another stacks above it and owns the focus; the one below is inert until it
+ * closes. Inert alone would let Tab leave the last control for the browser's
+ * own UI, so Tab and Shift+Tab also wrap at the dialog's edges.
+ *
+ * What opened later than the dialog (the command palette, a select's list
+ * portaled to `<body>`) is not made inert, and keeps its own focus handling.
+ *
+ * The toasts (`data-modal-keep`) are not made inert either: they report what the
+ * dialog just did, inert would silence their live region for a screen reader,
+ * and they are drawn above the backdrop, so the pointer can still dismiss one or
+ * run its action. The keyboard cannot reach them while a dialog is open: Tab
+ * wraps inside the dialog. That is accepted (#628 review): once the dialog is
+ * closed, Tab reaches them again.
+ */
+
+/** A layer that stays live under a dialog: the toasts, which report what it did. */
+const KEEP = "[data-modal-keep]";
+const SKIP = new Set(["script", "style", "template", "link", "meta"]);
+
+interface Layer {
+  dialog: HTMLElement;
+  /** Live beside the dialog: its backdrop, which closes it on a click. */
+  keep: readonly Element[];
+}
+
+/** The open dialogs, innermost last. */
+const layers: Layer[] = [];
+/** What this module made inert, and only that: it gives back nothing it did not take. */
+const madeInert = new Set<Element>();
+
+function applyInert(): void {
+  for (const el of madeInert) el.removeAttribute("inert");
+  madeInert.clear();
+  const top = layers.at(-1);
+  if (top === undefined) return;
+  let node: Element = top.dialog;
+  while (node !== document.body && node.parentElement !== null) {
+    for (const sibling of node.parentElement.children) {
+      if (sibling === node || top.keep.includes(sibling)) continue;
+      if (SKIP.has(sibling.localName) || sibling.hasAttribute("inert") || sibling.matches(KEEP)) continue;
+      sibling.setAttribute("inert", "");
+      madeInert.add(sibling);
+    }
+    node = node.parentElement;
+  }
+}
+
+const TABBABLE = [
+  "a[href]",
+  "button",
+  "input:not([type='hidden'])",
+  "select",
+  "textarea",
+  "summary",
+  "iframe",
+  "[tabindex]",
+  "[contenteditable]:not([contenteditable='false'])",
+].join(",");
+
+/** The elements of `root` that Tab stops at, in document order. */
+export function tabbables(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(TABBABLE)].filter((el) => {
+    if (el.tabIndex < 0 || el.matches(":disabled") || el.closest("[inert]") !== null) return false;
+    // Not drawn (display: none, a closed <details>). jsdom has no layout to tell.
+    if (hasLayout() && typeof el.checkVisibility === "function" && !el.checkVisibility()) return false;
+    // Tab stops once in a group of radios: at the checked one, if there is one.
+    if (el instanceof HTMLInputElement && el.type === "radio" && el.name !== "" && !el.checked) {
+      const group = root.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${CSS.escape(el.name)}"]`);
+      if ([...group].some((r) => r.checked)) return false;
+    }
+    return true;
+  });
+}
+
+/** A real browser lays the page out; jsdom gives every element empty boxes. */
+function hasLayout(): boolean {
+  return document.documentElement.getClientRects().length > 0;
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Tab" || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  const top = layers.at(-1);
+  if (top === undefined) return;
+  const { dialog } = top;
+  const active = document.activeElement;
+  const inside = active instanceof HTMLElement && dialog.contains(active);
+  // Focus in something that opened over the dialog (the palette, a select's
+  // list): that keeps its own handling. On nothing at all: back into the dialog.
+  if (!inside && active !== null && active !== document.body && active.closest("[inert]") === null) return;
+
+  const stops = tabbables(dialog);
+  const first = stops[0];
+  const last = stops.at(-1);
+  if (first === undefined || last === undefined) {
+    event.preventDefault();
+    return;
+  }
+  if (event.shiftKey) {
+    const before = inside && stops.some((el) => active.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING);
+    if (before && active !== first) return;
+    event.preventDefault();
+    last.focus();
+  } else {
+    const after = inside && stops.some((el) => active.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (after && active !== last) return;
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+/**
+ * Hold the keyboard in `dialog` from now until the returned function is called.
+ *
+ * - `initial` is where focus goes when the dialog opens, unless something in
+ *   the dialog took it already (a dialog's own choice, as Cancel of a confirmation).
+ * - `opener` is where focus goes back on close, if it is still in the page and
+ *   focus has not been put somewhere else meanwhile (by the dialog's owner).
+ */
+export function holdFocus(
+  dialog: HTMLElement,
+  options: { opener: HTMLElement | null; initial: () => HTMLElement | null; keep?: readonly Element[] },
+): () => void {
+  const layer: Layer = { dialog, keep: options.keep ?? [] };
+  layers.push(layer);
+  if (layers.length === 1) document.addEventListener("keydown", onKeydown);
+  applyInert();
+
+  // After the dialog's content has mounted and had its own say.
+  queueMicrotask(() => {
+    if (layers.at(-1) !== layer || !dialog.isConnected) return;
+    const active = document.activeElement;
+    if (active !== null && dialog.contains(active)) return;
+    options.initial()?.focus({ preventScroll: true });
+  });
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const i = layers.lastIndexOf(layer);
+    if (i !== -1) layers.splice(i, 1);
+    if (layers.length === 0) document.removeEventListener("keydown", onKeydown);
+    applyInert();
+    const opener = options.opener;
+    // Once the dialog has left the page; its owner may have moved focus by then.
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      const lost = active === null || active === document.body || !active.isConnected || dialog.contains(active);
+      if (!lost || opener === null || !opener.isConnected || opener.closest("[inert]") !== null) return;
+      opener.focus({ preventScroll: true });
+    });
+  };
+}

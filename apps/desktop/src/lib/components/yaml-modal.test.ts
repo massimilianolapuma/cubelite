@@ -53,6 +53,17 @@ describe("YamlModal", () => {
     expect(screen.getByText("Copy")).toBeInTheDocument();
   });
 
+  // #723: the YAML window takes the focus (its title) when it opens.
+  it("takes the focus to its title when it opens", async () => {
+    vi.mocked(getResourceYaml).mockResolvedValue("kind: Pod\n");
+    render(YamlModal, {
+      props: { resourceType: "pod", namespace: "default", name: "api-0", onClose: vi.fn() },
+    });
+    await tick();
+    await Promise.resolve();
+    expect(screen.getByRole("heading", { name: "api-0.yaml" })).toHaveFocus();
+  });
+
   it("shows the fetch error", async () => {
     vi.mocked(getResourceYaml).mockRejectedValue(new Error("not found"));
     render(YamlModal, {

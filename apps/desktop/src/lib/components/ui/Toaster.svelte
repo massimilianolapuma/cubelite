@@ -20,8 +20,9 @@
 </script>
 
 {#if toasts.items.length > 0}
-	<!-- bottom-14: above the collapsed log panel's bar, whose buttons a toast would cover. -->
-	<div class="fixed right-4 bottom-14 z-50 flex flex-col items-end gap-2" role="status" aria-live="polite">
+	<!-- bottom-14: above the collapsed log panel's bar, whose buttons a toast would cover.
+	     data-modal-keep: a dialog does not make the toasts inert; they report what it did. -->
+	<div class="fixed right-4 bottom-14 z-50 flex flex-col items-end gap-2" role="status" aria-live="polite" data-modal-keep>
 		{#each toasts.items as toast (toast.id)}
 			<div
 				class="card animate-toast-in flex max-w-[min(480px,90vw)] items-center gap-2.5 rounded-lg bg-surface-overlay py-2.5 pr-2.5 pl-4 shadow-overlay"
