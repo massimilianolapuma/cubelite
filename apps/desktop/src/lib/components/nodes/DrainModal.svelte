@@ -264,7 +264,6 @@
 		{title}
 		width={720}
 		placement="top"
-		focusableTitle
 		wrapTitle
 		bind:heading
 		onClose={() => drains.close()}

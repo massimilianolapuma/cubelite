@@ -226,7 +226,6 @@
 		{title}
 		width={720}
 		placement="top"
-		focusableTitle
 		bind:heading
 		onClose={() => store.dismiss()}
 		scrollLabel={reviewing ? 'The change and what happens' : 'The comparison'}

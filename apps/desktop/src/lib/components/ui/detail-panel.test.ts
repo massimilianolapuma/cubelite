@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { createRawSnippet } from "svelte";
 import Drawer from "./Drawer.svelte";
+import PanelWithDialog from "./test-fixtures/PanelWithDialog.svelte";
 import FactRows from "./FactRows.svelte";
 import StatusHero from "./StatusHero.svelte";
 import { layout } from "#lib/stores/layout.svelte.ts";
@@ -62,6 +63,8 @@ describe("Drawer (detail panel)", () => {
     const view = panel();
     await vi.waitFor(() => expect(host!.querySelector("h2")).toHaveFocus());
     view.unmount();
+    // The panel gives the focus back once its teardown is over.
+    await Promise.resolve();
     expect(row).toHaveFocus();
     row.remove();
   });
@@ -79,6 +82,8 @@ describe("Drawer (detail panel)", () => {
     const view = panel();
     await vi.waitFor(() => expect(screen.getByRole("heading", { level: 2 })).toHaveFocus());
     view.unmount();
+    // The panel gives the focus back once its teardown is over.
+    await Promise.resolve();
     expect(row).toHaveFocus();
     row.remove();
   });
@@ -92,6 +97,8 @@ describe("Drawer (detail panel)", () => {
     await vi.waitFor(() => expect(screen.getByRole("heading", { level: 2 })).toHaveFocus());
     elsewhere.focus();
     view.unmount();
+    // The panel gives the focus back once its teardown is over.
+    await Promise.resolve();
     expect(elsewhere).toHaveFocus();
     row.remove();
     elsewhere.remove();
@@ -154,6 +161,8 @@ describe("Drawer (detail panel)", () => {
     await view.rerender({ title: "worker-0" });
     screen.getByRole("heading", { level: 2 }).focus();
     view.unmount();
+    // The panel gives the focus back once its teardown is over.
+    await Promise.resolve();
     expect(second).toHaveFocus();
     main.remove();
   });
@@ -167,8 +176,44 @@ describe("Drawer (detail panel)", () => {
     await vi.waitFor(() => expect(screen.getByRole("heading", { level: 2 })).toHaveFocus());
     main.querySelector("#gone")!.remove();
     view.unmount();
+    // The panel gives the focus back once its teardown is over.
+    await Promise.resolve();
     expect(main.querySelector("#left")).toHaveFocus();
     main.remove();
+  });
+
+  // #628 review: a dialog over the panel (YAML, Shell, a revision) goes with it
+  // when its object goes. The row the panel gives the focus back to must be live
+  // by then: the dialog's hold on the page is released in the same teardown.
+  it("gives focus back to its row when a dialog over it closes in the same tick", async () => {
+    // As a browser does, and jsdom does not: an inert element takes no focus.
+    const focus = HTMLElement.prototype.focus;
+    const spy = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, options) {
+      if (this.closest("[inert]") === null) focus.call(this, options);
+    });
+    try {
+      host = document.createElement("div");
+      host.setAttribute("data-drawer-host", "");
+      const main = document.createElement("main");
+      main.innerHTML = '<div class="list-row" role="button" tabindex="0" id="row"></div>';
+      document.body.append(main, host);
+      const row = main.querySelector<HTMLElement>("#row")!;
+      row.focus();
+      const view = render(PanelWithDialog);
+      await vi.waitFor(() => expect(screen.getByRole("heading", { name: "api-0" })).toHaveFocus());
+      const yaml = screen.getByRole("button", { name: "YAML" });
+      yaml.focus();
+      await fireEvent.click(yaml);
+      await vi.waitFor(() => expect(screen.getByRole("heading", { name: "api-0.yaml" })).toHaveFocus());
+      expect(row.closest("[inert]")).not.toBeNull();
+
+      view.unmount();
+      await vi.waitFor(() => expect(row).toHaveFocus());
+      expect(document.querySelectorAll("[inert]")).toHaveLength(0);
+      main.remove();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("pins its footer under the scrolling body", () => {
