@@ -259,7 +259,7 @@ pub(crate) fn api_status_is(error: &kube::Error, code: u16, reason: &str) -> boo
 }
 
 /// Why an optional part is missing: `forbidden` for a 403, else what the API said.
-fn optional_reason(error: &kube::Error, forbidden: &str) -> String {
+pub(crate) fn optional_reason(error: &kube::Error, forbidden: &str) -> String {
     if api_status_is(error, 403, "Forbidden") {
         forbidden.to_string()
     } else {
@@ -268,7 +268,7 @@ fn optional_reason(error: &kube::Error, forbidden: &str) -> String {
 }
 
 /// A pod that no longer holds its room.
-fn finished(pod: &Pod) -> bool {
+pub(crate) fn finished(pod: &Pod) -> bool {
     matches!(
         pod.status.as_ref().and_then(|s| s.phase.as_deref()),
         Some("Succeeded" | "Failed")
@@ -318,7 +318,7 @@ fn is_sidecar(c: &Container) -> bool {
 }
 
 /// A pod's figures from its own spec, with its overhead.
-fn spec_figures(spec: &PodSpec) -> PodFigures {
+pub(crate) fn spec_figures(spec: &PodSpec) -> PodFigures {
     let regular: Vec<EffectiveContainer> = spec.containers.iter().map(effective_of).collect();
     let init: Vec<(EffectiveContainer, bool)> = spec
         .init_containers
@@ -360,7 +360,7 @@ fn pod_usage(doc: &serde_json::Value) -> HashMap<String, Vec<ContainerUsageInfo>
 
 /// One node: its allocatable, whether a new pod can land on it, and what
 /// the pods of other workloads on it ask for.
-fn node_facts(
+pub(crate) fn node_facts(
     node: &Node,
     others: &[&Pod],
     memory_used: Option<&HashMap<String, f64>>,
