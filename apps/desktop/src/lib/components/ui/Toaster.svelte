@@ -3,10 +3,20 @@
 	import Button from './Button.svelte';
 	import KeepTogether from './KeepTogether.svelte';
 	import StatusGlyph from './StatusGlyph.svelte';
+	import { layout } from '#lib/stores/layout.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 
 	// The outcome is a shape as well as a colour: circle, triangle, square.
 	const tone = { ok: 'text-success', warn: 'text-warning', err: 'text-error' } as const;
+
+	// An open detail panel's actions share the bottom right corner: the toasts
+	// stand above them (#636). The variable feeds the anchor in <style> below.
+	$effect(() => {
+		const root = document.documentElement.style;
+		const inset = layout.panelActionsInset;
+		if (inset > 0) root.setProperty('--panel-actions-inset', `${inset}px`);
+		else root.removeProperty('--panel-actions-inset');
+	});
 </script>
 
 {#if toasts.items.length > 0}
@@ -42,3 +52,11 @@
 		{/each}
 	</div>
 {/if}
+
+<style>
+	/* The toasts' anchor: bottom-14, above the collapsed log panel's bar, or
+	   above an open detail panel's action row when that reaches higher (#636). */
+	div[aria-live] {
+		bottom: max(3.5rem, var(--panel-actions-inset, 0px));
+	}
+</style>
