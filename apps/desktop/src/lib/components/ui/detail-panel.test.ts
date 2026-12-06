@@ -176,6 +176,24 @@ describe("Drawer (detail panel)", () => {
     const footer = screen.getByRole("button", { name: "Open logs" }).closest("footer")!;
     expect(footer.previousElementSibling).toHaveAttribute("data-panel-body");
   });
+
+  // #636: the toasts stand above the action row; the panel says where it starts.
+  it("tells the layout how far above the window's bottom its pinned actions start", () => {
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.tagName === "FOOTER" ? new DOMRect(0, window.innerHeight - 124, 360, 112) : rect.call(this);
+    });
+    const view = panel({ footer: html('<button type="button">Open logs</button>') });
+    expect(layout.panelActionsInset).toBe(124);
+    view.unmount();
+    expect(layout.panelActionsInset).toBe(0);
+    spy.mockRestore();
+  });
+
+  it("without actions it leaves the toasts where they are", () => {
+    panel();
+    expect(layout.panelActionsInset).toBe(0);
+  });
 });
 
 describe("StatusHero", () => {
