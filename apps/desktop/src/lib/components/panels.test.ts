@@ -300,6 +300,39 @@ describe("PodDrawer", () => {
     expect(document.querySelector('[data-container="legacy"] [data-resource-row]')).toBeNull();
   });
 
+  it("marks a native sidecar's card as the Resources section does, with its image, readiness and rows (#653)", async () => {
+    const withSidecar = pod({
+      ready: false,
+      ready_containers: 1,
+      total_containers: 2,
+      containers: [
+        { name: "api", image: "registry.example/api:1.4", ready: true, sidecar: false, resources: API_RESOURCES },
+        { name: "mesh", image: "registry.example/mesh:1.0", ready: false, sidecar: true, resources: MESH_RESOURCES },
+      ],
+    });
+    const metrics = { ...API_0_METRICS, containers: [...(API_0_METRICS.containers ?? []), { name: "mesh", cpu_millis: 12, memory_bytes: 20 * Mi }] };
+    await loadWithMetrics([withSidecar], [metrics]);
+    render(PodDrawer, { props: { pod: withSidecar, onClose: vi.fn() } });
+
+    const card = (name: string) => document.querySelector<HTMLElement>(`[data-container="${name}"]`)!;
+    const mark = (name: string) => card(name).querySelector<HTMLElement>("[data-container-sidecar]");
+    expect(mark("mesh")).toHaveTextContent("sidecar");
+    // A long name gives way, the word does not.
+    expect(mark("mesh")).toHaveClass("whitespace-nowrap", "shrink-0");
+    expect(card("mesh").querySelector('[title="mesh"]')).toHaveClass("truncate");
+    expect(mark("api")).toBeNull();
+    expect(card("api")).not.toHaveTextContent("sidecar");
+
+    expect(card("mesh").querySelector("[data-image-tag]")).toHaveTextContent("1.0");
+    expect(card("mesh").querySelector("svg[data-glyph]")).toHaveAttribute("data-glyph", "warn");
+    expect(card("mesh")).toHaveTextContent("not ready");
+    expect(resourceRow(card("mesh"), "cpu")).toHaveTextContent("12m used · request 50m · no limit");
+    expect(resourceRow(card("mesh"), "memory")).toHaveTextContent("20Mi used · no request · no limit");
+    // The facts count it as kubectl's READY does: the core sends 1 of 2.
+    const ready = screen.getByText("Ready", { selector: "dt" }).nextElementSibling as HTMLElement;
+    expect(ready).toHaveTextContent("1/2");
+  });
+
   it("says no sample in a container card when metrics-server answers without this pod", async () => {
     const withResources = pod({
       containers: [{ name: "api", image: "registry.example/api:1.4", ready: true, resources: API_RESOURCES }],
