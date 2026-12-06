@@ -102,6 +102,9 @@ function countByNamespace(pods: PodInfo[]): Record<string, number> {
 /** The lists `load()` fills. */
 export type MainList = "pods" | "deployments" | "events";
 
+/** What became of a `loadKind()`: its list stored, its read failed, or a later load dropped it. */
+export type KindLoad = "loaded" | "failed" | "superseded";
+
 class ResourcesStore {
   pods = $state<PodInfo[]>([]);
   namespaces = $state<NamespaceInfo[]>([]);
@@ -447,13 +450,18 @@ class ResourcesStore {
     this.forbiddenKinds = new Set(forbidden ? [...others, kind] : others);
   }
 
-  /** Load one on-demand kind (services/ingresses/configmaps/secrets). */
-  async loadKind(kind: ExtraKind): Promise<void> {
+  /**
+   * Load one on-demand kind (services/ingresses/configmaps/secrets). Says
+   * what became of it: "loaded" when its list was stored, "failed" when the
+   * read failed or there is no cluster, "superseded" when a later loadKind
+   * started meanwhile and this answer was dropped.
+   */
+  async loadKind(kind: ExtraKind): Promise<KindLoad> {
     const seq = ++this.#extraSeq;
     const kc = app.kubeconfigPath;
     const cluster = app.activeCluster;
     const ns = app.namespace ?? undefined;
-    if (!kc || !cluster) return;
+    if (!kc || !cluster) return "failed";
 
     this.extraLoading = true;
     // Another kind's error is not this one's; this kind's stays until it loads.
@@ -463,19 +471,19 @@ class ResourcesStore {
     });
     try {
       const commit = await this.#fetchKind(kind, kc, ns, cluster);
-      if (seq === this.#extraSeq) {
-        commit();
-        this.extraError = null;
-        this.loadedKinds = { ...this.loadedKinds, [kind]: ns ?? null };
-        this.#markForbidden(kind, false);
-      }
+      if (seq !== this.#extraSeq) return "superseded";
+      commit();
+      this.extraError = null;
+      this.loadedKinds = { ...this.loadedKinds, [kind]: ns ?? null };
+      this.#markForbidden(kind, false);
+      return "loaded";
     } catch (e) {
-      if (seq === this.#extraSeq) {
-        this.extraError = errorMessage(e);
-        this.#extraErrorKind = kind;
-        this.#extraErrorFor = ns ?? null;
-        this.#markForbidden(kind, isForbiddenError(this.extraError));
-      }
+      if (seq !== this.#extraSeq) return "superseded";
+      this.extraError = errorMessage(e);
+      this.#extraErrorKind = kind;
+      this.#extraErrorFor = ns ?? null;
+      this.#markForbidden(kind, isForbiddenError(this.extraError));
+      return "failed";
     } finally {
       if (seq === this.#extraSeq) this.extraLoading = false;
     }

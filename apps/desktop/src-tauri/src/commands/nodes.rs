@@ -102,6 +102,36 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_kubeconfig_that_cannot_be_loaded_is_a_failure_in_its_words() {
+        // No cluster is reached: the client is never built.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing.yaml");
+        let path = missing.to_str().expect("utf-8 path").to_string();
+        let failure = set_node_schedulable(
+            path.clone(),
+            "aks-pool1-1".into(),
+            false,
+            Some("prod-aks".into()),
+        )
+        .await
+        .expect_err("no kubeconfig");
+        assert_eq!(
+            failure,
+            NodeWriteFailure::Failed {
+                message: format!("kubeconfig file not found: {path}")
+            }
+        );
+    }
+
+    #[test]
+    fn a_client_error_is_its_reason_alone() {
+        let reason_alone = reason(KubeconfigError::ClientError {
+            reason: "no such context: prod-aks".into(),
+        });
+        assert_eq!(reason_alone, "no such context: prod-aks");
+    }
+
     #[test]
     fn the_typescript_type_has_the_serde_fields() {
         for failure in [

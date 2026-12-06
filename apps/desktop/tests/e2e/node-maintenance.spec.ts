@@ -2,7 +2,8 @@
 // the Nodes list and in its panel, and its taints are listed; delivery 2 (§4),
 // cordon and uncordon from the panel. The Tauri mock answers list_nodes from
 // NODES (tauri-mock.ts): node-1 NotReady, aks-pool1-0 Ready, aks-pool1-1
-// cordoned with three taints; set_node_schedulable updates them.
+// cordoned with three taints; set_node_schedulable updates them, the cordon's
+// taint a second later, as the node lifecycle controller does.
 import { type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 import { FIXTURES, tauriMockScript } from "./tauri-mock";
@@ -85,20 +86,24 @@ test("cordon then uncordon from the panel: pending, the toast, and the list and 
   await expect(uncordon).toBeVisible();
   await expect(uncordon).not.toHaveAttribute("aria-busy");
   await expect(panel.locator("[data-hero]").getByText("Ready · cordoned", { exact: true })).toBeVisible();
-  await expect(panel.getByRole("list", { name: "Taints" }).getByRole("listitem")).toHaveText([
-    /^node\.kubernetes\.io\/unschedulable\s*NoSchedule$/,
-  ]);
   const badge = row(page, "aks-pool1-0").locator("[data-state]");
   await expect(badge).toHaveText("Ready, SchedulingDisabled");
   await expect(badge).toHaveAttribute("data-state", "warn");
+  // The controller's taint is not there yet on the first read after the
+  // write (the mock adds it a second later); the second read brings it.
+  const taints = panel.getByRole("list", { name: "Taints" });
+  await expect(taints).toHaveCount(0);
+  await expect(taints.getByRole("listitem")).toHaveText([/^node\.kubernetes\.io\/unschedulable\s*NoSchedule$/]);
 
   await uncordon.click();
   await expect(toast(page, "aks-pool1-0 uncordoned: it takes new pods again.")).toBeVisible();
   await expect(footer.getByRole("button", { name: "Cordon" })).toBeVisible();
   await expect(panel.locator("[data-hero]")).toHaveAttribute("data-hero", "none");
-  await expect(panel.getByText("Taints", { exact: true })).toHaveCount(0);
   await expect(badge).toHaveText("Ready");
   await expect(badge).toHaveAttribute("data-state", "ok");
+  // The same lag the other way: the taint goes on the second read.
+  await expect(taints.getByRole("listitem")).toHaveCount(1);
+  await expect(panel.getByText("Taints", { exact: true })).toHaveCount(0);
 
   const writes = await page.evaluate(() => window.__nodeWrites);
   expect(writes).toEqual([
