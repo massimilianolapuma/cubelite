@@ -103,6 +103,12 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("rollback_deployment", Kind::Write),
     // Cordon and uncordon a node (#664).
     ("set_node_schedulable", Kind::Write),
+    // A node's drain (#664 §5): its review reads, its start cordons and
+    // evicts. Its stop writes nothing, so a cluster made read-only while a
+    // drain runs can still stop it.
+    ("drain_plan", Kind::Read),
+    ("start_drain", Kind::Write),
+    ("stop_drain", Kind::Read),
     // Changes to the cluster.
     ("apply_resource_yaml", Kind::Write),
     ("resource_facts", Kind::Read),
@@ -304,7 +310,7 @@ mod tests {
 
     const PROD: &str = "aks-prod-01-emm";
 
-    const WRITES: [&str; 9] = [
+    const WRITES: [&str; 10] = [
         "apply_resource_yaml",
         "delete_pod",
         "restart_deployment",
@@ -313,6 +319,7 @@ mod tests {
         "clear_resources_override",
         "rollback_deployment",
         "set_node_schedulable",
+        "start_drain",
         "start_exec",
     ];
 
@@ -409,6 +416,8 @@ mod tests {
             "cluster_settings",
             "deployment_history",
             "compare_revisions",
+            "drain_plan",
+            "stop_drain",
         ] {
             assert_eq!(
                 f.check(
