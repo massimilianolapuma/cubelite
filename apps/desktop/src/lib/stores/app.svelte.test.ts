@@ -116,3 +116,25 @@ describe("isView", () => {
     expect(isView("settings")).toBe(false);
   });
 });
+
+// #629: what a palette action that goes somewhere in the window closes first.
+describe("closeDialogs", () => {
+  it("closes every modal innermost first, then Preferences and the onboarding; not the palette or the panel", () => {
+    const closed: string[] = [];
+    const offOuter = app.pushModal(() => closed.push("outer"));
+    const offInner = app.pushModal(() => closed.push("inner"));
+    app.preferencesOpen = true;
+    app.onboardingOpen = true;
+    app.paletteOpen = true;
+    app.selectedPod = pod;
+
+    app.closeDialogs();
+    expect(closed).toEqual(["inner", "outer"]);
+    expect(app.preferencesOpen).toBe(false);
+    expect(app.onboardingOpen).toBe(false);
+    expect(app.paletteOpen).toBe(true);
+    expect(app.selectedPod).toEqual(pod);
+    offInner();
+    offOuter();
+  });
+});

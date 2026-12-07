@@ -367,6 +367,29 @@ describe("PreferencesModal", () => {
     }
   });
 
+  // #629: Integrations settings chosen in the palette over an open Preferences.
+  it("goes to a section asked for while it is open", async () => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      app.openPreferences();
+      const view = render(PreferencesModal);
+      await tick();
+      expect(scrolled).toEqual([]);
+
+      app.openPreferences("integrations");
+      await tick();
+      await tick();
+      expect(scrolled).toEqual([screen.getByRole("region", { name: "Integrations" })]);
+      expect(app.preferencesSection).toBeNull();
+      view.unmount();
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
   it("opens on the kubeconfig files when asked (All Clusters' Open Preferences)", async () => {
     const scrolled: Element[] = [];
     Element.prototype.scrollIntoView = function (this: Element) {
