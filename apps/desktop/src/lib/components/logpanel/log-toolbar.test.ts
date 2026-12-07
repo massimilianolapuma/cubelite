@@ -759,3 +759,46 @@ describe("LogToolbar menus from the keyboard (#748)", () => {
     expect(exportLog).toHaveBeenCalledWith("api-0_worker.log", expect.any(String));
   });
 });
+
+// #748 review: an open menu holds the focus (bits-ui traps it), so ⌘F / Ctrl+F
+// (logPanel.focusSearch, from the window or the pop-out) closes it first: the
+// search field gets the focus, and no menu is left over it.
+describe("LogToolbar search shortcut with a menu open (#748)", () => {
+  for (const detached of [false, true]) {
+    const where = detached ? "in the pop-out" : "in the panel";
+
+    for (const which of ["container picker", "More log options"] as const) {
+      it(`focusSearch with the ${which} open ${where} closes the menu and focuses the search field`, async () => {
+        const s = new LogSession("default", "api-0");
+        s.containers = [container({ name: "worker" }), container({ name: "envoy", sidecar: true })];
+        s.container = "worker";
+        render(LogToolbar, { props: { session: s, detached } });
+        const toggle =
+          which === "More log options"
+            ? screen.getByRole("button", { name: "More log options" })
+            : screen.getByRole("button", { name: /^worker/ });
+        laidOut(toggle);
+        toggle.focus();
+        await fireEvent.keyDown(toggle, { key: "Enter" });
+        const menu = await screen.findByRole("menu");
+        await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
+
+        logPanel.focusSearch();
+
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+        const search = screen.getByPlaceholderText("Search… (⌘F)");
+        await waitFor(() => expect(search).toHaveFocus());
+        // It keeps it: nothing gives the focus back to the toggle afterwards.
+        await new Promise((r) => setTimeout(r, 50));
+        expect(search).toHaveFocus();
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+      });
+    }
+  }
+
+  it("focusSearch with no menu open focuses the search field at once", () => {
+    render(LogToolbar, { props: { session: sessionWith(["x"]) } });
+    logPanel.focusSearch();
+    expect(screen.getByPlaceholderText("Search… (⌘F)")).toHaveFocus();
+  });
+});

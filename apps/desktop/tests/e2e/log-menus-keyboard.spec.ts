@@ -152,3 +152,52 @@ test("the log toolbar's menus in the pop-out window, from the keyboard alone", a
   await openPopout(page);
   await walk(page);
 });
+
+// Ctrl+F (⌘F) with a toolbar menu open: an open menu holds the focus, so the
+// shortcut closes it first; the search field gets the focus and what is typed.
+// Nothing is left holding the pointer away from the page.
+async function searchOverOpenMenu(page: Page) {
+  const bar = page.getByTestId("log-toolbar");
+  const search = bar.getByPlaceholder("Search… (⌘F)");
+  for (const toggle of [bar.getByRole("button", { name: "More log options" }), bar.getByRole("button", { name: /^worker/ })]) {
+    await toggle.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press("Control+F");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(search).toBeFocused();
+    await page.keyboard.type("seeded");
+    await expect(search).toHaveValue("seeded");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(await page.evaluate(() => getComputedStyle(document.body).pointerEvents)).not.toBe("none");
+    await search.fill("");
+  }
+}
+
+test("Ctrl+F with a log toolbar menu open over the pod panel closes the menu and focuses search", async ({ page }) => {
+  await boot(page);
+  const panel = await openLogsOverPod(page);
+  await searchOverOpenMenu(page);
+  await expect(panel).toBeVisible();
+});
+
+test("Ctrl+F with a log toolbar menu open in the pop-out closes the menu and focuses search", async ({ page }) => {
+  await boot(page);
+  await openPopout(page);
+  await searchOverOpenMenu(page);
+});
+
+test("Ctrl+L with a log toolbar menu open collapses the log panel and leaves no menu behind", async ({ page }) => {
+  await boot(page);
+  await openLogsOverPod(page);
+  const bar = page.getByTestId("log-toolbar");
+  await bar.getByRole("button", { name: "More log options" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Control+L");
+  await expect(bar).toHaveCount(0);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  expect(await page.evaluate(() => getComputedStyle(document.body).pointerEvents)).not.toBe("none");
+  await page.keyboard.press("Control+L");
+  await expect(bar).toBeVisible();
+  await bar.getByRole("button", { name: "More log options" }).click();
+  await expect(page.getByRole("menuitem", { name: "Export visible…" })).toBeVisible();
+});

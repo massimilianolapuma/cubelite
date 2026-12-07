@@ -34,6 +34,7 @@
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { errorMessage } from '#lib/errors.ts';
 	import type { KeyedLogLine } from '#lib/stores/logs.svelte.ts';
+	import { closeMenus } from '#lib/escape-key.ts';
 
 	let { session, detached = false }: { session: LogSession; detached?: boolean } = $props();
 
@@ -44,6 +45,8 @@
 	// it in the pop-out, whose toolbar is at the top (#624); a menu taller than
 	// its room scrolls inside itself.
 	const menuSide = $derived(detached ? 'bottom' : 'top');
+	/** How long ⌘F waits for a closing menu, in frames, before it focuses the search field anyway. */
+	const MENU_CLOSE_FRAMES = 30;
 	let searchInput = $state<HTMLInputElement | null>(null);
 
 	const TAIL_PRESETS = [100, 500, 1000, 5000];
@@ -108,8 +111,28 @@
 		untrack(() => logPanel.search.recompute(session.lines));
 	});
 
+	// ⌘F / Ctrl+F, from the main window or the pop-out. An open menu holds the
+	// focus (a bits-ui menu traps it, #748): close it first, and focus the field
+	// once it is gone, after it has given the focus back to its toggle.
+	function focusSearch() {
+		if (document.querySelector('[role="menu"]') === null) {
+			searchInput?.focus();
+			return;
+		}
+		closeMenus();
+		let frames = 0;
+		const focusWhenClosed = () => {
+			if (document.querySelector('[role="menu"]') !== null && ++frames < MENU_CLOSE_FRAMES) {
+				requestAnimationFrame(focusWhenClosed);
+				return;
+			}
+			searchInput?.focus();
+		};
+		requestAnimationFrame(focusWhenClosed);
+	}
+
 	$effect(() => {
-		logPanel.registerSearchFocus(() => searchInput?.focus());
+		logPanel.registerSearchFocus(focusSearch);
 		return () => logPanel.registerSearchFocus(null);
 	});
 
