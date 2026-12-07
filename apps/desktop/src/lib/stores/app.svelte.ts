@@ -61,7 +61,7 @@ export interface UnsavedEdit {
  */
 export interface PreferencesLeave {
   /** What was asked for (a view chosen in the palette, the switch): carried out on Discard. */
-  then: (() => void) | null;
+  onDiscard: (() => void) | null;
   /** The cluster a switch goes to; null for a close of Preferences. */
   switchTo: string | null;
 }
@@ -151,7 +151,7 @@ class AppState {
    */
   closePreferences(then: (() => void) | null = null): boolean {
     if (this.preferencesOpen && this.unsavedEdits().length > 0) {
-      this.preferencesLeave = { then, switchTo: null };
+      this.preferencesLeave = { onDiscard: then, switchTo: null };
       return false;
     }
     this.preferencesLeave = null;
@@ -170,7 +170,7 @@ class AppState {
   askBeforeSwitch(cluster: string, then: () => void): boolean {
     const lost = this.preferencesOpen ? this.unsavedEdits().filter((edit) => edit.followsContext === true) : [];
     if (lost.length > 0) {
-      this.preferencesLeave = { then, switchTo: cluster };
+      this.preferencesLeave = { onDiscard: then, switchTo: cluster };
       return false;
     }
     then();
@@ -190,7 +190,7 @@ class AppState {
     const leave = this.preferencesLeave;
     this.preferencesLeave = null;
     if (leave?.switchTo == null) this.preferencesOpen = false;
-    leave?.then?.();
+    leave?.onDiscard?.();
   }
 
   /**
@@ -294,7 +294,7 @@ class AppState {
         const below = handlers.slice(i + 1);
         this.preferencesLeave = {
           switchTo: null,
-          then: () => {
+          onDiscard: () => {
             for (const closeBelow of below) closeBelow();
             this.onboardingOpen = false;
             then();
