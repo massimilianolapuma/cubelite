@@ -175,6 +175,17 @@ class AppState {
     };
   }
 
+  /**
+   * Close every dialog (#629): each modal through its own close handler,
+   * innermost first, then Preferences and the onboarding. The palette and the
+   * panel stay. A modal may refuse (an edit being applied): it stays open.
+   */
+  closeDialogs(): void {
+    for (const close of [...this.#modalStack].reverse()) close();
+    this.preferencesOpen = false;
+    this.onboardingOpen = false;
+  }
+
   /** Close the topmost overlay; returns false if nothing was open. */
   closeTopOverlay(): boolean {
     if (this.paletteOpen) {

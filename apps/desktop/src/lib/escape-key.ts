@@ -25,3 +25,16 @@ export function handleEscape(event: KeyboardEvent): boolean {
   }
   return false;
 }
+
+/**
+ * Close the open menu, if there is one, and nothing else (#629): the command
+ * palette opens over it, and an open menu would stay drawn above the palette's
+ * backdrop, out of reach. A bits-ui menu closes on Esc from its own listener on
+ * the document (one Esc closes a submenu and the menu it hangs from); the key
+ * is sent to the document alone, so it never reaches the window's Esc, which
+ * would close an overlay.
+ */
+export function closeMenus(): void {
+  if (document.querySelector('[role="menu"]') === null) return;
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: false, cancelable: true }));
+}

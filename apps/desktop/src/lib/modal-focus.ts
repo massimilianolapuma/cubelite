@@ -11,8 +11,10 @@
  * closes. Inert alone would let Tab leave the last control for the browser's
  * own UI, so Tab and Shift+Tab also wrap at the dialog's edges.
  *
- * What opened later than the dialog (the command palette, a select's list
- * portaled to `<body>`) is not made inert, and keeps its own focus handling.
+ * The command palette is a layer of its own (#629): opened over a dialog, it
+ * holds the keyboard and the dialog is inert until it closes. What else opened
+ * later than the dialog (a select's list portaled to `<body>`) is not made
+ * inert, and keeps its own focus handling.
  *
  * The toasts (`data-modal-keep`) are not made inert either: they report what the
  * dialog just did, inert would silence their live region for a screen reader,
@@ -95,8 +97,8 @@ function onKeydown(event: KeyboardEvent): void {
   const { dialog } = top;
   const active = document.activeElement;
   const inside = active instanceof HTMLElement && dialog.contains(active);
-  // Focus in something that opened over the dialog (the palette, a select's
-  // list): that keeps its own handling. On nothing at all: back into the dialog.
+  // Focus in something that opened over the dialog (a select's list): that
+  // keeps its own handling. On nothing at all: back into the dialog.
   if (!inside && active !== null && active !== document.body && active.closest("[inert]") === null) return;
 
   const stops = tabbables(dialog);

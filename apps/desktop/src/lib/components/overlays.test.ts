@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, fireEvent, within } from "@testing-library/svelte";
 import { tick } from "svelte";
@@ -35,6 +35,8 @@ import Toaster from "./ui/Toaster.svelte";
 import DeletePodDialog from "./DeletePodDialog.svelte";
 import PreferencesModal from "./PreferencesModal.svelte";
 import OnboardingModal from "./OnboardingModal.svelte";
+import ConnectingOverlay from "./ui/ConnectingOverlay.svelte";
+import { TOP_Z, overlayZ } from "#lib/overlay-z.ts";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
 import { settings } from "#lib/stores/settings.svelte.ts";
@@ -361,6 +363,29 @@ describe("PreferencesModal", () => {
       expect(scrolled).toHaveLength(1);
       expect(scrolled[0].firstElementChild).toBe(screen.getByTestId("prometheus-prefs"));
       expect(scrolled[0].contains(screen.getByTestId("elastic-prefs"))).toBe(false);
+      view.unmount();
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
+  // #629: Integrations settings chosen in the palette over an open Preferences.
+  it("goes to a section asked for while it is open", async () => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      app.openPreferences();
+      const view = render(PreferencesModal);
+      await tick();
+      expect(scrolled).toEqual([]);
+
+      app.openPreferences("integrations");
+      await tick();
+      await tick();
+      expect(scrolled).toEqual([screen.getByRole("region", { name: "Integrations" })]);
+      expect(app.preferencesSection).toBeNull();
       view.unmount();
     } finally {
       delete (Element.prototype as Partial<Element>).scrollIntoView;
@@ -818,5 +843,49 @@ describe("OnboardingModal", () => {
     await fireEvent.click(screen.getByText("Skip"));
     expect(settings.onboardingSeen.value).toBe(true);
     expect(app.onboardingOpen).toBe(false);
+  });
+});
+
+// #629: Esc cancels a switch before it closes any overlay, so the connecting
+// overlay is the topmost layer, whatever is open under it.
+describe("ConnectingOverlay", () => {
+  afterEach(() => {
+    app.connecting = null;
+  });
+
+  it("is drawn above every overlay, however deep they stack", async () => {
+    app.connecting = "staging";
+    render(ConnectingOverlay);
+    await tick();
+    const overlay = screen.getByRole("status");
+    expect(overlay).toHaveClass(`z-${TOP_Z}`);
+    expect(overlayZ(1000).card).toBeLessThan(TOP_Z);
+    expect(overlayZ(1000).backdrop).toBeLessThan(TOP_Z);
+  });
+
+  it("holds the keyboard over an open dialog, its Cancel live, and gives it back when the switch ends", async () => {
+    render(DeletePodDialog, { props: { pod, cluster: "prod", onCancel: vi.fn(), onConfirm: vi.fn() } });
+    await tick();
+    const dialog = screen.getByRole("dialog", { name: "Delete Pod" });
+    const cancelDelete = within(dialog).getByRole("button", { name: "Cancel" });
+    cancelDelete.focus();
+
+    render(ConnectingOverlay);
+    app.connecting = "staging";
+    await tick();
+    const overlay = screen.getByRole("status");
+    expect(dialog.closest("[inert]")).not.toBeNull();
+    expect(overlay.closest("[inert]")).toBeNull();
+    // The focus leaves the dialog's control, which would still take Enter or Space.
+    await Promise.resolve();
+    expect(overlay.contains(document.activeElement)).toBe(true);
+    // On the overlay itself, not on its Cancel: no ring shows for a moment.
+    expect(within(overlay).getByRole("button", { name: "Cancel" })).not.toHaveFocus();
+
+    app.connecting = null;
+    await tick();
+    await Promise.resolve();
+    expect(dialog.closest("[inert]")).toBeNull();
+    expect(cancelDelete).toHaveFocus();
   });
 });

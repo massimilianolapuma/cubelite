@@ -29,7 +29,12 @@
 	import { tintStyle } from '#lib/appearance.ts';
 	import type { ConnectionState } from '#lib/stores/clusters.svelte.ts';
 	import { providerOf } from '#lib/provider.ts';
-	import type { Component } from 'svelte';
+	import { tick, untrack, type Component } from 'svelte';
+	import type { Attachment } from 'svelte/attachments';
+	import { focusOrigin } from '#lib/focus-origin.ts';
+	import { holdFocus } from '#lib/modal-focus.ts';
+	import { overlayZ } from '#lib/overlay-z.ts';
+	import { closeMenus } from '#lib/escape-key.ts';
 
 	interface Action {
 		label: string;
@@ -37,6 +42,8 @@
 		view?: View;
 		/** Takes precedence over `view` navigation in the select handler. */
 		run?: () => void;
+		/** It shows something in the window: the dialogs under the palette close first (#629). */
+		inWindow?: boolean;
 	}
 	const staticActions: Action[] = [
 		{ label: 'All Clusters dashboard', icon: House, view: 'dashboard' },
@@ -63,6 +70,7 @@
 					{
 						label: 'Open pod logs',
 						icon: FileText,
+						inWindow: true,
 						run: () =>
 							void logPanel.openFor({
 								namespace: app.selectedPod!.namespace,
@@ -106,14 +114,52 @@
 	let highlighted = $state('');
 	// Every opening starts from the top: a highlight left over from the last
 	// search would make ↵ / ⌘↵ act on it (Esc closes via closeTopOverlay).
+	//
+	// The palette opens over whatever is open, a dialog included (#629, Tonal
+	// §9.3: Esc closes it first): drawn above the dialogs open now, it holds the
+	// keyboard while open and gives it back, on close, to what had it before.
+	// Both are read as it opens, before its input takes the focus.
+	let opener: HTMLElement | null = null;
+	let z = $state(overlayZ(0));
 	$effect.pre(() => {
-		if (!app.paletteOpen) highlighted = '';
+		if (!app.paletteOpen) {
+			highlighted = '';
+			return;
+		}
+		untrack(() => {
+			// An open menu would stay above the backdrop, out of reach: it closes,
+			// first, so that the focus goes back to its button when the palette closes.
+			closeMenus();
+			opener = focusOrigin();
+			z = overlayZ(app.openModals + (app.onboardingOpen ? 1 : 0));
+		});
 	});
+	const holdKeyboard: Attachment<HTMLElement> = (layer) =>
+		holdFocus(layer, {
+			opener,
+			initial: () => layer.querySelector<HTMLElement>('input'),
+			keep: [...document.querySelectorAll('[data-palette-backdrop]')]
+		});
+
+	/**
+	 * Run what shows something in the window (a view, a cluster's logs) once
+	 * the dialogs under the palette have closed (#629): the user sees where they
+	 * went. A dialog that does not close now (an edit being applied) stays in
+	 * front, and the window stays as it is.
+	 */
+	async function inWindow(run: () => void) {
+		close();
+		app.closeDialogs();
+		await tick();
+		if (app.openModals > 0) return;
+		run();
+	}
 
 	function openResource(view: View, pin: boolean) {
-		close();
-		if (pin) profiles.pin(view);
-		app.navigate(view);
+		void inWindow(() => {
+			if (pin) profiles.pin(view);
+			app.navigate(view);
+		});
 	}
 
 	/** ⌘↵ (Ctrl+↵ elsewhere) on a type: open it and pin it to the active profile. */
@@ -151,25 +197,47 @@
 		if (name !== app.activeCluster) void clusters.switchCluster(name);
 	}
 
+	// Preferences and Integrations settings open over the dialogs open now (as
+	// Mod+, does); Kibana and Grafana open outside the window: neither closes them.
 	function selectAction(action: Action) {
-		close();
+		const view = action.view;
 		if (action.run) {
-			action.run();
+			const run = action.run;
+			if (action.inWindow) void inWindow(run);
+			else {
+				close();
+				run();
+			}
 			return;
 		}
 		if (action.label === 'Preferences') {
+			close();
 			app.preferencesOpen = true;
 			return;
 		}
-		if (action.view) app.navigate(action.view);
+		if (view) void inWindow(() => app.navigate(view));
+		else close();
 	}
 </script>
 
 {#if app.paletteOpen}
 	<!-- Backdrop click closes; Esc handled by the global handler. -->
-	<div class="animate-fadein fixed inset-0 z-40 bg-black/45" role="presentation" onclick={close}></div>
+	<div
+		class="animate-fadein fixed inset-0 bg-black/45"
+		style="z-index: {z.backdrop};"
+		role="presentation"
+		data-palette-backdrop
+		onclick={close}
+	></div>
 	<!-- 580 px (Tonal §8.6), narrower than a small window allows. -->
-	<div class="fixed inset-x-0 top-[110px] z-50 mx-auto w-[580px] max-w-[calc(100vw-2rem)]">
+	<div
+		class="fixed inset-x-0 top-[110px] mx-auto w-[580px] max-w-[calc(100vw-2rem)]"
+		style="z-index: {z.card};"
+		role="dialog"
+		aria-modal="true"
+		aria-label="Command palette"
+		{@attach holdKeyboard}
+	>
 		<Command.Root
 			bind:value={highlighted}
 			filter={paletteFilter}
@@ -187,8 +255,10 @@
 				/>
 				<Kbd label="esc" />
 			</div>
-			<!-- A scroller is a Tab stop of its own (Chromium): it shows the ring inside. -->
-			<Command.List class="focus-ring-inset max-h-80 min-h-0 overflow-y-auto rounded-b-xl p-2">
+			<!-- A scroller is a Tab stop of its own (Chromium): it shows the ring inside.
+			     Said outright, so that Tab, which stays in the palette (#629), reaches it in
+			     every engine. -->
+			<Command.List tabindex={0} class="focus-ring-inset max-h-80 min-h-0 overflow-y-auto rounded-b-xl p-2">
 				<Command.Viewport>
 					<Command.Empty class="type-body-sm py-6 text-center text-text-subtle">
 						No results.

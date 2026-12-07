@@ -1,6 +1,8 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
+import { tick } from "svelte";
+import { closeMenus } from "#lib/escape-key.ts";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
@@ -500,10 +502,10 @@ describe("LogToolbar menus and Esc", () => {
       try {
         const toggle = screen.getByRole("button", { name: /^worker/ });
         await fireEvent.click(toggle);
-        const item = screen.getByRole("button", { name: /^sidecar/ });
+        const item = screen.getByRole("menuitem", { name: /^sidecar/ });
         item.focus();
         await fireEvent.keyDown(item, { key: "Escape" });
-        expect(screen.queryByRole("button", { name: /^sidecar/ })).toBeNull();
+        expect(screen.queryByRole("menuitem", { name: /^sidecar/ })).toBeNull();
         expect(toggle).toHaveAttribute("aria-expanded", "false");
         expect(toggle).toHaveFocus();
         expect(seen).toEqual([true]);
@@ -529,6 +531,33 @@ describe("LogToolbar menus and Esc", () => {
       }
     });
   }
+
+  // #629: the command palette closes an open menu as it opens (closeMenus).
+  it("both menus are menus, named, which closeMenus closes without the window's Esc", async () => {
+    const { seen, done } = setup();
+    try {
+      const picker = screen.getByRole("button", { name: /^worker/ });
+      await fireEvent.click(picker);
+      const menu = screen.getByRole("menu", { name: "Container" });
+      expect(within(menu).getByRole("menuitem", { name: /^sidecar/ })).toBeInTheDocument();
+      closeMenus();
+      await tick();
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(picker).toHaveAttribute("aria-expanded", "false");
+
+      const more = screen.getByRole("button", { name: "More log options" });
+      await fireEvent.click(more);
+      const overflow = screen.getByRole("menu", { name: "More log options" });
+      expect(within(overflow).getByRole("menuitemcheckbox", { name: /Timestamps/ })).toBeInTheDocument();
+      expect(within(overflow).getByRole("menuitem", { name: "Export visible…" })).toBeInTheDocument();
+      closeMenus();
+      await tick();
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(seen).toEqual([]);
+    } finally {
+      done();
+    }
+  });
 
   it("leaves Esc alone while no toolbar menu is open", async () => {
     const { seen, done } = setup();

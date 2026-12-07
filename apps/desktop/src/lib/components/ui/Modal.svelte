@@ -5,6 +5,7 @@
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { focusOrigin } from '#lib/focus-origin.ts';
 	import { holdFocus } from '#lib/modal-focus.ts';
+	import { overlayZ } from '#lib/overlay-z.ts';
 
 	let {
 		title,
@@ -70,13 +71,10 @@
 	});
 
 	// A modal opened from another (an unlock confirmation from Preferences) stacks
-	// above it: its backdrop covers the card below, which is dimmed and out of the
-	// pointer's reach. The first one keeps the z-40 / z-50 pair; each one above
-	// takes the next pair over the card below it. Read once, before this modal
-	// registers: the modals open now are the ones below it.
+	// above it (overlayZ). Read once, before this modal registers: the modals open
+	// now are the ones below it.
 	const depth = app.openModals;
-	const backdropZ = depth === 0 ? 40 : 49 + 2 * depth;
-	const cardZ = 50 + 2 * depth;
+	const { backdrop: backdropZ, card: cardZ } = overlayZ(depth);
 
 	// The pinned region takes the keyboard only when there is something to scroll.
 	let pinnedEl = $state<HTMLElement | null>(null);

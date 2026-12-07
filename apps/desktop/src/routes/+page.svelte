@@ -141,15 +141,22 @@
 			return;
 		}
 		event.preventDefault();
+		// While a switch connects, its overlay is the topmost layer: nothing opens over it.
+		if (app.connecting !== null && (action.type === 'palette' || action.type === 'preferences')) return;
+		// The palette is the topmost overlay (#629): what a shortcut opens closes it
+		// first, as the palette's own Preferences and cluster rows do, or it would
+		// stay open, hidden and holding the keyboard, under what was opened.
 		if (action.type === 'palette') {
 			app.paletteOpen = !app.paletteOpen;
 		} else if (action.type === 'preferences') {
+			app.paletteOpen = false;
 			app.preferencesOpen = true;
 		} else if (action.type === 'switch-profile') {
 			profiles.activateIndex(action.index);
 		} else {
 			const target = clusters.contexts[action.index];
 			if (target && target.name !== app.activeCluster) {
+				app.paletteOpen = false;
 				void clusters.switchCluster(target.name);
 			}
 		}

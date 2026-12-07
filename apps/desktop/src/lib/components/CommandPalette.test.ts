@@ -40,6 +40,7 @@ function flush(): Promise<void> {
 }
 
 import CommandPalette from "./CommandPalette.svelte";
+import DeletePodDialog from "./DeletePodDialog.svelte";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
 import { health } from "#lib/stores/health.svelte.ts";
@@ -569,5 +570,118 @@ describe("custom kinds in Go to resource (resource-kinds §5.3)", () => {
     await flush();
     expect(app.view).toBe("crd:monitoring.coreos.com/servicemonitors");
     expect(profiles.isPinned("crd:monitoring.coreos.com/servicemonitors")).toBe(true);
+  });
+});
+
+// #629: the palette opens over a dialog (Tonal §9.3: Esc closes the palette
+// first, so it is the topmost layer): drawn above it, holding the keyboard, and
+// giving the focus back to where it was in the dialog when it closes.
+describe("over a dialog (#629)", () => {
+  const input = () => screen.getByPlaceholderText("Search clusters, resources, actions…");
+  const layer = () => screen.getByRole("dialog", { name: "Command palette" });
+  const z = (el: Element | null) => Number((el as HTMLElement | null)?.style.zIndex);
+
+  beforeEach(() => {
+    app.paletteOpen = false;
+    app.view = "overview";
+  });
+  afterEach(() => {
+    app.paletteOpen = false;
+    app.preferencesOpen = false;
+    app.onboardingOpen = false;
+  });
+
+  /** A Delete Pod dialog (a ui/Modal) open with the focus on its Cancel. */
+  async function openDialog(onCancel: () => void = () => {}) {
+    const view = render(DeletePodDialog, { props: { pod: pod(), cluster: "prod", onCancel, onConfirm: () => {} } });
+    await flush();
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    cancel.focus();
+    return { view, dialog: screen.getByRole("dialog", { name: "Delete Pod" }), cancel };
+  }
+
+  async function openPalette() {
+    render(CommandPalette);
+    app.paletteOpen = true;
+    await flush();
+  }
+
+  it("is drawn above every open dialog, its backdrop too", async () => {
+    await openDialog();
+    // A second dialog stacked on the first (an unlock asked for from Preferences).
+    render(DeletePodDialog, { props: { pod: pod({ name: "api-1" }), cluster: "prod", onCancel: () => {}, onConfirm: () => {} } });
+    await flush();
+    const cards = screen.getAllByRole("dialog", { name: "Delete Pod" });
+    const top = Math.max(...cards.map(z));
+    await openPalette();
+    expect(z(layer())).toBeGreaterThan(top);
+    expect(z(document.querySelector("[data-palette-backdrop]"))).toBeGreaterThan(top);
+  });
+
+  it("holds the keyboard: the dialog under it is inert and Tab stays in the palette", async () => {
+    const { dialog } = await openDialog();
+    await openPalette();
+    expect(input()).toHaveFocus();
+    expect(dialog.closest("[inert]")).not.toBeNull();
+    expect(layer().closest("[inert]")).toBeNull();
+    // Its backdrop stays live: a click on it closes the palette.
+    expect(document.querySelector("[data-palette-backdrop]")?.closest("[inert]")).toBeNull();
+
+    // From its last stop (the list), Tab goes round to the field, not into the dialog.
+    const list = screen.getByRole("listbox");
+    list.focus();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    list.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(input()).toHaveFocus();
+  });
+
+  it("closes first on Esc and gives the focus back to where it was in the dialog", async () => {
+    const { dialog, cancel } = await openDialog();
+    await openPalette();
+    expect(input()).toHaveFocus();
+    expect(app.closeTopOverlay()).toBe(true);
+    await flush();
+    expect(app.paletteOpen).toBe(false);
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.closest("[inert]")).toBeNull();
+    expect(cancel).toHaveFocus();
+  });
+
+  it("a view chosen over dialogs closes them first, so the view is what shows", async () => {
+    let close = () => {};
+    const onCancel = vi.fn(() => close());
+    const { view } = await openDialog(onCancel);
+    close = () => view.unmount();
+    app.preferencesOpen = true;
+    app.onboardingOpen = true;
+    await openPalette();
+    await fireEvent.click(screen.getByText("Tail logs"));
+    await flush();
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(app.preferencesOpen).toBe(false);
+    expect(app.onboardingOpen).toBe(false);
+    expect(app.view).toBe("logs");
+  });
+
+  it("a dialog that cannot close now keeps the view where it is", async () => {
+    // Its close is refused (an edit being applied): the dialog stays, in front.
+    const { dialog } = await openDialog(() => {});
+    await openPalette();
+    await fireEvent.click(screen.getByText("Tail logs"));
+    await flush();
+    expect(app.paletteOpen).toBe(false);
+    expect(dialog).toBeInTheDocument();
+    expect(app.view).toBe("overview");
+  });
+
+  it("Preferences chosen over a dialog opens over it and leaves it open", async () => {
+    const onCancel = vi.fn();
+    await openDialog(onCancel);
+    await openPalette();
+    await fireEvent.click(screen.getByText("Preferences"));
+    await flush();
+    expect(app.preferencesOpen).toBe(true);
+    expect(onCancel).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { EMPTY } from '#lib/empty.ts';
-	import { tick, untrack } from 'svelte';
+	import { tick } from 'svelte';
 	import { setMode } from 'mode-watcher';
 	import { open } from '@tauri-apps/plugin-dialog';
 	import {
@@ -55,12 +55,20 @@
 	let content = $state<HTMLElement | null>(null);
 	/** How long the scroll follows content that loads above the section. */
 	const FOLLOW_MS = 1000;
+	// The section asked for, as it opens or later while it is open (Integrations
+	// settings chosen in the palette over Preferences, #629). Taken over here so
+	// that clearing the request does not stop the scroll that follows it.
+	let target = $state<{ section: PreferencesSection } | null>(null);
+	$effect.pre(() => {
+		const section = app.preferencesSection;
+		if (section === null) return;
+		target = { section };
+		app.preferencesSection = null;
+	});
 	$effect(() => {
-		// Read once (the modal mounts per opening) so clearing it does not re-run this.
-		const wanted = untrack(() => app.preferencesSection);
+		const wanted = target?.section;
 		const el = wanted ? sections[wanted] : null;
 		if (!el || !content) return;
-		untrack(() => (app.preferencesSection = null));
 		const scroll = () => el.scrollIntoView?.({ block: 'start' });
 		void tick().then(scroll);
 		// Sections above (kubeconfig list, detected services) fill in

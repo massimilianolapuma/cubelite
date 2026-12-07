@@ -166,7 +166,7 @@ test("a merged stream colours its sources data-1 to data-5, and repeats them das
   await boot(page, { containers: names });
   await openLogPanel(page);
   await page.getByRole("button", { name: "c01", exact: true }).click();
-  await page.getByRole("button", { name: /all containers/ }).click();
+  await page.getByRole("menuitem", { name: /all containers/ }).click();
   for (const name of names) await emitPodLogLine(page, name, `hello from ${name}`);
   const panel = page.getByLabel("Pod logs panel");
   await expect(panel.getByText("hello from c16")).toBeAttached();

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
-import { handleEscape } from "./escape-key";
+import { closeMenus, handleEscape } from "./escape-key";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
 import NamespaceDropdown from "#lib/components/ui/NamespaceDropdown.svelte";
@@ -106,6 +106,40 @@ describe("handleEscape", () => {
       expect(app.selectedPod).toBeNull();
     } finally {
       window.removeEventListener("keydown", onWindow);
+    }
+  });
+});
+
+// #629: the palette opens over an open menu, which would stay drawn above its
+// backdrop, inert: the menu closes, and nothing else does.
+describe("closeMenus", () => {
+  it("closes an open menu without closing the overlay under it", async () => {
+    const onWindow = (event: KeyboardEvent) => {
+      if (event.key === "Escape") handleEscape(event);
+    };
+    window.addEventListener("keydown", onWindow);
+    try {
+      render(NamespaceDropdown);
+      await fireEvent.click(screen.getByRole("button", { name: /Namespace/ }));
+      await screen.findByRole("menu");
+
+      closeMenus();
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(app.selectedPod).not.toBeNull();
+    } finally {
+      window.removeEventListener("keydown", onWindow);
+    }
+  });
+
+  it("does nothing when no menu is open", () => {
+    const onDocument = vi.fn();
+    document.addEventListener("keydown", onDocument);
+    try {
+      closeMenus();
+      expect(onDocument).not.toHaveBeenCalled();
+      expect(app.selectedPod).not.toBeNull();
+    } finally {
+      document.removeEventListener("keydown", onDocument);
     }
   });
 });

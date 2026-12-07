@@ -133,7 +133,7 @@ function logMenus(page: Page) {
     {
       name: "More log options",
       toggle: bar.getByRole("button", { name: "More log options" }),
-      item: bar.getByRole("button", { name: "Export visible…" }),
+      item: bar.getByRole("menuitem", { name: "Export visible…" }),
     },
   ];
 }
