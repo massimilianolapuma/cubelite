@@ -7,10 +7,14 @@
 
 	let dragging = $state(false);
 
+	let card = $state<HTMLElement | null>(null);
+
 	function startDrag(event: PointerEvent) {
 		dragging = true;
 		const startY = event.clientY;
-		const startHeight = logPanel.height;
+		// From the height shown, which a short window cuts below the saved one:
+		// otherwise the edge would not move until the pointer made up the difference.
+		const startHeight = card ? Math.round(card.getBoundingClientRect().height) : logPanel.height;
 		const onMove = (e: PointerEvent) => {
 			logPanel.height = Math.min(PANEL_MAX, Math.max(PANEL_MIN, startHeight + (startY - e.clientY)));
 		};
@@ -28,12 +32,15 @@
 	<!-- A card under the list and the detail panel (Tonal §5): tabs and toolbar on
 	     surface-container, the lines on surface-sunken (§8.5). It never gets shorter
 	     than its tab strip, its toolbar as wrapped and four lines (min-content), so a
-	     saved height of 160 cannot squeeze the lines out of the card. While
+	     saved height of 160 cannot squeeze the lines out of the card. A window too
+	     short for the saved height shows less of it (it shrinks, down to that
+	     minimum), so the list and the detail panel above keep their room (#637). While
 	     the detail panel lies over the list (overlay mode) the card is lifted above it
 	     (z-30) so the toolbar's upward menus stay clickable, below modals (z-40).
 	     Docked, nothing covers it. -->
 	<section
-		class="card relative flex min-h-min shrink-0 flex-col rounded-xl bg-surface-container data-[lifted=true]:z-[35]"
+		bind:this={card}
+		class="card relative flex min-h-min shrink flex-col rounded-xl bg-surface-container data-[lifted=true]:z-[35]"
 		style="height: {logPanel.collapsed ? PANEL_COLLAPSED : logPanel.height}px;"
 		aria-label="Pod logs panel"
 		data-lifted={layout.docked ? undefined : 'true'}

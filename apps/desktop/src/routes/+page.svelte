@@ -219,8 +219,10 @@
 		<!-- The content card and the detail panel (Tonal §5). The panel renders into
 		     the host beside the card: docked it is a card of its own there, and when this
 		     row is narrower than 1000 px it lies over the card instead. The row's width is
-		     what decides, so the rule follows the sidebar and the rail, not the window. -->
-		<div class="relative flex min-h-0 min-w-0 flex-1" bind:clientWidth={layout.contentWidth}>
+		     what decides, so the rule follows the sidebar and the rail, not the window.
+		     The log panel below gives way before this row does: the row keeps room for
+		     the panel's heading and a body that scrolls to its actions (#637). -->
+		<div class="relative flex min-h-56 min-w-0 flex-1" bind:clientWidth={layout.contentWidth}>
 			<main class="card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-surface-container">
 				<div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					{#if app.view !== 'dashboard' && clusters.connectionState === 'unreachable'}

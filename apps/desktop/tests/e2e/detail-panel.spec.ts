@@ -104,6 +104,96 @@ test("in a short panel the actions scroll with the content instead of squeezing 
   await expect(panel.getByRole("button", { name: "Delete" })).toBeAttached();
 });
 
+// #637: at the smallest window the log panel shares the column with the list
+// and the detail panel. However far up it is dragged, the panel keeps room for
+// its heading and a body that scrolls, and its last action can be scrolled to,
+// focused and clicked.
+const restarts = (page: Page) => page.evaluate(() => (window as unknown as { __restarts?: number }).__restarts ?? 0);
+const LAST_ACTIONS = [
+  {
+    view: "Pods",
+    name: "api-0",
+    last: "Delete",
+    done: (page: Page) => expect(page.getByRole("dialog", { name: "Delete Pod" })).toBeVisible(),
+  },
+  {
+    view: "Deployments",
+    name: "api",
+    last: "Rollout Restart",
+    done: (page: Page) => expect.poll(() => restarts(page)).toBe(1),
+  },
+  {
+    view: "Nodes",
+    name: "aks-pool1-0",
+    last: "Drain…",
+    done: (page: Page) => expect(page.getByRole("heading", { level: 2, name: "Drain aks-pool1-0" })).toBeVisible(),
+  },
+] as const;
+
+for (const dragged of [false, true]) {
+  for (const { view, name, last, done } of LAST_ACTIONS) {
+    test(`at 800 × 600 with the log panel ${dragged ? "dragged to the top" : "open"}, the ${view} panel's ${last} can be reached and clicked`, async ({
+      page,
+    }) => {
+      await boot(page, 800, 600);
+      await page.evaluate(() => {
+        type Internals = { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+        const host = window as unknown as { __TAURI_INTERNALS__: Internals; __restarts: number };
+        const inner = host.__TAURI_INTERNALS__.invoke;
+        host.__restarts = 0;
+        host.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+          if (cmd === "restart_deployment") host.__restarts++;
+          return inner(cmd, args);
+        };
+      });
+      // The log panel opens from a pod; it stays open on the other views.
+      await open(page, "Pods");
+      await page.locator("main").getByText("api-0", { exact: true }).click();
+      await page.getByRole("dialog", { name: "api-0" }).getByRole("button", { name: "Open logs" }).click();
+      const logs = page.getByLabel("Pod logs panel");
+      await expect(logs).toBeVisible();
+      if (view !== "Pods") {
+        await open(page, view);
+        await page.locator("main").getByText(name, { exact: true }).click();
+      }
+      const panel = page.getByRole("dialog", { name, exact: true });
+      await expect(panel).toHaveAttribute("data-mode", "overlay");
+
+      if (dragged) {
+        const handle = (await page.getByRole("separator", { name: "Resize log panel" }).boundingBox())!;
+        const x = handle.x + handle.width / 2;
+        const y = handle.y + handle.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x, 0, { steps: 8 });
+        await page.mouse.up();
+      }
+      // The log panel stays inside the window, and the detail panel keeps a body to scroll.
+      const logsBox = (await logs.boundingBox())!;
+      expect(logsBox.y + logsBox.height).toBeLessThanOrEqual(600);
+      const bodyBox = (await panel.locator("[data-panel-body]").boundingBox())!;
+      expect(bodyBox.height).toBeGreaterThanOrEqual(120);
+
+      // Focus scrolls the action into the body's view; it is then what the pointer finds.
+      const button = panel.getByRole("button", { name: last, exact: true });
+      await button.focus();
+      await expect(button).toBeFocused();
+      const box = (await button.boundingBox())!;
+      const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      const panelBox = (await panel.boundingBox())!;
+      expect(centre.y).toBeGreaterThan(panelBox.y);
+      expect(centre.y).toBeLessThan(Math.min(600, panelBox.y + panelBox.height));
+      const hit = await button.evaluate((el, { x, y }) => {
+        const found = document.elementFromPoint(x, y);
+        return found !== null && el.contains(found);
+      }, centre);
+      expect(hit).toBe(true);
+      await page.mouse.click(centre.x, centre.y);
+      await done(page);
+    });
+  }
+}
+
 test("clicking another row and closing gives focus back to that row", async ({ page }) => {
   await boot(page, 1440, 900);
   await open(page, "Pods");
