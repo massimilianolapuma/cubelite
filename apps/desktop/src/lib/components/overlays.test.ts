@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, fireEvent, within } from "@testing-library/svelte";
 import { tick } from "svelte";
@@ -35,6 +35,8 @@ import Toaster from "./ui/Toaster.svelte";
 import DeletePodDialog from "./DeletePodDialog.svelte";
 import PreferencesModal from "./PreferencesModal.svelte";
 import OnboardingModal from "./OnboardingModal.svelte";
+import ConnectingOverlay from "./ui/ConnectingOverlay.svelte";
+import { TOP_Z, overlayZ } from "#lib/overlay-z.ts";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
 import { settings } from "#lib/stores/settings.svelte.ts";
@@ -841,5 +843,44 @@ describe("OnboardingModal", () => {
     await fireEvent.click(screen.getByText("Skip"));
     expect(settings.onboardingSeen.value).toBe(true);
     expect(app.onboardingOpen).toBe(false);
+  });
+});
+
+// #629: Esc cancels a switch before it closes any overlay, so the connecting
+// overlay is the topmost layer, whatever is open under it.
+describe("ConnectingOverlay", () => {
+  afterEach(() => {
+    app.connecting = null;
+  });
+
+  it("is drawn above every overlay, however deep they stack", async () => {
+    app.connecting = "staging";
+    render(ConnectingOverlay);
+    await tick();
+    const overlay = screen.getByRole("status");
+    expect(overlay).toHaveClass(`z-${TOP_Z}`);
+    expect(overlayZ(1000).card).toBeLessThan(TOP_Z);
+    expect(overlayZ(1000).backdrop).toBeLessThan(TOP_Z);
+  });
+
+  it("holds the keyboard over an open dialog, its Cancel live, and gives it back when the switch ends", async () => {
+    render(DeletePodDialog, { props: { pod, cluster: "prod", onCancel: vi.fn(), onConfirm: vi.fn() } });
+    await tick();
+    const dialog = screen.getByRole("dialog", { name: "Delete Pod" });
+    const cancelDelete = within(dialog).getByRole("button", { name: "Cancel" });
+    cancelDelete.focus();
+
+    render(ConnectingOverlay);
+    app.connecting = "staging";
+    await tick();
+    const overlay = screen.getByRole("status");
+    expect(dialog.closest("[inert]")).not.toBeNull();
+    expect(overlay.closest("[inert]")).toBeNull();
+
+    app.connecting = null;
+    await tick();
+    await Promise.resolve();
+    expect(dialog.closest("[inert]")).toBeNull();
+    expect(cancelDelete).toHaveFocus();
   });
 });

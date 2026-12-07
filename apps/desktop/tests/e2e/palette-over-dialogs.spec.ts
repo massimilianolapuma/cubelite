@@ -7,9 +7,19 @@ import { type Locator, type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 import { tauriMockScript } from "./tauri-mock";
 
-async function boot(page: Page, { onboarding = false } = {}) {
+async function boot(page: Page, { onboarding = false, stagingHangs = false } = {}) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript(tauriMockScript());
+  if (stagingHangs) {
+    // staging never answers its probe: a switch to it waits on the connecting overlay.
+    await page.addInitScript(() => {
+      type Internals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+      const w = window as unknown as { __TAURI_INTERNALS__: Internals };
+      const invoke = w.__TAURI_INTERNALS__.invoke.bind(w.__TAURI_INTERNALS__);
+      w.__TAURI_INTERNALS__.invoke = (cmd, args) =>
+        cmd === "probe_cluster" && args?.context === "staging" ? new Promise(() => {}) : invoke(cmd, args);
+    });
+  }
   await page.addInitScript((onboarding) => {
     if (!onboarding) window.localStorage.setItem("cubelite.onboardingSeen", "true");
     window.localStorage.setItem("cubelite.theme", '"dark"');
@@ -121,10 +131,71 @@ test("a view chosen in the palette over Preferences closes Preferences and shows
   const prefs = page.getByRole("dialog", { name: "Preferences" });
   await expect(prefs).toBeVisible();
 
+  await expect(page.getByRole("heading", { name: "Logs", level: 1 })).toHaveCount(0);
+
   await openPalette(page);
   await page.keyboard.type("tail logs");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
   await expect(prefs).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Logs", level: 1 })).toBeVisible();
   expect(await inert(page.locator("main"))).toBe(false);
+});
+
+// The palette's cluster rows show Mod+1–5: pressed with the palette open over
+// Preferences, the switch closes the palette, and its connecting overlay is on
+// top of everything, as Esc assumes when it cancels the switch first.
+test("Mod+2 with the palette open over Preferences: the connecting overlay is on top and Esc cancels it", async ({
+  page,
+}) => {
+  await boot(page, { stagingHangs: true });
+  await page.getByRole("button", { name: "Preferences" }).click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await expect(prefs).toBeVisible();
+  await openPalette(page);
+
+  await page.keyboard.press("Control+Digit2");
+  const overlay = page.getByRole("status").filter({ hasText: "Connecting to staging" });
+  await expect(overlay).toBeVisible();
+  await expect(page.getByTestId("command-palette")).toHaveCount(0);
+  const cancel = overlay.getByRole("button", { name: "Cancel" });
+  expect(await topmostAtCentre(cancel)).toBe(true);
+  expect(await inert(cancel)).toBe(false);
+  expect(await inert(prefs)).toBe(true);
+
+  await page.keyboard.press("Escape");
+  await expect(overlay).toHaveCount(0);
+  await expect(page.locator("header").first().getByRole("button", { name: /^prod-aks/ })).toBeVisible();
+  // Preferences is still open, and holds the keyboard again.
+  await expect(prefs).toBeVisible();
+  expect(await inert(prefs)).toBe(false);
+  await expect.poll(() => prefs.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+});
+
+test("Mod+, with the palette open closes the palette and opens Preferences on top", async ({ page }) => {
+  await boot(page);
+  await openPalette(page);
+  await page.keyboard.press("Control+Comma");
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await expect(prefs).toBeVisible();
+  await expect(page.getByTestId("command-palette")).toHaveCount(0);
+  await expect(prefs.getByRole("heading", { name: "Preferences" })).toBeFocused();
+  expect(await topmostAtCentre(prefs.getByRole("heading", { name: "Preferences" }))).toBe(true);
+
+  await page.keyboard.press("Escape");
+  await expect(prefs).toHaveCount(0);
+});
+
+test("Mod+K with a menu open closes the menu; Esc then gives the focus back to the menu's button", async ({ page }) => {
+  await boot(page);
+  const trigger = page.getByRole("button", { name: /^Namespace/ });
+  await trigger.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+
+  await openPalette(page);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("command-palette")).toHaveCount(0);
+  await expect(trigger).toBeFocused();
 });

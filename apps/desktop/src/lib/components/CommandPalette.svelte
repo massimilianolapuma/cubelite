@@ -34,6 +34,7 @@
 	import { focusOrigin } from '#lib/focus-origin.ts';
 	import { holdFocus } from '#lib/modal-focus.ts';
 	import { overlayZ } from '#lib/overlay-z.ts';
+	import { closeMenus } from '#lib/escape-key.ts';
 
 	interface Action {
 		label: string;
@@ -128,6 +129,8 @@
 		untrack(() => {
 			opener = focusOrigin();
 			z = overlayZ(app.openModals + (app.onboardingOpen ? 1 : 0));
+			// An open menu would stay above the backdrop, out of reach: it closes.
+			closeMenus();
 		});
 	});
 	const holdKeyboard: Attachment<HTMLElement> = (layer) =>
