@@ -145,25 +145,11 @@ export const TOOLBAR_ICON =
   "focus-ring forced-edge hover-layer relative flex h-(--control-inline-h) w-(--control-inline-h) shrink-0 items-center justify-center rounded-full text-text-muted";
 
 /**
- * A menu of a toolbar control (hand-rolled, not bits-ui). It opens with
- * `TOOLBAR_MENU_UP` or `TOOLBAR_MENU_DOWN`, and `fitMenu` (menu-fit.ts) keeps it
- * inside the window.
+ * A menu of a log toolbar control, with `MENU_CONTENT`: as tall as the window
+ * leaves it room, then it scrolls inside itself (#624). The height is what
+ * bits-ui measures between the toggle and the window's edge.
  */
-export const TOOLBAR_MENU =
-  "card animate-popin absolute z-20 rounded-lg bg-surface-overlay p-1.5 shadow-overlay";
-
-/** Opens above its control: the log panel, whose toolbar sits low in the window. */
-export const TOOLBAR_MENU_UP = "bottom-full mb-1";
-
-/**
- * Opens below its control: the pop-out log window, whose toolbar sits at the top
- * (#624). Scrolls inside itself where the window is too short for it.
- */
-export const TOOLBAR_MENU_DOWN = "top-full mt-1 overflow-y-auto overscroll-contain";
-
-/** One row of a `TOOLBAR_MENU`. */
-export const TOOLBAR_MENU_ITEM =
-  "focus-ring-inset hover-layer flex w-full items-center gap-3 rounded-md px-3 py-2 text-left type-body text-text";
+export const MENU_SCROLL = "max-h-(--bits-dropdown-menu-content-available-height) overflow-y-auto overscroll-contain";
 
 /** A small text action inside a block, e.g. Copy JSON above an expanded log line. */
 export const INLINE_ACTION = "focus-ring forced-edge hover-layer type-label rounded-full px-2.5 py-1 text-text-muted";
