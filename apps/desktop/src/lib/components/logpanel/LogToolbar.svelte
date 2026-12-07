@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { DropdownMenu } from 'bits-ui';
 	import ArrowUpToLine from '@lucide/svelte/icons/arrow-up-to-line';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import ListFilter from '@lucide/svelte/icons/list-filter';
@@ -14,13 +15,12 @@
 	import SegmentedControl from '#lib/components/ui/SegmentedControl.svelte';
 	import FollowChip from './FollowChip.svelte';
 	import {
+		MENU_CONTENT,
+		MENU_ITEM,
+		MENU_SCROLL,
 		TOOLBAR_CHIP_REST,
 		TOOLBAR_FIELD_FLEX,
 		TOOLBAR_ICON,
-		TOOLBAR_MENU,
-		TOOLBAR_MENU_DOWN,
-		TOOLBAR_MENU_ITEM,
-		TOOLBAR_MENU_UP,
 		TOOLBAR_SELECT,
 		toolbarToggle
 	} from '#lib/ui-classes.ts';
@@ -34,33 +34,19 @@
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { errorMessage } from '#lib/errors.ts';
 	import type { KeyedLogLine } from '#lib/stores/logs.svelte.ts';
-	import { fitMenu } from '#lib/menu-fit.ts';
+	import { closeMenus } from '#lib/escape-key.ts';
 
 	let { session, detached = false }: { session: LogSession; detached?: boolean } = $props();
 
-	// The pop-out's toolbar is at the top of its window: its menus open downwards (#624).
-	const menuPlace = $derived(detached ? TOOLBAR_MENU_DOWN : TOOLBAR_MENU_UP);
-
-	let pickerOpen = $state(false);
-	let overflowOpen = $state(false);
-	let pickerToggle = $state<HTMLButtonElement | null>(null);
-	let overflowToggle = $state<HTMLButtonElement | null>(null);
-	let overflowMenu = $state<HTMLElement | null>(null);
-
-	// Esc closes an open toolbar menu, and only it (#635): this listener on the
-	// document runs before the window's, which closes the topmost overlay (the
-	// pod panel) unless the key is marked handled. Focus goes back to the toggle.
-	// In the pop-out window it is what closes the menus on Esc at all.
-	function onDocumentKeydown(event: KeyboardEvent) {
-		if (event.key !== 'Escape' || event.defaultPrevented || (!pickerOpen && !overflowOpen)) return;
-		event.preventDefault();
-		const active = document.activeElement;
-		const inOverflow = active !== null && (overflowMenu?.contains(active) || overflowToggle === active);
-		const toggle = overflowOpen && (inOverflow || !pickerOpen) ? overflowToggle : pickerToggle;
-		pickerOpen = false;
-		overflowOpen = false;
-		toggle?.focus();
-	}
+	// The two menus are bits-ui menus, as the app's others (#748): the menu
+	// button pattern from the keyboard, Esc that closes the menu only and gives
+	// the focus back to its toggle (#635), closeMenus (#629). They open above
+	// their toggle in the panel, whose toolbar sits low in the window, and below
+	// it in the pop-out, whose toolbar is at the top (#624); a menu taller than
+	// its room scrolls inside itself.
+	const menuSide = $derived(detached ? 'bottom' : 'top');
+	/** How long ⌘F waits for a closing menu, in frames, before it focuses the search field anyway. */
+	const MENU_CLOSE_FRAMES = 30;
 	let searchInput = $state<HTMLInputElement | null>(null);
 
 	const TAIL_PRESETS = [100, 500, 1000, 5000];
@@ -77,7 +63,6 @@
 	const inits = $derived(session.containers.filter((c) => c.init));
 
 	function pick(name: string) {
-		pickerOpen = false;
 		logPanel.rememberContainer(session.key, name);
 		const changed = session.container !== name;
 		void session.switchContainer(name).finally(() => {
@@ -96,7 +81,6 @@
 	const canOpen = $derived(canOpenKibana(endpoint));
 
 	async function openKibana() {
-		overflowOpen = false;
 		const ep = endpoint;
 		if (!ep) return;
 		await toastErrors(async () => {
@@ -127,8 +111,28 @@
 		untrack(() => logPanel.search.recompute(session.lines));
 	});
 
+	// ⌘F / Ctrl+F, from the main window or the pop-out. An open menu holds the
+	// focus (a bits-ui menu traps it, #748): close it first, and focus the field
+	// once it is gone, after it has given the focus back to its toggle.
+	function focusSearch() {
+		if (document.querySelector('[role="menu"]') === null) {
+			searchInput?.focus();
+			return;
+		}
+		closeMenus();
+		let frames = 0;
+		const focusWhenClosed = () => {
+			if (document.querySelector('[role="menu"]') !== null && ++frames < MENU_CLOSE_FRAMES) {
+				requestAnimationFrame(focusWhenClosed);
+				return;
+			}
+			searchInput?.focus();
+		};
+		requestAnimationFrame(focusWhenClosed);
+	}
+
 	$effect(() => {
-		logPanel.registerSearchFocus(() => searchInput?.focus());
+		logPanel.registerSearchFocus(focusSearch);
 		return () => logPanel.registerSearchFocus(null);
 	});
 
@@ -139,7 +143,6 @@
 	}
 
 	async function doExport(lines: KeyedLogLine[], full: boolean) {
-		overflowOpen = false;
 		const filename = exportFilename(full);
 		// ECS mode exports one ECS document per line (NDJSON, #492).
 		const contents =
@@ -186,8 +189,6 @@
 	];
 </script>
 
-<svelte:document onkeydown={onDocumentKeydown} />
-
 <!-- Toolbar of chips and pill fields on the card (Tonal §8.5). One row from the
      default window down to 1280 px: words of chips give way to their icons as the
      row narrows (they stay in the accessible names), the search field takes what is
@@ -197,27 +198,23 @@
 <div class="@container shrink-0 px-3 py-1.5">
 <div class="flex flex-wrap items-center gap-1" data-testid="log-toolbar">
 	<!-- container picker -->
-	<div class="relative min-w-0">
-		<button
-			bind:this={pickerToggle}
-			type="button"
-			class="{TOOLBAR_CHIP_REST} type-data-sm max-w-40"
-			aria-expanded={pickerOpen}
-			onclick={() => (pickerOpen = !pickerOpen)}
-		>
+	<DropdownMenu.Root>
+		<DropdownMenu.Trigger class="{TOOLBAR_CHIP_REST} type-data-sm max-w-40 min-w-0">
 			<span class="truncate">{session.merged ? 'all containers' : (session.container ?? '…')}</span>
 			<ChevronDown class="h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
-		</button>
-		{#if pickerOpen}
-			<div
-				class="{TOOLBAR_MENU} {menuPlace} left-0 w-max max-w-[80vw] min-w-64"
-				role="menu"
+		</DropdownMenu.Trigger>
+		<DropdownMenu.Portal>
+			<DropdownMenu.Content
+				side={menuSide}
+				align="start"
+				sideOffset={4}
+				collisionPadding={8}
 				aria-label="Container"
-				use:fitMenu={{ down: detached }}
+				class="{MENU_CONTENT} {MENU_SCROLL} w-max max-w-[80vw] min-w-64"
 			>
 				{#each mains as c (c.name)}
-					<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={() => pick(c.name)}>
-						<span class="type-data-sm min-w-0 flex-1 truncate">{c.name}</span>
+					<DropdownMenu.Item class={MENU_ITEM} onSelect={() => pick(c.name)}>
+						<span class="type-data-sm min-w-0 flex-1 truncate text-text">{c.name}</span>
 						<span class="type-body-sm flex shrink-0 items-center gap-1 text-text-muted">
 							{c.state}
 							{#if c.restarts > 0}
@@ -225,25 +222,25 @@
 								<RotateCcw class="h-3 w-3" aria-label="restarts" />{c.restarts}
 							{/if}
 						</span>
-					</button>
+					</DropdownMenu.Item>
 				{/each}
 				{#if inits.length > 0}
-					<div class="mx-3 my-1 border-t border-outline" role="separator"></div>
+					<DropdownMenu.Separator class="mx-3 my-1.5 h-px bg-outline" />
 					{#each inits as c (c.name)}
-						<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={() => pick(c.name)}>
+						<DropdownMenu.Item class={MENU_ITEM} onSelect={() => pick(c.name)}>
 							<span class="type-data-sm min-w-0 flex-1 truncate text-text-muted">{c.name}</span>
 							<span class="type-body-sm shrink-0 text-text-muted">init</span>
-						</button>
+						</DropdownMenu.Item>
 					{/each}
 				{/if}
-				<div class="mx-3 my-1 border-t border-outline" role="separator"></div>
-				<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={() => pick(ALL_CONTAINERS)}>
-					<span class="type-data-sm min-w-0 flex-1 whitespace-nowrap">all containers</span>
+				<DropdownMenu.Separator class="mx-3 my-1.5 h-px bg-outline" />
+				<DropdownMenu.Item class={MENU_ITEM} onSelect={() => pick(ALL_CONTAINERS)}>
+					<span class="type-data-sm min-w-0 flex-1 whitespace-nowrap text-text">all containers</span>
 					<span class="type-body-sm shrink-0 text-text-muted">merged stream, color-tagged</span>
-				</button>
-			</div>
-		{/if}
-	</div>
+				</DropdownMenu.Item>
+			</DropdownMenu.Content>
+		</DropdownMenu.Portal>
+	</DropdownMenu.Root>
 
 	<!-- previous-instance chip: only when not merged and the selected container has restarts -->
 	{#if session.source === 'live' && !session.merged && (selected?.restarts ?? 0) > 0}
@@ -349,72 +346,47 @@
 	{/if}
 
 	<!-- overflow -->
-	<div class="relative">
-		<button
-			bind:this={overflowToggle}
-			type="button"
-			class={TOOLBAR_ICON}
-			aria-label="More log options"
-			aria-expanded={overflowOpen}
-			onclick={() => (overflowOpen = !overflowOpen)}
-		>
+	<DropdownMenu.Root>
+		<DropdownMenu.Trigger class={TOOLBAR_ICON} aria-label="More log options">
 			<Ellipsis class="h-4 w-4" aria-hidden="true" />
-		</button>
-		{#if overflowOpen}
-			<div
-				bind:this={overflowMenu}
-				class="{TOOLBAR_MENU} {menuPlace} right-0 min-w-52"
-				role="menu"
+		</DropdownMenu.Trigger>
+		<DropdownMenu.Portal>
+			<DropdownMenu.Content
+				side={menuSide}
+				align="end"
+				sideOffset={4}
+				collisionPadding={8}
 				aria-label="More log options"
-				use:fitMenu={{ down: detached }}
+				class="{MENU_CONTENT} {MENU_SCROLL} min-w-52"
 			>
-				<button
-					type="button"
-					role="menuitemcheckbox"
-					aria-checked={logPanel.timestamps}
-					class={TOOLBAR_MENU_ITEM}
-					onclick={() => {
-						logPanel.timestamps = !logPanel.timestamps;
-						overflowOpen = false;
-					}}
+				<!-- A choice closes the menu, as in the app's other menus. -->
+				<DropdownMenu.CheckboxItem
+					class={MENU_ITEM}
+					bind:checked={() => logPanel.timestamps, (v) => (logPanel.timestamps = v)}
 				>
-					<Check class="h-4 w-4 {logPanel.timestamps ? '' : 'invisible'}" aria-hidden="true" />Timestamps
-				</button>
-				<button
-					type="button"
-					role="menuitemcheckbox"
-					aria-checked={logPanel.wrap}
-					class={TOOLBAR_MENU_ITEM}
-					onclick={() => {
-						logPanel.wrap = !logPanel.wrap;
-						overflowOpen = false;
-					}}
+					{#snippet children({ checked })}
+						<Check class="h-4 w-4 shrink-0 {checked ? '' : 'invisible'}" aria-hidden="true" />Timestamps
+					{/snippet}
+				</DropdownMenu.CheckboxItem>
+				<DropdownMenu.CheckboxItem
+					class={MENU_ITEM}
+					bind:checked={() => logPanel.wrap, (v) => (logPanel.wrap = v)}
 				>
-					<Check class="h-4 w-4 {logPanel.wrap ? '' : 'invisible'}" aria-hidden="true" />Wrap lines
-				</button>
+					{#snippet children({ checked })}
+						<Check class="h-4 w-4 shrink-0 {checked ? '' : 'invisible'}" aria-hidden="true" />Wrap lines
+					{/snippet}
+				</DropdownMenu.CheckboxItem>
 				{#if canOpen}
-					<div class="mx-3 my-1 border-t border-outline" role="separator"></div>
-					<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={() => void openKibana()}>
-						Open in Kibana
-					</button>
+					<DropdownMenu.Separator class="mx-3 my-1.5 h-px bg-outline" />
+					<DropdownMenu.Item class={MENU_ITEM} onSelect={() => void openKibana()}>Open in Kibana</DropdownMenu.Item>
 				{/if}
-				<div class="mx-3 my-1 border-t border-outline" role="separator"></div>
-				<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={exportVisible}>Export visible…</button>
-				<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={exportFull}>Export full buffer…</button>
-				<div class="mx-3 my-1 border-t border-outline" role="separator"></div>
-				<button
-					type="button"
-					role="menuitem"
-					class={TOOLBAR_MENU_ITEM}
-					onclick={() => {
-						session.clear();
-						overflowOpen = false;
-					}}
-				>
-					Clear buffer
-				</button>
-			</div>
-		{/if}
-	</div>
+				<DropdownMenu.Separator class="mx-3 my-1.5 h-px bg-outline" />
+				<DropdownMenu.Item class={MENU_ITEM} onSelect={exportVisible}>Export visible…</DropdownMenu.Item>
+				<DropdownMenu.Item class={MENU_ITEM} onSelect={exportFull}>Export full buffer…</DropdownMenu.Item>
+				<DropdownMenu.Separator class="mx-3 my-1.5 h-px bg-outline" />
+				<DropdownMenu.Item class={MENU_ITEM} onSelect={() => session.clear()}>Clear buffer</DropdownMenu.Item>
+			</DropdownMenu.Content>
+		</DropdownMenu.Portal>
+	</DropdownMenu.Root>
 </div>
 </div>
