@@ -627,14 +627,14 @@ test("800 x 600: the YAML editor fits its modal, with and without an apply error
 });
 
 /**
- * Every row of the open toolbar menu (the panel after the expanded toggle):
+ * Every row of the open toolbar menu (the one its expanded toggle controls):
  * the menu stays inside the window, and each row is inside it and is the
  * element under its own centre. A menu taller than its room is scrolled, and
  * only the menu: no box around it may scroll to bring a row into view.
  */
 async function menuReach(page: Page, toggle: ReturnType<Page["locator"]>) {
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  const menu = toggle.locator("xpath=following-sibling::div[1]");
+  const menu = page.locator(`[role="menu"][id="${await toggle.getAttribute("aria-controls")}"]`);
   await menu.evaluate((m) => Promise.all(m.getAnimations().map((a) => a.finished)).then(() => null));
   const t = (await toggle.boundingBox())!;
   const reach = await menu.evaluate((m) => {
@@ -644,7 +644,7 @@ async function menuReach(page: Page, toggle: ReturnType<Page["locator"]>) {
     const box = m.getBoundingClientRect();
     const where = (r: DOMRect) => `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`;
     if (out(box)) problems.push(`menu leaves the ${w} x ${h} window at ${where(box)}`);
-    const items = [...m.querySelectorAll<HTMLElement>("button")];
+    const items = [...m.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
     for (const item of items) {
       if (m.scrollHeight > m.clientHeight) m.scrollTop = item.offsetTop - (m.clientHeight - item.offsetHeight) / 2;
       const r = item.getBoundingClientRect();
@@ -688,7 +688,8 @@ for (const { width, height } of [
       expect(reach.problems, name).toEqual([]);
       expect(reach.items, name).toBe(items);
       expect(reach.below, `${name} opens below its toggle`).toBe(true);
-      await toggle.click();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
     }
   });
 }
@@ -710,7 +711,8 @@ for (const { width, height, mode } of [
       expect(reach.problems, name).toEqual([]);
       expect(reach.items, name).toBe(items);
       expect(reach.above, `${name} opens above its toggle`).toBe(true);
-      await toggle.click();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
     }
   });
 }
