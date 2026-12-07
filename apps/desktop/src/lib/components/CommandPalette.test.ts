@@ -117,6 +117,17 @@ describe("CommandPalette", () => {
     expect(screen.getByText("All Clusters dashboard")).toBeInTheDocument();
   });
 
+  // #630: a group with nothing under it is not shown.
+  it("has no Switch cluster group when there is no context", async () => {
+    clusters.contexts = [];
+    app.activeCluster = null;
+    render(CommandPalette);
+    await flush();
+    expect(screen.queryByText("Switch cluster")).toBeNull();
+    expect(document.querySelector("[data-cluster-row]")).toBeNull();
+    expect(screen.getByText("Actions")).toBeInTheDocument();
+  });
+
   it("navigates and closes when selecting an action", async () => {
     render(CommandPalette);
     await flush();

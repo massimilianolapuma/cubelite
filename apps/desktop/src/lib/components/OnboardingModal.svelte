@@ -4,6 +4,7 @@
 	import Button from '#lib/components/ui/Button.svelte';
 	import IdentityAvatar from '#lib/components/ui/IdentityAvatar.svelte';
 	import Kbd from '#lib/components/ui/Kbd.svelte';
+	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { clusters } from '#lib/stores/clusters.svelte.ts';
 	import { settings } from '#lib/stores/settings.svelte.ts';
@@ -12,7 +13,20 @@
 	import { holdFocus } from '#lib/modal-focus.ts';
 
 	const STEPS = 3;
+	/** The clusters step lists this many, the ones Mod+1–5 reach; the rest are counted (#630). */
+	const LISTED = 5;
 	let step = $state(0);
+
+	const count = $derived(clusters.contexts.length);
+	// Where the contexts were looked for, by the level that chose the files
+	// (custom list → KUBECONFIG → ~/.kube, as the backend resolves them).
+	const source = $derived(
+		app.kubeconfigOrigin === 'custom'
+			? 'CubeLite reads the files listed in Preferences, in place of KUBECONFIG and ~/.kube.'
+			: app.kubeconfigOrigin === 'env'
+				? 'CubeLite reads the files listed in KUBECONFIG.'
+				: 'CubeLite reads the files in KUBECONFIG when it is set, otherwise ~/.kube/config and the other kubeconfig files in ~/.kube.'
+	);
 
 	function finish() {
 		settings.onboardingSeen.value = true;
@@ -51,10 +65,12 @@
 <!-- Dimmed 88 % backdrop: heavier than a modal's, nothing behind it is in use yet. -->
 <div bind:this={backdrop} class="animate-fadein fixed inset-0 z-40 bg-black/88" role="presentation"></div>
 <!-- A dialog in the Modal look (Tonal §7, §8.6). Only the step's content scrolls,
-     so the progress and the actions stay in a short window. -->
+     so the progress and the actions stay in a short window. One height for every
+     step, the tallest one's (five clusters and "and N more"): the dialog does not
+     move from step to step, nor do its actions under a still pointer (#630). -->
 <div
 	bind:this={card}
-	class="card animate-popin fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-2rem)] w-[480px] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-surface-overlay shadow-overlay"
+	class="card animate-popin fixed top-1/2 left-1/2 z-50 flex h-108 max-h-[calc(100vh-2rem)] w-[480px] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-surface-overlay shadow-overlay"
 	role="dialog"
 	aria-modal="true"
 	aria-label="Welcome to CubeLite"
@@ -73,26 +89,51 @@
 					{app.kubeconfigPath || '~/.kube/config'}
 				</span>
 				<span class="flex-1"></span>
-				<span class="type-body-sm flex shrink-0 items-center gap-1.5 font-semibold text-text">
-					<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-					{clusters.contexts.length} context{clusters.contexts.length === 1 ? '' : 's'} found
-				</span>
+				{#if count > 0}
+					<span class="type-body-sm flex shrink-0 items-center gap-1.5 font-semibold text-text">
+						<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
+						{count} context{count === 1 ? '' : 's'} found
+					</span>
+				{:else}
+					<!-- Nothing found is a warning, by its shape and its words (Tonal §6). -->
+					<span class="type-body-sm flex shrink-0 items-center gap-1.5 font-semibold text-text">
+						<StatusGlyph state="warn" class="text-warning" />
+						No kubeconfig context found
+					</span>
+				{/if}
 			</div>
+			{#if count === 0}
+				<p class="type-body-sm mt-3 text-text-muted">{source}</p>
+			{/if}
 		{:else if step === 1}
 			<h2 bind:this={heading} tabindex="-1" class="focus-ring type-headline mb-1 rounded-xs">Your clusters</h2>
 			<p class="type-body-sm mb-4 text-text-muted">
 				Each context gets a stable identity color, everywhere it appears.
 			</p>
-			<ul class="flex flex-col gap-1" aria-label="Clusters">
-				{#each clusters.contexts.slice(0, 5) as ctx, i (ctx.name)}
-					<!-- The avatar carries its own cluster's tint (Tonal §4.1). -->
-					<li class="flex items-center gap-3 py-1">
-						<IdentityAvatar name={ctx.name} color={clusters.identityFor(ctx.name)} size={32} surface="container" />
-						<span class="type-body min-w-0 flex-1 truncate text-text" title={ctx.name}>{ctx.name}</span>
-						<Kbd label="{modLabel}{i + 1}" />
-					</li>
-				{/each}
-			</ul>
+			{#if count === 0}
+				<!-- No list to show: what to do instead (Tonal §8.4). -->
+				<div class="flex flex-col items-start gap-3 rounded-md bg-surface-sunken px-4 py-3">
+					<p class="type-body-sm text-text">
+						No clusters yet. Add a context to your kubeconfig, or pick another kubeconfig file in Preferences.
+					</p>
+					<Button variant="tonal" onclick={() => app.openPreferences('kubeconfig')}>Open Preferences</Button>
+				</div>
+			{:else}
+				<ul class="flex flex-col gap-1" aria-label="Clusters">
+					{#each clusters.contexts.slice(0, LISTED) as ctx, i (ctx.name)}
+						<!-- The avatar carries its own cluster's tint (Tonal §4.1). -->
+						<li class="flex items-center gap-3 py-1">
+							<IdentityAvatar name={ctx.name} color={clusters.identityFor(ctx.name)} size={32} surface="container" />
+							<span class="type-body min-w-0 flex-1 truncate text-text" title={ctx.name}>{ctx.name}</span>
+							<Kbd label="{modLabel}{i + 1}" />
+						</li>
+					{/each}
+				</ul>
+				{#if count > LISTED}
+					<!-- The count of step 1 and this list agree: the rest are counted, not dropped. -->
+					<p class="type-body-sm mt-1 pl-11 text-text-muted">and {count - LISTED} more</p>
+				{/if}
+			{/if}
 		{:else}
 			<h2 bind:this={heading} tabindex="-1" class="focus-ring type-headline mb-1 rounded-xs">Keyboard first</h2>
 			<p class="type-body-sm mb-4 text-text-muted">Everything is a few keys away.</p>
