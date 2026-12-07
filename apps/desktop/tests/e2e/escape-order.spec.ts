@@ -1,0 +1,122 @@
+import { type Locator, type Page } from "@playwright/test";
+import { test, expect } from "./fixtures";
+import { FIXTURES, tauriMockScript } from "./tauri-mock";
+
+// Esc closes the topmost thing only (#635, Tonal §9.3): an open menu comes
+// before the palette, a modal, Preferences, the onboarding and the panel. A
+// menu closes on Esc by itself; the app's own Esc must then leave alone what
+// lies under it.
+
+async function boot(page: Page, overrides: Parameters<typeof tauriMockScript>[0] = {}) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(tauriMockScript(overrides));
+  await page.addInitScript(() => {
+    window.localStorage.setItem("cubelite.onboardingSeen", "true");
+    window.localStorage.setItem("cubelite.theme", '"dark"');
+  });
+  await page.goto("/");
+}
+
+async function openPod(page: Page): Promise<Locator> {
+  await page.getByRole("complementary").getByText("Pods", { exact: true }).first().click();
+  await page.getByText("api-0").click();
+  const panel = page.getByRole("dialog", { name: "api-0" });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+const header = (page: Page) => page.locator("header").first();
+const aside = (page: Page) => page.locator("aside").first();
+
+const MENUS: { name: string; open: (page: Page) => Promise<void> }[] = [
+  {
+    name: "the namespace menu",
+    open: (page) => page.getByRole("button", { name: /^Namespace/ }).click(),
+  },
+  {
+    name: "the cluster menu",
+    open: (page) => header(page).getByRole("button", { name: new RegExp(`^${FIXTURES.contexts[0].name}`) }).click(),
+  },
+  {
+    name: "the profile menu",
+    open: (page) => aside(page).getByRole("button", { name: /^Profile:/ }).click(),
+  },
+  {
+    name: "a pin's context menu",
+    open: (page) =>
+      aside(page)
+        .getByRole("list", { name: /^Pinned/ })
+        .getByRole("listitem")
+        .first()
+        .click({ button: "right" }),
+  },
+];
+
+for (const menu of MENUS) {
+  test(`Esc on ${menu.name} closes the menu, not the panel behind it`, async ({ page }) => {
+    await boot(page);
+    const panel = await openPod(page);
+    await menu.open(page);
+    await expect(page.getByRole("menu")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(panel).toBeVisible();
+
+    // The next Esc reaches the panel.
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+  });
+}
+
+// Read-only clusters (#662): the panel's own "Make writable" menu.
+const PROD = [
+  { ...FIXTURES.contexts[0], name: "aks-prod-01-emm", is_active: true },
+  { ...FIXTURES.contexts[1], name: "minikube", is_active: false },
+];
+
+test("Esc on the panel's own Make writable menu closes the menu, not the panel", async ({ page }) => {
+  await boot(page, { contexts: PROD, clusterAccess: {} });
+  const panel = await openPod(page);
+  await panel.getByTestId("read-only-notice").getByRole("button", { name: "Make writable" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(panel).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+});
+
+test("Esc on the cluster menu's Make writable for submenu leaves the panel open", async ({ page }) => {
+  await boot(page, { contexts: PROD, clusterAccess: {} });
+  const panel = await openPod(page);
+  await header(page).getByRole("button", { name: /^aks-prod-01-emm/ }).click();
+  await page.getByRole("menuitem", { name: "Make writable for" }).click();
+  await expect(page.getByRole("menuitem", { name: "5 minutes", exact: true })).toBeVisible();
+
+  // One Esc closes the submenu and the menu it hangs from, as in a native menu.
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(panel).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+});
+
+test("Esc on a menu in Preferences closes the menu, not Preferences", async ({ page }) => {
+  await boot(page, { contexts: PROD, clusterAccess: {} });
+  await page.getByRole("button", { name: "Preferences" }).click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  const section = prefs.getByRole("region", { name: "Clusters" });
+  await section.getByRole("button", { name: "Make writable: aks-prod-01-emm" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(prefs).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(prefs).toHaveCount(0);
+});
