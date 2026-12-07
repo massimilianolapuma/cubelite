@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { app, isView, VIEWS } from "./app.svelte";
+import { app, isView, VIEWS, type UnsavedEdit } from "./app.svelte";
 import type { PodInfo } from "#lib/tauri.ts";
 
 const pod: PodInfo = {
@@ -142,14 +142,18 @@ describe("closeDialogs", () => {
 // Preferences with unsaved edits asks before it closes (#747): the close waits
 // for the answer, Keep editing drops it, Discard carries it out.
 describe("unsaved edits in Preferences", () => {
-  const elastic = { name: "Elasticsearch", scope: "for prod", element: null };
+  const elastic = { name: "Elasticsearch", scope: "for prod", element: null, followsContext: true };
+  const profile = { name: "New profile", scope: "named ops", element: null };
   let untrack: (() => void) | null = null;
-  function dirty(edit: typeof elastic | null = elastic) {
+  let untrackMore: (() => void) | null = null;
+  function dirty(edit: UnsavedEdit | null = elastic) {
     untrack = app.trackUnsaved(() => edit);
   }
   beforeEach(() => {
     untrack?.();
     untrack = null;
+    untrackMore?.();
+    untrackMore = null;
     app.preferencesLeave = null;
   });
 
@@ -169,7 +173,7 @@ describe("unsaved edits in Preferences", () => {
     let ran = 0;
     expect(app.closePreferences(() => ran++)).toBe(false);
     expect(app.preferencesOpen).toBe(true);
-    expect(app.preferencesLeave?.edits).toEqual([elastic]);
+    expect(app.pendingEdits()).toEqual([elastic]);
     expect(ran).toBe(0);
   });
 
@@ -200,7 +204,7 @@ describe("unsaved edits in Preferences", () => {
     app.preferencesOpen = true;
     expect(app.closeTopOverlay()).toBe(true);
     expect(app.preferencesOpen).toBe(true);
-    expect(app.preferencesLeave?.edits).toEqual([elastic]);
+    expect(app.pendingEdits()).toEqual([elastic]);
   });
 
   it("closeDialogs (a view chosen in the palette) waits for the answer", () => {
@@ -209,12 +213,13 @@ describe("unsaved edits in Preferences", () => {
     app.onboardingOpen = true;
     let ran = 0;
     app.closeDialogs(() => ran++);
-    // The other dialogs close; Preferences asks, and the view waits.
-    expect(app.onboardingOpen).toBe(false);
+    // Preferences asks; the view, and the onboarding under Preferences, wait.
+    expect(app.onboardingOpen).toBe(true);
     expect(app.preferencesOpen).toBe(true);
     expect(ran).toBe(0);
     app.discardPreferences();
     expect(app.preferencesOpen).toBe(false);
+    expect(app.onboardingOpen).toBe(false);
     expect(ran).toBe(1);
   });
 
@@ -235,6 +240,97 @@ describe("unsaved edits in Preferences", () => {
     app.closeDialogs(() => ran++);
     expect(app.preferencesOpen).toBe(false);
     expect(ran).toBe(1);
+  });
+
+  it("closeDialogs: Keep editing leaves the onboarding under Preferences open", () => {
+    dirty();
+    app.preferencesOpen = true;
+    app.onboardingOpen = true;
+    app.closeDialogs(() => {});
+    app.keepEditingPreferences();
+    expect(app.preferencesOpen).toBe(true);
+    expect(app.onboardingOpen).toBe(true);
+  });
+
+  it("closeDialogs: a dialog under Preferences closes only after Discard", () => {
+    dirty();
+    app.preferencesOpen = true;
+    const closed: string[] = [];
+    const offBelow = app.pushModal(() => closed.push("below"));
+    const offPrefs = app.pushModal(() => {
+      closed.push("preferences");
+      app.closePreferences();
+    });
+    let ran = 0;
+    app.closeDialogs(() => ran++);
+    expect(closed).toEqual(["preferences"]);
+    app.keepEditingPreferences();
+    expect(closed).toEqual(["preferences"]);
+
+    app.closeDialogs(() => ran++);
+    app.discardPreferences();
+    expect(closed).toEqual(["preferences", "preferences", "below"]);
+    expect(ran).toBe(1);
+    offPrefs();
+    offBelow();
+  });
+
+  describe("a cluster switch (askBeforeSwitch)", () => {
+    it("asks when the switch would drop an edit that follows the context; Discard switches, Preferences stays", () => {
+      dirty();
+      app.preferencesOpen = true;
+      let switched = 0;
+      expect(app.askBeforeSwitch("staging", () => switched++)).toBe(false);
+      expect(app.preferencesLeave?.switchTo).toBe("staging");
+      expect(app.pendingEdits()).toEqual([elastic]);
+      expect(switched).toBe(0);
+      app.discardPreferences();
+      expect(switched).toBe(1);
+      expect(app.preferencesOpen).toBe(true);
+    });
+
+    it("Keep editing does not switch", () => {
+      dirty();
+      app.preferencesOpen = true;
+      let switched = 0;
+      app.askBeforeSwitch("staging", () => switched++);
+      app.keepEditingPreferences();
+      expect(switched).toBe(0);
+      expect(app.preferencesLeave).toBeNull();
+    });
+
+    it("an edit the switch keeps (a profile name) is not asked about", () => {
+      dirty(profile);
+      app.preferencesOpen = true;
+      let switched = 0;
+      expect(app.askBeforeSwitch("staging", () => switched++)).toBe(true);
+      expect(switched).toBe(1);
+      expect(app.preferencesLeave).toBeNull();
+    });
+
+    it("switches at once with Preferences closed", () => {
+      dirty();
+      let switched = 0;
+      expect(app.askBeforeSwitch("staging", () => switched++)).toBe(true);
+      expect(switched).toBe(1);
+    });
+
+    it("asked while the question is up, it replaces it: the switch is what Discard does", () => {
+      dirty();
+      untrackMore = app.trackUnsaved(() => profile);
+      app.preferencesOpen = true;
+      let closed = 0;
+      let switched = 0;
+      app.closePreferences(() => closed++);
+      expect(app.pendingEdits()).toEqual([elastic, profile]);
+      app.askBeforeSwitch("staging", () => switched++);
+      // Only what the switch would drop is named now.
+      expect(app.pendingEdits()).toEqual([elastic]);
+      app.discardPreferences();
+      expect(switched).toBe(1);
+      expect(closed).toBe(0);
+      expect(app.preferencesOpen).toBe(true);
+    });
   });
 
   it("an edit no longer tracked is not asked about", () => {

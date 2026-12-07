@@ -679,7 +679,7 @@ describe("over a dialog (#629)", () => {
   describe("over Preferences with unsaved edits (#747)", () => {
     let untrack = () => {};
     beforeEach(() => {
-      untrack = app.trackUnsaved(() => ({ name: "Elasticsearch", scope: "for prod", element: null }));
+      untrack = app.trackUnsaved(() => ({ name: "Elasticsearch", scope: "for prod", element: null, followsContext: true }));
       app.preferencesOpen = true;
     });
     afterEach(() => {
@@ -693,7 +693,7 @@ describe("over a dialog (#629)", () => {
       await flush();
       expect(app.paletteOpen).toBe(false);
       expect(app.preferencesOpen).toBe(true);
-      expect(app.preferencesLeave?.edits.map((e) => e.name)).toEqual(["Elasticsearch"]);
+      expect(app.pendingEdits().map((e) => e.name)).toEqual(["Elasticsearch"]);
       expect(app.view).toBe("overview");
     });
 
@@ -715,6 +715,29 @@ describe("over a dialog (#629)", () => {
       await flush();
       expect(app.preferencesOpen).toBe(true);
       expect(app.view).toBe("overview");
+    });
+
+    it("a cluster row asks before the switch: Keep editing stays, Discard switches", async () => {
+      const switchCluster = vi.spyOn(clusters, "switchCluster").mockResolvedValue();
+      const active = app.activeCluster;
+      const other = clusters.contexts.find((c) => c.name !== active)!.name;
+      await openPalette();
+      await fireEvent.click(within(layer()).getAllByText(other)[0]);
+      await flush();
+      expect(app.paletteOpen).toBe(false);
+      expect(app.preferencesLeave?.switchTo).toBe(other);
+      expect(switchCluster).not.toHaveBeenCalled();
+      app.keepEditingPreferences();
+      expect(switchCluster).not.toHaveBeenCalled();
+
+      app.paletteOpen = true;
+      await flush();
+      await fireEvent.click(within(layer()).getAllByText(other)[0]);
+      await flush();
+      app.discardPreferences();
+      expect(switchCluster).toHaveBeenCalledWith(other);
+      expect(app.preferencesOpen).toBe(true);
+      switchCluster.mockRestore();
     });
 
     it("Discard with another dialog still in front keeps the view where it is", async () => {

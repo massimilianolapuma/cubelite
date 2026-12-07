@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { EMPTY } from '#lib/empty.ts';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { focusOrigin } from '#lib/focus-origin.ts';
 	import { tabbables } from '#lib/modal-focus.ts';
 	import { setMode } from 'mode-watcher';
@@ -45,26 +45,44 @@
 	// Every way out (Esc, ✕, the backdrop, a view chosen in the palette) comes
 	// here. With unsaved edits Preferences stays open and asks first (#747).
 	function close() {
-		if (app.preferencesLeave === null) returnTo = focusOrigin();
 		app.closePreferences();
 	}
 
-	/** What had the focus when Preferences asked: Keep editing gives it back, if it is in the form. */
-	let returnTo: HTMLElement | null = null;
+	// The question names what is unsaved as it is now: an edit saved meanwhile
+	// (a field that saves when it loses the focus to the question, a save that
+	// was running) leaves it, and with nothing left the close or switch goes on.
+	const pending = $derived(app.preferencesLeave === null ? [] : app.pendingEdits());
+	$effect(() => {
+		if (app.preferencesLeave !== null && pending.length === 0) app.discardPreferences();
+	});
 
-	/** Keep editing: back on the first unsaved form, scrolled to it, the focus in it. */
+	/** What had the focus when the question opened: Keep editing gives it back. */
+	let returnTo: HTMLElement | null = null;
+	let asked = false;
+	// Before the question mounts and takes the focus.
+	$effect.pre(() => {
+		const up = app.preferencesLeave !== null;
+		if (up && !asked) returnTo = untrack(() => focusOrigin());
+		asked = up;
+	});
+
+	/**
+	 * Keep editing: the focus goes back where it was in Preferences; from
+	 * outside it (✕, the palette), to the first unsaved form, scrolled to it.
+	 */
 	async function keepEditing() {
-		const form = app.preferencesLeave?.edits[0]?.element ?? null;
+		const form = pending[0]?.element ?? null;
 		const back = returnTo;
 		returnTo = null;
 		app.keepEditingPreferences();
 		// Once the question has left the page and Preferences is live again.
 		await tick();
-		if (app.preferencesLeave !== null || form === null || !form.isConnected) return;
-		if (back !== null && back.isConnected && form.contains(back)) {
+		if (app.preferencesLeave !== null) return;
+		if (back !== null && back.isConnected && content?.contains(back)) {
 			back.focus();
 			return;
 		}
+		if (form === null || !form.isConnected) return;
 		form.scrollIntoView?.({ block: 'start' });
 		fieldIn(form)?.focus({ preventScroll: true });
 	}
@@ -507,7 +525,6 @@
 				type="button"
 				class="{ACCENT_LINK_CLASS} self-start"
 				onclick={() => {
-					returnTo = focusOrigin();
 					app.closePreferences(() => (app.onboardingOpen = true));
 				}}
 			>
@@ -520,7 +537,8 @@
 <!-- Beside Preferences, not inside it: it stacks above it as a modal of its own. -->
 {#if app.preferencesLeave}
 	<UnsavedEditsDialog
-		edits={app.preferencesLeave.edits}
+		edits={pending}
+		switchTo={app.preferencesLeave.switchTo}
 		onKeep={() => void keepEditing()}
 		onDiscard={() => app.discardPreferences()}
 	/>

@@ -91,17 +91,21 @@
 		}
 	});
 
-	// Words refused stay in their field, not saved: closing Preferences asks first (#747).
+	// Words typed and not saved yet: in the field being edited (it saves when it
+	// loses the focus, which Esc does not do), saving, or refused and kept in
+	// their field. Closing Preferences asks first (#747).
 	$effect(() =>
 		app.trackUnsaved(() => {
-			const refused = ENVIRONMENTS.filter(
-				(env) => notes[env]?.refused && drafts[env] !== joined(clusterSettings.variants[env] ?? [])
+			const unsaved = ENVIRONMENTS.filter(
+				(env) =>
+					(editing === env || pending[env] || notes[env]?.refused) &&
+					drafts[env] !== joined(clusterSettings.variants[env] ?? [])
 			);
-			if (refused.length === 0) return null;
+			if (unsaved.length === 0) return null;
 			return {
 				name: 'Environment names',
-				scope: `for ${refused.map((env) => ENVIRONMENT_LABEL[env]).join(', ')}`,
-				element: document.getElementById(`prefs-variants-${refused[0]}`)
+				scope: `for ${unsaved.map((env) => ENVIRONMENT_LABEL[env]).join(', ')}`,
+				element: document.getElementById(`prefs-variants-${unsaved[0]}`)
 			};
 		})
 	);

@@ -49,13 +49,19 @@ export interface UnsavedEdit {
   scope: string | null;
   /** The form: Keep editing scrolls to it and puts the focus back in it. */
   element: HTMLElement | null;
+  /** The form reloads for the active context: a cluster switch drops the edit too. */
+  followsContext?: boolean;
 }
 
-/** A close of Preferences waiting for the user's answer about unsaved edits (#747). */
+/**
+ * A close of Preferences, or a cluster switch, waiting for the user's answer
+ * about unsaved edits (#747).
+ */
 export interface PreferencesLeave {
-  edits: UnsavedEdit[];
-  /** What the close was for (a view chosen in the palette): carried out on Discard. */
+  /** What was asked for (a view chosen in the palette, the switch): carried out on Discard. */
   then: (() => void) | null;
+  /** The cluster a switch goes to; null for a close of Preferences. */
+  switchTo: string | null;
 }
 
 export function isView(v: unknown): v is View {
@@ -103,7 +109,7 @@ class AppState {
   preferencesSection = $state<PreferencesSection | null>(null);
   onboardingOpen = $state(false);
 
-  /** A close of Preferences asking first about unsaved edits; null when none is asked. */
+  /** A close of Preferences or a switch asking first about unsaved edits; null when none is asked. */
   preferencesLeave = $state<PreferencesLeave | null>(null);
   /** The forms of Preferences that can hold unsaved edits, each telling its own. */
   readonly #unsaved = new Set<() => UnsavedEdit | null>();
@@ -126,17 +132,25 @@ class AppState {
   }
 
   /**
+   * The edits the open question is about, as they are now: all of them for a
+   * close, those a switch would drop for a switch. Empty with no question.
+   */
+  pendingEdits(): UnsavedEdit[] {
+    const leave = this.preferencesLeave;
+    if (leave === null) return [];
+    const edits = this.unsavedEdits();
+    return leave.switchTo === null ? edits : edits.filter((edit) => edit.followsContext === true);
+  }
+
+  /**
    * Close Preferences, then run `then` (#747). With unsaved edits it stays open
    * and asks ("warn, don't block"): `then` waits for the answer, carried out on
    * Discard, dropped on Keep editing. Returns whether Preferences closed now.
    */
   closePreferences(then: (() => void) | null = null): boolean {
-    if (this.preferencesOpen) {
-      const edits = this.unsavedEdits();
-      if (edits.length > 0) {
-        this.preferencesLeave = { edits, then };
-        return false;
-      }
+    if (this.preferencesOpen && this.unsavedEdits().length > 0) {
+      this.preferencesLeave = { then, switchTo: null };
+      return false;
     }
     this.preferencesLeave = null;
     this.preferencesOpen = false;
@@ -144,17 +158,37 @@ class AppState {
     return true;
   }
 
-  /** The answer Keep editing: Preferences stays open, the close is dropped. */
+  /**
+   * A cluster switch asked for by the user (#747). The integration forms of an
+   * open Preferences reload for the new context: with edits there not saved,
+   * it asks first, the switch carried out on Discard (Preferences stays open)
+   * and dropped on Keep editing. Asked while a question is up, it replaces it.
+   * Returns whether `then` ran now.
+   */
+  askBeforeSwitch(cluster: string, then: () => void): boolean {
+    const lost = this.preferencesOpen ? this.unsavedEdits().filter((edit) => edit.followsContext === true) : [];
+    if (lost.length > 0) {
+      this.preferencesLeave = { then, switchTo: cluster };
+      return false;
+    }
+    then();
+    return true;
+  }
+
+  /** The answer Keep editing: Preferences stays open, what was asked for is dropped. */
   keepEditingPreferences(): void {
     this.preferencesLeave = null;
   }
 
-  /** The answer Discard: Preferences closes, its edits with it, and the close goes on. */
+  /**
+   * The answer Discard: what was asked for goes on, the edits lost with it.
+   * A close closes Preferences; a switch leaves it open, on the new context.
+   */
   discardPreferences(): void {
-    const then = this.preferencesLeave?.then ?? null;
+    const leave = this.preferencesLeave;
     this.preferencesLeave = null;
-    this.preferencesOpen = false;
-    then?.();
+    if (leave?.switchTo == null) this.preferencesOpen = false;
+    leave?.then?.();
   }
 
   /**
@@ -244,13 +278,33 @@ class AppState {
    * Close every dialog (#629), then run `then`: each modal through its own close
    * handler, innermost first, then Preferences and the onboarding. The palette
    * and the panel stay. A modal may refuse (an edit being applied): it stays
-   * open. Preferences with unsaved edits asks first (#747): `then` waits for
-   * the answer.
+   * open. Preferences with unsaved edits asks first (#747): `then`, the dialogs
+   * under Preferences and the onboarding wait for the answer.
    */
   closeDialogs(then: () => void = () => {}): void {
-    for (const close of [...this.#modalStack].reverse()) close();
-    this.onboardingOpen = false;
-    this.closePreferences(then);
+    // A question already up is asked again, for this close.
+    this.preferencesLeave = null;
+    const handlers = [...this.#modalStack].reverse();
+    for (const [i, close] of handlers.entries()) {
+      close();
+      // Preferences asks: what lies under it closes only after Discard.
+      if (this.preferencesLeave !== null) {
+        const below = handlers.slice(i + 1);
+        this.preferencesLeave = {
+          switchTo: null,
+          then: () => {
+            for (const closeBelow of below) closeBelow();
+            this.onboardingOpen = false;
+            then();
+          },
+        };
+        return;
+      }
+    }
+    this.closePreferences(() => {
+      this.onboardingOpen = false;
+      then();
+    });
   }
 
   /** Close the topmost overlay; returns false if nothing was open. */

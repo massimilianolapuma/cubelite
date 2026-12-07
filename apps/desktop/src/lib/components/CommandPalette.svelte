@@ -199,7 +199,7 @@
 
 	function selectCluster(name: string) {
 		close();
-		if (name !== app.activeCluster) void clusters.switchCluster(name);
+		if (name !== app.activeCluster) clusters.requestSwitch(name);
 	}
 
 	// Preferences and Integrations settings open over the dialogs open now (as

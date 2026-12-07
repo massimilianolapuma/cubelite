@@ -85,6 +85,8 @@
 	let loaded = $state('');
 	/** The cluster label typed on the default, kept by Override. */
 	let carry: string | null = null;
+	/** The form as loaded before a carry: what Override's unsaved edits compare against. */
+	let baseline: string | null = null;
 
 	function snapshot(): string {
 		const { mode, namespace, service, port, https, url, skipTlsVerify } = form;
@@ -98,7 +100,7 @@
 	$effect(() =>
 		app.trackUnsaved(() =>
 			dirty && context
-				? { name: 'Prometheus', scope: view === 'default' ? 'for every context' : `for ${context}`, element: root }
+				? { name: 'Prometheus', scope: view === 'default' ? 'for every context' : `for ${context}`, element: root, followsContext: true }
 				: null
 		)
 	);
@@ -108,7 +110,8 @@
 		const v = view;
 		const ctx = context;
 		loadForm(e, v, ctx);
-		untrack(() => (loaded = snapshot()));
+		untrack(() => (loaded = baseline ?? snapshot()));
+		baseline = null;
 	});
 
 	function override() {
@@ -140,8 +143,11 @@
 		const prefill = v === 'own' && untrack(() => scope.overriding) ? untrack(() => fallback) : null;
 		if (prefill) {
 			loadFields(prefill);
-			// What was typed on the default is kept.
-			if (carry) cluster = carry;
+			// What was typed on the default is kept: an edit of the own endpoint, not saved (#747).
+			if (carry) {
+				baseline = untrack(snapshot);
+				cluster = carry;
+			}
 			carry = null;
 			return;
 		}

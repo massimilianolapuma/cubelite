@@ -31,6 +31,8 @@ import { elastic } from "#lib/stores/elastic.svelte.ts";
 import { prometheus } from "#lib/stores/prometheus.svelte.ts";
 import { profiles } from "#lib/stores/profiles.svelte.ts";
 import { installLocalStorageMock } from "#lib/stores/storage-mock.ts";
+import { newEndpoint } from "#lib/elastic.ts";
+import { setEnvironmentVariants } from "#lib/tauri.ts";
 
 /** Let focus moves and unmounts queued in microtasks and ticks settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -43,7 +45,10 @@ beforeEach(() => {
   app.onboardingOpen = false;
   app.preferencesLeave = null;
   app.preferencesOpen = true;
-  clusters.contexts = [{ name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true }];
+  clusters.contexts = [
+    { name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true },
+    { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
+  ];
   elastic.setEndpoint("prod", null);
   elastic.setDefault(null);
   prometheus.setEndpoint("prod", null);
@@ -286,5 +291,122 @@ describe("other forms of Preferences", () => {
       "New profile named ops",
       "Elasticsearch for prod",
     ]);
+  });
+});
+
+describe("review fixes", () => {
+  it("Keep editing gives the focus back where it was, not to the first unsaved form", async () => {
+    render(PreferencesModal);
+    await settle();
+    await fireEvent.input(screen.getByLabelText("Profile name"), { target: { value: "ops" } });
+    const form = within(elasticForm());
+    await fireEvent.click(form.getByRole("radio", { name: "External" }));
+    const url = form.getByLabelText("Elasticsearch URL");
+    await fireEvent.input(url, { target: { value: "https://es.example" } });
+    url.focus();
+    handleEscape(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    await settle();
+    await fireEvent.click(within(confirmation()!).getByRole("button", { name: "Keep editing" }));
+    await settle();
+    expect(url).toHaveFocus();
+  });
+
+  it("environment names typed and not yet left: Esc in the field asks", async () => {
+    render(PreferencesModal);
+    await settle();
+    await fireEvent.click(screen.getByRole("button", { name: "Environment names" }));
+    const staging = screen.getByRole("textbox", { name: "Staging" });
+    staging.focus();
+    await fireEvent.focus(staging);
+    await fireEvent.input(staging, { target: { value: "stg, prod" } });
+    handleEscape(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    await settle();
+    expect(app.preferencesOpen).toBe(true);
+    // The question took the focus, the field saved on blur and was refused: it stays named.
+    await screen.findByText('"prod" is already in Production');
+    expect(within(confirmation()!).getByRole("list", { name: "Unsaved changes" })).toHaveTextContent(
+      "Environment names for Staging",
+    );
+  });
+
+  it("environment names the field saves as the question opens: Preferences then closes", async () => {
+    render(PreferencesModal);
+    await settle();
+    await fireEvent.click(screen.getByRole("button", { name: "Environment names" }));
+    const staging = screen.getByRole("textbox", { name: "Staging" });
+    staging.focus();
+    await fireEvent.focus(staging);
+    await fireEvent.input(staging, { target: { value: "stg, stage2" } });
+    handleEscape(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    await vi.waitFor(() => expect(setEnvironmentVariants).toHaveBeenCalled());
+    await vi.waitFor(() => expect(app.preferencesOpen).toBe(false));
+  });
+
+  it("a cluster filter carried by Override is unsaved", async () => {
+    elastic.setDefault(newEndpoint({ kind: "external", url: "https://es.default" }));
+    render(PreferencesModal);
+    await settle();
+    const form = within(elasticForm());
+    await fireEvent.input(form.getByLabelText("Cluster filter field"), { target: { value: "cluster" } });
+    await fireEvent.input(form.getByLabelText("Cluster filter value"), { target: { value: "prod" } });
+    await fireEvent.click(form.getByRole("button", { name: "Override" }));
+    await settle();
+    expect(form.getByLabelText("Cluster filter value")).toHaveValue("prod");
+    handleEscape(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    await settle();
+    expect(app.preferencesOpen).toBe(true);
+    expect(within(confirmation()!).getByRole("list", { name: "Unsaved changes" })).toHaveTextContent(
+      "Elasticsearch for prod",
+    );
+  });
+
+  describe("a cluster switch with Preferences open", () => {
+    it("asks when an integration form is unsaved: Keep editing stays, Discard switches", async () => {
+      const switchCluster = vi.spyOn(clusters, "switchCluster").mockResolvedValue();
+      const field = await editElasticUrl();
+      clusters.requestSwitch("staging");
+      await settle();
+      const dialog = confirmation()!;
+      expect(dialog).toHaveTextContent("switch to staging");
+      expect(within(dialog).getByRole("list", { name: "Unsaved changes" })).toHaveTextContent("Elasticsearch for prod");
+      await fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+      await settle();
+      expect(switchCluster).not.toHaveBeenCalled();
+      expect(field).toHaveValue("https://es.example:9243");
+
+      clusters.requestSwitch("staging");
+      await settle();
+      await fireEvent.click(within(confirmation()!).getByRole("button", { name: "Discard changes" }));
+      expect(switchCluster).toHaveBeenCalledWith("staging");
+      expect(app.preferencesOpen).toBe(true);
+      switchCluster.mockRestore();
+    });
+
+    it("an edit the switch keeps (a profile name) does not ask", async () => {
+      const switchCluster = vi.spyOn(clusters, "switchCluster").mockResolvedValue();
+      render(PreferencesModal);
+      await settle();
+      await fireEvent.input(screen.getByLabelText("Profile name"), { target: { value: "ops" } });
+      clusters.requestSwitch("staging");
+      await settle();
+      expect(switchCluster).toHaveBeenCalledWith("staging");
+      expect(confirmation()).toBeNull();
+      switchCluster.mockRestore();
+    });
+
+    it("a switch asked while the close question is up replaces it", async () => {
+      const switchCluster = vi.spyOn(clusters, "switchCluster").mockResolvedValue();
+      await editElasticUrl();
+      handleEscape(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      await settle();
+      expect(confirmation()).toHaveTextContent("close Preferences");
+      clusters.requestSwitch("staging");
+      await settle();
+      expect(confirmation()).toHaveTextContent("switch to staging");
+      await fireEvent.click(within(confirmation()!).getByRole("button", { name: "Discard changes" }));
+      expect(switchCluster).toHaveBeenCalledWith("staging");
+      expect(app.preferencesOpen).toBe(true);
+      switchCluster.mockRestore();
+    });
   });
 });

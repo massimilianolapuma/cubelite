@@ -146,6 +146,15 @@ class ClustersStore {
    * lands connected or unreachable. Calling it again while a switch is in
    * flight preempts the previous one.
    */
+  /**
+   * A switch asked for by the user (the rail, the palette, Mod+1–5, All
+   * Clusters). With edits in Preferences that it would drop, it asks first
+   * (#747): the switch waits for Discard.
+   */
+  requestSwitch(name: string): void {
+    app.askBeforeSwitch(name, () => void this.switchCluster(name));
+  }
+
   async switchCluster(name: string): Promise<void> {
     if (app.connecting === name) return;
     const epoch = ++this.#switchEpoch;

@@ -47,7 +47,7 @@
 			app.navigate('overview');
 			return;
 		}
-		void clusters.switchCluster(name);
+		clusters.requestSwitch(name);
 	}
 
 	// Online is a warning only when a cluster is known to be down: one that has

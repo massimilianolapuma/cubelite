@@ -113,3 +113,45 @@ test("a view chosen in the palette over unsaved Preferences waits for the answer
   await expect(logs).toBeVisible();
   expect(await page.locator("main").evaluate((el) => el.closest("[inert]") !== null)).toBe(false);
 });
+
+test("Mod+2 over unsaved Preferences asks before the switch; Discard switches, Preferences stays", async ({ page }) => {
+  await boot(page);
+  const { prefs, field } = await editElasticUrl(page);
+  const form = page.getByTestId("elastic-prefs");
+  await expect(form).toContainText("for prod-aks");
+
+  await page.keyboard.press("Control+Digit2");
+  await expect(question(page)).toBeVisible();
+  await expect(question(page)).toContainText("switch to staging");
+  await expect(question(page).getByRole("button", { name: "Keep editing" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(question(page)).toHaveCount(0);
+  await expect(field).toHaveValue(URL);
+  await expect(field).toBeFocused();
+  await expect(form).toContainText("for prod-aks");
+
+  await page.keyboard.press("Control+Digit2");
+  await question(page).getByRole("button", { name: "Discard changes" }).click();
+  await expect(question(page)).toHaveCount(0);
+  await expect(prefs).toBeVisible();
+  await expect(form).toContainText("for staging");
+  await expect(form.getByLabel("Elasticsearch URL")).toHaveCount(0);
+});
+
+test("environment names typed and refused: Esc in the field asks and keeps the text", async ({ page }) => {
+  await boot(page);
+  await page.getByRole("button", { name: "Preferences" }).click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await prefs.getByRole("button", { name: "Environment names" }).click();
+  const staging = prefs.getByRole("textbox", { name: "Staging" });
+  await staging.fill("stg, prod");
+  await page.keyboard.press("Escape");
+  await expect(question(page)).toBeVisible();
+  await expect(question(page).getByRole("list", { name: "Unsaved changes" })).toContainText(
+    "Environment names for Staging",
+  );
+  await question(page).getByRole("button", { name: "Keep editing" }).click();
+  await expect(prefs).toBeVisible();
+  await expect(staging).toHaveValue("stg, prod");
+  await expect(staging).toBeFocused();
+});

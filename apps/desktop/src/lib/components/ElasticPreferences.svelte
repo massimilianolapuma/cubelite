@@ -89,6 +89,8 @@
 	let loaded = $state('');
 	/** The cluster filter typed on the default, kept by Override. */
 	let carry: [string, string] | null = null;
+	/** The form as loaded before a carry: what Override's unsaved edits compare against. */
+	let baseline: string | null = null;
 
 	function snapshot(): string {
 		const { mode, namespace, service, port, https, url, skipTlsVerify } = form;
@@ -103,7 +105,7 @@
 	$effect(() =>
 		app.trackUnsaved(() =>
 			dirty && context
-				? { name: 'Elasticsearch', scope: view === 'default' ? 'for every context' : `for ${context}`, element: root }
+				? { name: 'Elasticsearch', scope: view === 'default' ? 'for every context' : `for ${context}`, element: root, followsContext: true }
 				: null
 		)
 	);
@@ -114,7 +116,8 @@
 		const v = view;
 		const ctx = context;
 		loadForm(e, v, ctx);
-		untrack(() => (loaded = snapshot()));
+		untrack(() => (loaded = baseline ?? snapshot()));
+		baseline = null;
 	});
 
 	function override() {
@@ -149,8 +152,11 @@
 		const prefill = v === 'own' && untrack(() => scope.overriding) ? untrack(() => fallback) : null;
 		if (prefill) {
 			loadFields(prefill);
-			// What was typed on the default is kept.
-			if (carry) [clusterField, clusterValue] = carry;
+			// What was typed on the default is kept: an edit of the own endpoint, not saved (#747).
+			if (carry) {
+				baseline = untrack(snapshot);
+				[clusterField, clusterValue] = carry;
+			}
 			carry = null;
 			return;
 		}

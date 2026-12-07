@@ -8,10 +8,13 @@
 	// answer: it has the focus, and Esc, the backdrop and ✕ give it too.
 	let {
 		edits,
+		switchTo = null,
 		onKeep,
 		onDiscard
 	}: {
 		edits: UnsavedEdit[];
+		/** The cluster a switch goes to; null when Preferences is closing. */
+		switchTo?: string | null;
 		onKeep: () => void;
 		onDiscard: () => void;
 	} = $props();
@@ -32,7 +35,11 @@
 				</li>
 			{/each}
 		</ul>
-		<p>Keep editing to save them, or discard them and close Preferences.</p>
+		<p>
+			Keep editing to save them, or discard them and {switchTo === null
+				? 'close Preferences'
+				: `switch to ${switchTo}`}.
+		</p>
 	</div>
 	{#snippet footer()}
 		<Button variant="danger" onclick={onDiscard}>Discard changes</Button>
