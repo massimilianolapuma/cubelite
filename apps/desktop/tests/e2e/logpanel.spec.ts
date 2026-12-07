@@ -44,6 +44,30 @@ test("open logs from pod drawer, panel persists across navigation", async ({ pag
   await expect(page.getByText("e2e-hello")).toBeVisible();
 });
 
+// #637: a window too short for the saved height shows less of the panel, so the
+// list and the detail panel keep their room; a drag then starts from the height
+// shown, and the edge follows the pointer at once.
+test("at 800 × 600 a saved height the window cannot hold is cut, and a drag starts from the height shown", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.addInitScript(() => window.localStorage.setItem("cubelite.logPanel.height", "560"));
+  await boot(page);
+  await openLogPanel(page, "api-0");
+  const logs = page.getByLabel("Pod logs panel");
+  const shown = (await logs.boundingBox())!;
+  expect(shown.height).toBeLessThan(400);
+  expect(shown.y + shown.height).toBeLessThanOrEqual(600);
+
+  const handle = (await page.getByRole("separator", { name: "Resize log panel" }).boundingBox())!;
+  const x = handle.x + handle.width / 2;
+  const y = handle.y + handle.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 40, { steps: 4 });
+  await page.mouse.up();
+  const after = (await logs.boundingBox())!;
+  expect(Math.abs(after.height - (shown.height - 40))).toBeLessThanOrEqual(1);
+});
+
 test("merged all-containers view interleaves color-tagged lines", async ({ page }) => {
   await boot(page);
   await openLogPanel(page, "api-0");

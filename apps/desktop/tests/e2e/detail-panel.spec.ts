@@ -104,6 +104,152 @@ test("in a short panel the actions scroll with the content instead of squeezing 
   await expect(panel.getByRole("button", { name: "Delete" })).toBeAttached();
 });
 
+// #637: at the smallest window the log panel shares the column with the list
+// and the detail panel. Whatever height it was left at, however far up it is
+// dragged and whatever banners stand above, the column stays inside the window,
+// the panel keeps room for its heading and a body that scrolls, and its last
+// action can be scrolled to, focused and clicked.
+const restarts = (page: Page) => page.evaluate(() => (window as unknown as { __restarts?: number }).__restarts ?? 0);
+const LAST_ACTIONS = [
+  {
+    view: "Pods",
+    name: "api-0",
+    last: "Delete",
+    done: (page: Page) => expect(page.getByRole("dialog", { name: "Delete Pod" })).toBeVisible(),
+  },
+  {
+    view: "Deployments",
+    name: "api",
+    last: "Rollout Restart",
+    done: (page: Page) => expect.poll(() => restarts(page)).toBe(1),
+  },
+  {
+    view: "Nodes",
+    name: "aks-pool1-0",
+    last: "Drain…",
+    done: (page: Page) => expect(page.getByRole("heading", { level: 2, name: "Drain aks-pool1-0" })).toBeVisible(),
+  },
+] as const;
+
+type Squeeze = {
+  /** The log panel's saved height. */
+  saved?: number;
+  /** Its edge then dragged to the top of the window. */
+  dragged?: boolean;
+  /** The update banner and the integrations banner above the list. */
+  banners?: boolean;
+  compact?: boolean;
+  /** The least height the panel's scrolling body keeps. */
+  body: number;
+};
+
+async function reachLastAction(page: Page, { view, name, last, done }: (typeof LAST_ACTIONS)[number], squeeze: Squeeze) {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.addInitScript(tauriMockScript());
+  await page.addInitScript(({ saved, banners, compact }) => {
+    window.localStorage.setItem("cubelite.onboardingSeen", "true");
+    window.localStorage.setItem("cubelite.theme", '"dark"');
+    if (saved) window.localStorage.setItem("cubelite.logPanel.height", String(saved));
+    if (compact) window.localStorage.setItem("cubelite.density", '"compact"');
+    type Internals = { invoke: (cmd: string, ...rest: unknown[]) => Promise<unknown> };
+    const host = window as unknown as { __TAURI_INTERNALS__: Internals; __restarts: number };
+    const inner = host.__TAURI_INTERNALS__.invoke;
+    host.__restarts = 0;
+    host.__TAURI_INTERNALS__.invoke = (cmd, ...rest) => {
+      if (cmd === "restart_deployment") host.__restarts++;
+      if (banners && cmd === "plugin:updater|check")
+        return Promise.resolve({ rid: 7, currentVersion: "0.10.1", version: "0.11.0", date: null, body: "", rawJson: {} });
+      return inner(cmd, ...rest);
+    };
+    if (banners) {
+      const es = { kind: "elasticsearch", namespace: "logging", name: "quickstart-es-http", port: 9200, https: true };
+      const prom = { kind: "prometheus", namespace: "monitoring", name: "prometheus-operated", port: 9090, https: false };
+      window.__detectedIntegrations = {
+        elasticsearch: es,
+        kibana: null,
+        prometheus: prom,
+        grafana: null,
+        elasticsearchOneClick: true,
+        prometheusOneClick: true,
+        elasticServices: [es],
+        prometheusServices: [prom],
+      };
+    }
+  }, squeeze);
+  await page.goto("/");
+  if (squeeze.banners) {
+    await expect(page.getByText("Update 0.11.0 available")).toBeVisible();
+    await expect(page.getByTestId("integrations-banner")).toBeVisible();
+  }
+
+  // The log panel opens from a pod; it stays open on the other views.
+  await open(page, "Pods");
+  await page.locator("main").getByText("api-0", { exact: true }).click();
+  await page.getByRole("dialog", { name: "api-0" }).getByRole("button", { name: "Open logs" }).click();
+  const logs = page.getByLabel("Pod logs panel");
+  await expect(logs).toBeVisible();
+  if (view !== "Pods") {
+    await open(page, view);
+    await page.locator("main").getByText(name, { exact: true }).click();
+  }
+  const panel = page.getByRole("dialog", { name, exact: true });
+  await expect(panel).toHaveAttribute("data-mode", "overlay");
+
+  if (squeeze.dragged) {
+    const handle = (await page.getByRole("separator", { name: "Resize log panel" }).boundingBox())!;
+    const x = handle.x + handle.width / 2;
+    const y = handle.y + handle.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, 0, { steps: 8 });
+    await page.mouse.up();
+  }
+  // The log panel stays inside the window, and the detail panel keeps a body to scroll.
+  const logsBox = (await logs.boundingBox())!;
+  expect(logsBox.y + logsBox.height).toBeLessThanOrEqual(600);
+  const bodyBox = (await panel.locator("[data-panel-body]").boundingBox())!;
+  expect(bodyBox.height).toBeGreaterThanOrEqual(squeeze.body);
+
+  // Focus scrolls the action into the body's view; it is then what the pointer finds.
+  const button = panel.getByRole("button", { name: last, exact: true });
+  await button.focus();
+  await expect(button).toBeFocused();
+  const box = (await button.boundingBox())!;
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const panelBox = (await panel.boundingBox())!;
+  expect(centre.y).toBeGreaterThan(panelBox.y);
+  expect(centre.y).toBeLessThan(Math.min(600, panelBox.y + panelBox.height));
+  const hit = await button.evaluate((el, { x, y }) => {
+    const found = document.elementFromPoint(x, y);
+    return found !== null && el.contains(found);
+  }, centre);
+  expect(hit).toBe(true);
+  await page.mouse.click(centre.x, centre.y);
+  await done(page);
+}
+
+for (const dragged of [false, true]) {
+  for (const action of LAST_ACTIONS) {
+    // 400: a height the window cannot hold beside the list; dragged: as high as it goes.
+    test(`at 800 × 600 with the log panel ${dragged ? "dragged to the top" : "left at 400 px"}, the ${action.view} panel's ${action.last} can be reached and clicked`, async ({
+      page,
+    }) => {
+      await reachLastAction(page, action, dragged ? { dragged, body: 120 } : { saved: 400, body: 120 });
+    });
+  }
+}
+
+// Both banners take two rows of the column: the list and the log panel give way together.
+for (const compact of [false, true]) {
+  for (const saved of [160, 280, 560]) {
+    test(`at 800 × 600 under both banners${compact ? ", compact" : ""}, a log panel saved at ${saved} px stays in the window and the pod panel's Delete can be clicked`, async ({
+      page,
+    }) => {
+      await reachLastAction(page, LAST_ACTIONS[0], { saved, banners: true, compact, body: 100 });
+    });
+  }
+}
+
 test("clicking another row and closing gives focus back to that row", async ({ page }) => {
   await boot(page, 1440, 900);
   await open(page, "Pods");
