@@ -255,7 +255,7 @@ test("Open in Kibana forwards to an in-cluster Kibana without a URL (#505)", asy
   await boot(page);
   await openLogPanel(page, "api-0");
   for (let i = 0; i < 2; i++) {
-    await page.getByLabel("More log options").click();
+    await page.getByRole("button", { name: "More log options" }).click();
     await page.getByRole("menuitem", { name: "Open in Kibana" }).click();
   }
   const opened = await page.evaluate(() => window.__kibanaOpened);

@@ -1,4 +1,4 @@
-import type { KubeconfigOrigin, KubeconfigSource } from "#lib/tauri.ts";
+import type { KubeconfigLoadError, KubeconfigOrigin, KubeconfigSource } from "#lib/tauri.ts";
 
 /** Append `added` to `current`: trimmed, non-blank, deduplicated, order kept. */
 export function addPaths(current: string[], added: readonly string[]): string[] {
@@ -19,13 +19,23 @@ export function seedIfEmpty(custom: string[], resolved: readonly string[]): stri
   return custom.length > 0 ? custom : [...resolved];
 }
 
+const LOAD_ERROR_KINDS: readonly unknown[] = ["missing", "unreadable"];
+const ORIGINS: readonly unknown[] = ["custom", "env", "default"];
+
 /**
- * Whether a kubeconfig load failed only because no file exists, in the core's
- * words (`KubeconfigError::FileNotFound`, pinned in cubelite-core's error.rs).
- * That is "no context found" (#630); any other failure is a file that cannot be read.
+ * `kubeconfig_sources`' typed error (#740), matched on its fields, never on
+ * the text: `kind` "missing" is "no context found" (#630), "unreadable" a file
+ * that cannot be read.
  */
-export function isKubeconfigMissing(message: string | null): boolean {
-  return message !== null && message.startsWith("kubeconfig file not found");
+export function isKubeconfigLoadError(e: unknown): e is KubeconfigLoadError {
+  if (typeof e !== "object" || e === null) return false;
+  const { kind, origin, spec, message } = e as Record<string, unknown>;
+  return (
+    LOAD_ERROR_KINDS.includes(kind) &&
+    ORIGINS.includes(origin) &&
+    typeof spec === "string" &&
+    typeof message === "string"
+  );
 }
 
 export function originLabel(origin: KubeconfigOrigin): string {

@@ -41,6 +41,24 @@ function container(overrides: Partial<ContainerDetail> = {}): ContainerDetail {
   };
 }
 
+/**
+ * Fake timeouts only, for the search debounce. Not the animation frames: jsdom's
+ * frame loop would stay on the fake clock after `useRealTimers`, and a bits-ui
+ * menu waits for a frame to go away once closed (#748).
+ */
+function fakeTimeouts() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+
+/**
+ * jsdom lays nothing out, so bits-ui (tabbable) takes every element for hidden
+ * and gives the focus back to no toggle when its menu closes: give these a box.
+ */
+function laidOut<T extends HTMLElement>(...elements: T[]): T[] {
+  for (const el of elements) el.getClientRects = () => [new DOMRect(0, 0, 40, 24)] as unknown as DOMRectList;
+  return elements;
+}
+
 function sessionWith(messages: string[]): LogSession {
   const s = new LogSession("default", "api-0");
   s.ring.append(
@@ -160,7 +178,7 @@ describe("LogToolbar search", () => {
   });
 
   it("shows the match count after debounce and navigates with Enter/Shift+Enter", async () => {
-    vi.useFakeTimers();
+    fakeTimeouts();
     try {
       const s = sessionWith(["alpha", "beta", "alpha two"]);
       logPanel.search.attach(() => s.ring.lines);
@@ -187,7 +205,7 @@ describe("LogToolbar search", () => {
     render(LogToolbar, { props: { session: s } });
     const input = screen.getByPlaceholderText("Search… (⌘F)");
 
-    vi.useFakeTimers();
+    fakeTimeouts();
     await fireEvent.input(input, { target: { value: "alpha" } });
     await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
     vi.useRealTimers();
@@ -219,7 +237,7 @@ describe("LogToolbar search", () => {
   });
 
   it("shows 0 results for a query with no matches", async () => {
-    vi.useFakeTimers();
+    fakeTimeouts();
     try {
       const s = sessionWith(["alpha"]);
       logPanel.search.attach(() => s.ring.lines);
@@ -235,7 +253,7 @@ describe("LogToolbar search", () => {
   });
 
   it("toggles filter mode via the filter chip", async () => {
-    vi.useFakeTimers();
+    fakeTimeouts();
     try {
       const s = sessionWith(["alpha", "beta"]);
       logPanel.search.attach(() => s.ring.lines);
@@ -254,7 +272,7 @@ describe("LogToolbar search", () => {
   });
 
   it("Escape clears the query first (without bubbling), then blurs on the next press", async () => {
-    vi.useFakeTimers();
+    fakeTimeouts();
     const outerHandler = vi.fn();
     document.addEventListener("keydown", outerHandler);
     try {
@@ -500,14 +518,14 @@ describe("LogToolbar menus and Esc", () => {
     it(`Esc closes the container picker ${where}, marks the key handled and focuses its toggle`, async () => {
       const { seen, done } = setup(detached);
       try {
-        const toggle = screen.getByRole("button", { name: /^worker/ });
+        const [toggle] = laidOut(screen.getByRole("button", { name: /^worker/ }));
         await fireEvent.click(toggle);
-        const item = screen.getByRole("menuitem", { name: /^sidecar/ });
+        const item = await screen.findByRole("menuitem", { name: /^sidecar/ });
         item.focus();
         await fireEvent.keyDown(item, { key: "Escape" });
-        expect(screen.queryByRole("menuitem", { name: /^sidecar/ })).toBeNull();
+        await waitFor(() => expect(screen.queryByRole("menuitem", { name: /^sidecar/ })).toBeNull());
         expect(toggle).toHaveAttribute("aria-expanded", "false");
-        expect(toggle).toHaveFocus();
+        await waitFor(() => expect(toggle).toHaveFocus());
         expect(seen).toEqual([true]);
       } finally {
         done();
@@ -517,14 +535,14 @@ describe("LogToolbar menus and Esc", () => {
     it(`Esc closes More log options ${where}, marks the key handled and focuses its toggle`, async () => {
       const { seen, done } = setup(detached);
       try {
-        const toggle = screen.getByRole("button", { name: "More log options" });
+        const [toggle] = laidOut(screen.getByRole("button", { name: "More log options" }));
         await fireEvent.click(toggle);
-        const item = screen.getByRole("menuitemcheckbox", { name: /Timestamps/ });
+        const item = await screen.findByRole("menuitemcheckbox", { name: /Timestamps/ });
         item.focus();
         await fireEvent.keyDown(item, { key: "Escape" });
-        expect(screen.queryByRole("menuitemcheckbox", { name: /Timestamps/ })).toBeNull();
+        await waitFor(() => expect(screen.queryByRole("menuitemcheckbox", { name: /Timestamps/ })).toBeNull());
         expect(toggle).toHaveAttribute("aria-expanded", "false");
-        expect(toggle).toHaveFocus();
+        await waitFor(() => expect(toggle).toHaveFocus());
         expect(seen).toEqual([true]);
       } finally {
         done();
@@ -538,21 +556,19 @@ describe("LogToolbar menus and Esc", () => {
     try {
       const picker = screen.getByRole("button", { name: /^worker/ });
       await fireEvent.click(picker);
-      const menu = screen.getByRole("menu", { name: "Container" });
+      const menu = await screen.findByRole("menu", { name: "Container" });
       expect(within(menu).getByRole("menuitem", { name: /^sidecar/ })).toBeInTheDocument();
       closeMenus();
-      await tick();
-      expect(screen.queryByRole("menu")).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       expect(picker).toHaveAttribute("aria-expanded", "false");
 
       const more = screen.getByRole("button", { name: "More log options" });
       await fireEvent.click(more);
-      const overflow = screen.getByRole("menu", { name: "More log options" });
+      const overflow = await screen.findByRole("menu", { name: "More log options" });
       expect(within(overflow).getByRole("menuitemcheckbox", { name: /Timestamps/ })).toBeInTheDocument();
       expect(within(overflow).getByRole("menuitem", { name: "Export visible…" })).toBeInTheDocument();
       closeMenus();
-      await tick();
-      expect(screen.queryByRole("menu")).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       expect(seen).toEqual([]);
     } finally {
       done();
@@ -567,5 +583,222 @@ describe("LogToolbar menus and Esc", () => {
     } finally {
       done();
     }
+  });
+});
+
+// #748: both toolbar menus follow the menu button pattern, as the app's other
+// menus do: opened from the keyboard, the focus is on an item; the arrows move
+// it (round the ends), Home and End jump; Enter and Space choose; Tab closes.
+describe("LogToolbar menus from the keyboard (#748)", () => {
+  afterEach(() => {
+    logPanel.timestamps = true;
+    logPanel.wrap = false;
+  });
+
+  function setup(detached: boolean) {
+    const s = new LogSession("default", "api-0");
+    s.containers = [
+      container({ name: "worker" }),
+      container({ name: "envoy", sidecar: true }),
+      container({ name: "init-a", init: true }),
+    ];
+    s.container = "worker";
+    const switchSpy = vi.spyOn(s, "switchContainer").mockResolvedValue();
+    render(LogToolbar, { props: { session: s, detached } });
+    laidOut(screen.getByRole("button", { name: /^worker/ }), screen.getByRole("button", { name: "More log options" }));
+    return { s, switchSpy };
+  }
+
+  /** Presses `key` where the focus is, as a keyboard does. */
+  async function press(key: string, init: KeyboardEventInit = {}) {
+    await fireEvent.keyDown(document.activeElement ?? document.body, { key, ...init });
+    await tick();
+  }
+
+  /** Focuses `toggle` and presses `key` on it; Enter or Space left alone clicks it, as on a button. */
+  async function openFrom(toggle: HTMLElement, key: string) {
+    toggle.focus();
+    const unhandled = await fireEvent.keyDown(toggle, { key });
+    if (unhandled && (key === "Enter" || key === " ")) await fireEvent.click(toggle);
+    await tick();
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "true"));
+    await screen.findByRole("menu");
+  }
+
+  /** The text of the menu item that has the focus; empty when no item has it. */
+  const focusedName = () => {
+    const el = document.activeElement;
+    if (!el?.getAttribute("role")?.startsWith("menuitem")) return "";
+    return el.textContent?.replace(/\s+/g, " ").trim() ?? "";
+  };
+
+  for (const detached of [false, true]) {
+    const where = detached ? "in the pop-out" : "in the panel";
+
+    it(`Enter opens the container picker ${where} with the focus on its first item; arrows wrap, Home and End jump`, async () => {
+      setup(detached);
+      const toggle = screen.getByRole("button", { name: /^worker/ });
+      await openFrom(toggle, "Enter");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /^worker/ })));
+
+      await press("ArrowDown");
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /^envoy/ }));
+      await press("ArrowDown");
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /^init-a/ }));
+      await press("ArrowDown");
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /^all containers/ }));
+      await press("ArrowDown");
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /^worker/ }));
+      await press("ArrowUp");
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /^all containers/ }));
+      await press("Home");
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /^worker/ }));
+      await press("End");
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /^all containers/ }));
+    });
+
+    it(`Enter on a container ${where} picks it and closes the menu, the focus back on its toggle`, async () => {
+      const { switchSpy } = setup(detached);
+      const toggle = screen.getByRole("button", { name: /^worker/ });
+      await openFrom(toggle, "ArrowDown");
+      await waitFor(() => expect(focusedName()).toMatch(/^worker/));
+      await press("ArrowDown");
+      await press("Enter");
+      expect(switchSpy).toHaveBeenCalledWith("envoy");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await waitFor(() => expect(toggle).toHaveFocus());
+    });
+
+    it(`a letter in the container picker ${where} moves to the first item that starts with it`, async () => {
+      setup(detached);
+      await openFrom(screen.getByRole("button", { name: /^worker/ }), "Enter");
+      await waitFor(() => expect(focusedName()).toMatch(/^worker/));
+      await press("a");
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /^all containers/ }));
+    });
+
+    it(`Space opens More log options ${where} on Timestamps; Space toggles it and closes the menu`, async () => {
+      setup(detached);
+      logPanel.timestamps = true;
+      const toggle = screen.getByRole("button", { name: "More log options" });
+      await openFrom(toggle, " ");
+      const timestamps = screen.getByRole("menuitemcheckbox", { name: /Timestamps/ });
+      await waitFor(() => expect(document.activeElement).toBe(timestamps));
+      expect(timestamps).toHaveAttribute("aria-checked", "true");
+
+      await press(" ");
+      expect(logPanel.timestamps).toBe(false);
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await waitFor(() => expect(toggle).toHaveFocus());
+
+      await openFrom(toggle, "Enter");
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("menuitemcheckbox", { name: /Timestamps/ })),
+      );
+      expect(document.activeElement).toHaveAttribute("aria-checked", "false");
+    });
+
+    it(`More log options ${where}: arrows wrap, Home and End jump, Enter toggles Wrap lines`, async () => {
+      setup(detached);
+      const toggle = screen.getByRole("button", { name: "More log options" });
+      await openFrom(toggle, "Enter");
+      await waitFor(() => expect(focusedName()).toBe("Timestamps"));
+      await press("ArrowUp");
+      expect(focusedName()).toBe("Clear buffer");
+      await press("Home");
+      expect(focusedName()).toBe("Timestamps");
+      await press("End");
+      expect(focusedName()).toBe("Clear buffer");
+      await press("ArrowDown");
+      expect(focusedName()).toBe("Timestamps");
+      await press("ArrowDown");
+      expect(focusedName()).toBe("Wrap lines");
+      await press("Enter");
+      expect(logPanel.wrap).toBe(true);
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    });
+
+    it(`Tab closes either menu ${where} and moves the focus on past its toggle`, async () => {
+      setup(detached);
+      // What follows the toolbar on the page, and every control of it, laid out.
+      const after = document.body.appendChild(document.createElement("button"));
+      after.textContent = "next";
+      laidOut(after, ...screen.getByTestId("log-toolbar").querySelectorAll<HTMLElement>("button, input, select"));
+      try {
+        const picker = screen.getByRole("button", { name: /^worker/ });
+        const more = screen.getByRole("button", { name: "More log options" });
+        for (const [toggle, next] of [
+          [picker, screen.getByRole("radio", { name: "Live" })],
+          [more, after],
+        ] as const) {
+          await openFrom(toggle, "Enter");
+          const menu = screen.getByRole("menu");
+          await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
+          await press("Tab");
+          await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+          expect(toggle).toHaveAttribute("aria-expanded", "false");
+          await waitFor(() => expect(next).toHaveFocus());
+        }
+      } finally {
+        after.remove();
+      }
+    });
+  }
+
+  it("Enter on Export visible… exports", async () => {
+    const { exportLog } = await import("#lib/tauri.ts");
+    vi.mocked(exportLog).mockClear();
+    setup(false);
+    await openFrom(screen.getByRole("button", { name: "More log options" }), "Enter");
+    await waitFor(() => expect(focusedName()).toBe("Timestamps"));
+    await press("ArrowDown");
+    await press("ArrowDown");
+    expect(focusedName()).toBe("Export visible…");
+    await press("Enter");
+    expect(exportLog).toHaveBeenCalledWith("api-0_worker.log", expect.any(String));
+  });
+});
+
+// #748 review: an open menu holds the focus (bits-ui traps it), so ⌘F / Ctrl+F
+// (logPanel.focusSearch, from the window or the pop-out) closes it first: the
+// search field gets the focus, and no menu is left over it.
+describe("LogToolbar search shortcut with a menu open (#748)", () => {
+  for (const detached of [false, true]) {
+    const where = detached ? "in the pop-out" : "in the panel";
+
+    for (const which of ["container picker", "More log options"] as const) {
+      it(`focusSearch with the ${which} open ${where} closes the menu and focuses the search field`, async () => {
+        const s = new LogSession("default", "api-0");
+        s.containers = [container({ name: "worker" }), container({ name: "envoy", sidecar: true })];
+        s.container = "worker";
+        render(LogToolbar, { props: { session: s, detached } });
+        const toggle =
+          which === "More log options"
+            ? screen.getByRole("button", { name: "More log options" })
+            : screen.getByRole("button", { name: /^worker/ });
+        laidOut(toggle);
+        toggle.focus();
+        await fireEvent.keyDown(toggle, { key: "Enter" });
+        const menu = await screen.findByRole("menu");
+        await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
+
+        logPanel.focusSearch();
+
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+        const search = screen.getByPlaceholderText("Search… (⌘F)");
+        await waitFor(() => expect(search).toHaveFocus());
+        // It keeps it: nothing gives the focus back to the toggle afterwards.
+        await new Promise((r) => setTimeout(r, 50));
+        expect(search).toHaveFocus();
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+      });
+    }
+  }
+
+  it("focusSearch with no menu open focuses the search field at once", () => {
+    render(LogToolbar, { props: { session: sessionWith(["x"]) } });
+    logPanel.focusSearch();
+    expect(screen.getByPlaceholderText("Search… (⌘F)")).toHaveFocus();
   });
 });

@@ -511,20 +511,37 @@ pub fn split_kubeconfig_spec(spec: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Resolve the ordered list of kubeconfig file paths to load.
-///
-/// Reads the `KUBECONFIG` env var (platform path list) when set; otherwise
-/// `~/.kube/config` followed by every other kubeconfig discovered in
-/// `~/.kube/` (see [`discover_kubeconfig_files`]), mirroring the macOS app.
+/// Resolve the ordered list of kubeconfig file paths to load from the
+/// process environment and home directory (see [`kubeconfig_paths`]).
 fn resolve_kubeconfig_paths() -> Result<Vec<PathBuf>, KubeconfigError> {
-    if let Ok(val) = env::var("KUBECONFIG") {
-        let paths = split_kubeconfig_spec(&val);
+    let env = env::var("KUBECONFIG").ok();
+    kubeconfig_paths(env.as_deref(), dirs::home_dir().as_deref())
+}
+
+/// The ordered list of kubeconfig files default resolution asks for, given
+/// the value of `KUBECONFIG` and the home directory.
+///
+/// A non-blank `kubeconfig_env` (platform path list) is the list; otherwise
+/// `<home>/.kube/config` followed by every other kubeconfig discovered in
+/// `<home>/.kube/` (see [`discover_kubeconfig_files`]), mirroring the macOS
+/// app. The files need not exist.
+///
+/// # Errors
+///
+/// Returns [`KubeconfigError::FileNotFound`] when `KUBECONFIG` is blank and
+/// there is no home directory.
+pub fn kubeconfig_paths(
+    kubeconfig_env: Option<&str>,
+    home: Option<&Path>,
+) -> Result<Vec<PathBuf>, KubeconfigError> {
+    if let Some(val) = kubeconfig_env {
+        let paths = split_kubeconfig_spec(val);
         if !paths.is_empty() {
             return Ok(paths);
         }
     }
 
-    let home = dirs::home_dir().ok_or_else(|| KubeconfigError::FileNotFound {
+    let home = home.ok_or_else(|| KubeconfigError::FileNotFound {
         path: "~/.kube/config (home directory not found)".to_string(),
     })?;
     let kube_dir = home.join(".kube");
@@ -1405,5 +1422,41 @@ contexts:
     fn discover_unreadable_dir_is_empty() {
         let missing = PathBuf::from("/tmp/cubelite-no-such-dir-424242");
         assert!(discover_kubeconfig_files(&missing, &missing.join("config")).is_empty());
+    }
+
+    // -- Requested paths (#740) ----------------------------------------------
+
+    #[test]
+    fn kubeconfig_paths_takes_the_env_list_when_set() {
+        let spec = env::join_paths(["/env/a", "/env/b"]).expect("join");
+        let paths = kubeconfig_paths(spec.to_str(), Some(Path::new("/home/u"))).expect("paths");
+        assert_eq!(
+            paths,
+            vec![PathBuf::from("/env/a"), PathBuf::from("/env/b")]
+        );
+    }
+
+    #[test]
+    fn kubeconfig_paths_falls_back_to_the_kube_dir_with_a_blank_env() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let kube = home.path().join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        std::fs::write(
+            kube.join("team.yaml"),
+            "apiVersion: v1\nkind: Config\ncontexts: []\n",
+        )
+        .expect("write");
+        for env in [None, Some("  ")] {
+            let paths = kubeconfig_paths(env, Some(home.path())).expect("paths");
+            assert_eq!(paths, vec![kube.join("config"), kube.join("team.yaml")]);
+        }
+    }
+
+    #[test]
+    fn kubeconfig_paths_without_a_home_is_file_not_found() {
+        assert!(matches!(
+            kubeconfig_paths(None, None),
+            Err(KubeconfigError::FileNotFound { .. })
+        ));
     }
 }

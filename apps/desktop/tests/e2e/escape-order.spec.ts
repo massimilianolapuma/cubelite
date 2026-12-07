@@ -121,7 +121,8 @@ test("Esc on a menu in Preferences closes the menu, not Preferences", async ({ p
   await expect(prefs).toHaveCount(0);
 });
 
-// The log toolbar's two menus are its own, not bits-ui: they take Esc themselves.
+// The log toolbar's two menus, bits-ui menus like the others (#748), over the
+// pod panel and in the pop-out window.
 function logMenus(page: Page) {
   const bar = page.getByTestId("log-toolbar");
   return [
@@ -133,7 +134,7 @@ function logMenus(page: Page) {
     {
       name: "More log options",
       toggle: bar.getByRole("button", { name: "More log options" }),
-      item: bar.getByRole("menuitem", { name: "Export visible…" }),
+      item: page.getByRole("menu", { name: "More log options" }).getByRole("menuitem", { name: "Export visible…" }),
     },
   ];
 }
