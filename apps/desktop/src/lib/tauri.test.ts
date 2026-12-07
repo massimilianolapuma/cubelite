@@ -414,11 +414,12 @@ describe("kubeconfig wrapper arguments", () => {
     });
   });
 
-  it("watchKubeconfig passes paths", async () => {
+  // #740: the watch follows the list's origin, resolved like kubeconfig_sources.
+  it("watchKubeconfig passes customPaths", async () => {
     mockedInvoke.mockResolvedValueOnce("kw1");
     await watchKubeconfig(["/p"]);
     expect(mockedInvoke).toHaveBeenCalledWith("watch_kubeconfig", {
-      paths: ["/p"],
+      customPaths: ["/p"],
     });
   });
 

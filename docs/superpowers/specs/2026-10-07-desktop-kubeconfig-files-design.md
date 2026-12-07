@@ -49,9 +49,9 @@ listed file changes on disk. The macOS app has all three, and
 
 | Command | Change |
 |---|---|
-| `kubeconfig_sources(custom_paths: Vec<String>)` | custom non-empty → `KubeConfig::load_from_paths(custom)`, `origin: "custom"`; else `KubeConfig::load()` with `origin: "env"` when `KUBECONFIG` is set and non-empty, `"default"` otherwise. Returns `{ spec, sources, origin }`. |
+| `kubeconfig_sources(custom_paths: Vec<String>)` | custom non-empty → `KubeConfig::load_from_paths(custom)`, `origin: "custom"`; else `KubeConfig::load()` with `origin: "env"` when `KUBECONFIG` is set and non-empty, `"default"` otherwise. Returns `{ spec, sources, origin }`. Fails with `{ kind: "missing" \| "unreadable", origin, spec, message }` (#740): `spec` is the files looked for, `kind` tells no file from a file that cannot be read. |
 | `list_contexts(kubeconfig_path: Option<String>)`, `get_current_context(kubeconfig_path)`, `set_context(context_name, kubeconfig_path)` | pass the spec through to the `_in` helpers. Frontend always passes `app.kubeconfigPath`. |
-| `watch_kubeconfig(paths: Vec<String>) -> String` (new) | `notify` recommended watcher on the **parent directories** of the listed files (editors and `aws eks update-kubeconfig` replace files atomically); events whose path matches a listed file are debounced 500 ms and emitted as `kubeconfig-changed` with payload `{ paths: [changed…] }`. Returns a watch id kept in `KubeconfigWatchState`. |
+| `watch_kubeconfig(custom_paths: Vec<String>) -> String` (new; #740 changed `paths` to `custom_paths`) | resolves what to watch from the same input and precedence as `kubeconfig_sources`, whether the files load or not: the custom list, the `KUBECONFIG` files, or by default `~/.kube/config` and every non-hidden file directly in `~/.kube`. `notify` recommended watcher on the **parent directories** of those files (editors and `aws eks update-kubeconfig` replace files atomically); a directory that does not exist yet is polled for every second and watched once it appears, which also emits a change. Matching events are debounced 500 ms and emitted as `kubeconfig-changed` with payload `{ paths: [changed…] }`. Returns a watch id kept in `KubeconfigWatchState`. |
 | `unwatch_kubeconfig(watch_id)` (new) | stops the watcher. |
 
 Pure, unit-tested helpers (no Tauri types): `select_kubeconfig_origin(custom_non_empty, env_set) -> Origin`,
@@ -72,7 +72,7 @@ plugin: paths go to the backend, the webview never reads the files. Dependency
   1. `kubeconfigSources(settings.kubeconfigPaths.value)` → `app.kubeconfigPath`, `app.kubeconfigSources`, `app.kubeconfigOrigin`;
   2. `clusters.refresh()`;
   3. if the active cluster disappeared, pick the active context from the merged file (or the first) and `switchCluster` it; otherwise on `file-change` just `resources.load()` so the current view stays;
-  4. restart the kubeconfig watcher with the requested paths (`unwatch_kubeconfig` + `watch_kubeconfig`);
+  4. restart the kubeconfig watcher with the custom list (`watch_kubeconfig` replaces the previous watch) at startup, even when nothing loaded, and after a Preferences change (#740);
   5. on `file-change`, toast "Kubeconfig updated" (ok tone).
   `+page.svelte` startup calls `reloadKubeconfig("startup")` instead of the inline resolution and listens to `kubeconfig-changed` → `reloadKubeconfig("file-change")`.
 - **Preferences → Kubeconfig** (existing section):

@@ -80,6 +80,7 @@ beforeEach(() => {
   ];
   clusters.identityColors = { prod: "blue", staging: "magenta" };
   clusters.error = null;
+  clusters.errorKind = null;
 });
 
 describe("Toaster", () => {
@@ -778,6 +779,7 @@ describe("OnboardingModal", () => {
   it("with a kubeconfig that cannot be read, says so with the error and what to do", async () => {
     clusters.contexts = [];
     clusters.error = "failed to parse kubeconfig: did not find expected key at line 3";
+    clusters.errorKind = "unreadable";
     app.kubeconfigOrigin = "default";
     app.onboardingOpen = true;
     render(OnboardingModal);
@@ -795,9 +797,11 @@ describe("OnboardingModal", () => {
     expect(screen.getByRole("button", { name: "Open Preferences" })).toBeInTheDocument();
   });
 
+  // #740: told by the error's kind, whatever its words.
   it("with no kubeconfig file at all, says no context was found", () => {
     clusters.contexts = [];
-    clusters.error = "kubeconfig file not found: /home/u/.kube/config";
+    clusters.error = "no kubeconfig here";
+    clusters.errorKind = "missing";
     app.onboardingOpen = true;
     render(OnboardingModal);
     expect(screen.getByText("No kubeconfig context found")).toBeInTheDocument();

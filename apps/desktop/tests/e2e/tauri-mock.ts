@@ -73,6 +73,10 @@ declare global {
     __drains?: Record<string, unknown>[];
     /** Test hook: the ids of every `stop_drain` call, in order. */
     __drainStops?: string[];
+    /** Test hook: what `kubeconfig_sources` rejects with while set, a `KubeconfigLoadError` (#740). */
+    __kubeconfigError?: Record<string, unknown> | null;
+    /** Test hook: the arguments of every `watch_kubeconfig` call, in order (#740). */
+    __kubeconfigWatches?: Record<string, unknown>[];
   }
 }
 
@@ -1306,6 +1310,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         return envVariants;
       }
       case "kubeconfig_sources": {
+        if (window.__kubeconfigError) throw window.__kubeconfigError;
         const custom = Array.isArray(args.customPaths) ? args.customPaths : [];
         if (!custom.length) {
           customSpec = null;
@@ -1319,6 +1324,8 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         };
       }
       case "list_contexts":
+        // The same files fail to load here, with list_contexts' plain-text error.
+        if (window.__kubeconfigError) throw String(window.__kubeconfigError.message);
         return customSpec && customSpec.includes(fixtures.extraKubeconfig.path)
           ? [...fixtures.contexts, fixtures.extraContext]
           : fixtures.contexts;
@@ -1528,7 +1535,9 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
           : { context: args.context, reachable: true, version: "v1.30.2", node_count: 3, pod_count: 12, issue_pod_count: 0, capacity: { cpu_used_millis: 400, cpu_allocatable_millis: 4000, memory_used_bytes: 2147483648, memory_allocatable_bytes: 8589934592 }, error: null };
       case "watch_resources": return "w1";
       case "unwatch_resources": return null;
-      case "watch_kubeconfig": return "kw1";
+      case "watch_kubeconfig":
+        (window.__kubeconfigWatches ??= []).push(args);
+        return "kw1";
       case "unwatch_kubeconfig": return null;
       case "stream_logs": return "l1";
       case "stop_logs": return null;

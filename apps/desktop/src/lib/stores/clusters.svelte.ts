@@ -4,7 +4,6 @@
  * the backend has no health probe for inactive clusters).
  */
 
-import { homeDir } from "@tauri-apps/api/path";
 import {
   kubeconfigSources,
   listContexts,
@@ -13,9 +12,12 @@ import {
   unwatchKubeconfig,
   watchKubeconfig,
   type ContextInfo,
+  type KubeconfigLoadError,
+  type KubeconfigLoadErrorKind,
 } from "#lib/tauri.ts";
 import { assignIdentityColors, type IdentityColor } from "#lib/cluster-identity.ts";
 import { errorMessage } from "#lib/errors.ts";
+import { isKubeconfigLoadError } from "#lib/kubeconfig-list.ts";
 import { app, type ClusterSession } from "./app.svelte";
 import { clusterSettings } from "./cluster-settings.svelte";
 import { integrations } from "./integrations.svelte";
@@ -28,6 +30,17 @@ import { settings } from "./settings.svelte";
 import { toasts } from "./toasts.svelte";
 
 export type ConnectionState = "unknown" | "connected" | "unreachable";
+
+/** A kubeconfig load failure, typed; an untyped one (the IPC itself failed) cannot be read. */
+function loadFailure(e: unknown, customPaths: readonly string[]): KubeconfigLoadError {
+  if (isKubeconfigLoadError(e)) return e;
+  return {
+    kind: "unreadable",
+    origin: customPaths.length > 0 ? "custom" : "default",
+    spec: "",
+    message: errorMessage(e),
+  };
+}
 
 /** The unreachable screen's reason after a Cancel with no cluster to go back to (#693). */
 const CONNECTION_CANCELLED = "Connection cancelled";
@@ -66,6 +79,8 @@ class ClustersStore {
   /** The kubeconfig has been read once, whether it worked or not. */
   loaded = $state(false);
   error = $state<string | null>(null);
+  /** Why `error`: no kubeconfig file exists, or one cannot be read (#740). */
+  errorKind = $state<KubeconfigLoadErrorKind | null>(null);
   /** Connection state of the ACTIVE cluster (others are always unknown). */
   connectionState = $state<ConnectionState>("unknown");
   unreachableReason = $state<string | null>(null);
@@ -90,6 +105,7 @@ class ClustersStore {
   async refresh(): Promise<void> {
     this.loading = true;
     this.error = null;
+    this.errorKind = null;
     try {
       this.contexts = await listContexts(app.kubeconfigPath || undefined);
       this.identityColors = assignIdentityColors(
@@ -100,7 +116,9 @@ class ClustersStore {
       // The labels of the contexts now loaded (#662); a vanished one drops out.
       await clusterSettings.load(this.contexts.map((c) => c.name));
     } catch (e) {
+      // The files kubeconfig_sources found could not be read.
       this.error = errorMessage(e);
+      this.errorKind = "unreadable";
     } finally {
       this.loading = false;
       this.loaded = true;
@@ -245,38 +263,37 @@ class ClustersStore {
    * `kubeconfig-changed` events.
    */
   async reloadKubeconfig(reason: "startup" | "preferences" | "file-change"): Promise<boolean> {
-    let resolved = true;
+    const customPaths = settings.kubeconfigPaths.value;
     try {
-      const { spec, sources, origin } = await kubeconfigSources(settings.kubeconfigPaths.value);
+      const { spec, sources, origin } = await kubeconfigSources(customPaths);
       app.kubeconfigPath = spec;
       app.kubeconfigSources = sources;
       app.kubeconfigOrigin = origin;
     } catch (e) {
-      if (reason !== "startup") {
+      const failure = loadFailure(e, customPaths);
+      if (reason === "preferences" || (reason === "file-change" && this.contexts.length > 0)) {
         // Keep contexts, active cluster, resources and the running watcher:
-        // fixing the file triggers a new `kubeconfig-changed`.
-        toasts.push(`Could not load kubeconfig: ${errorMessage(e)}`, "err");
+        // fixing the file triggers a new `kubeconfig-changed`, and Preferences
+        // puts its list back.
+        toasts.push(`Could not load kubeconfig: ${failure.message}`, "err");
         return false;
       }
-      if (settings.kubeconfigPaths.value.length === 0) {
-        // No kubeconfig at all: keep the default path so onboarding can explain it.
-        const home = await homeDir().catch(() => "~");
-        app.kubeconfigPath = `${home}/.kube/config`;
-        app.kubeconfigSources = [];
-        app.kubeconfigOrigin = "default";
-        resolved = false;
-      } else {
-        // Broken custom list: Preferences offers "Use defaults".
-        app.kubeconfigPath = "";
-        app.kubeconfigSources = [];
-        app.kubeconfigOrigin = "custom";
-        this.contexts = [];
-        toasts.push(`Could not load kubeconfig: ${errorMessage(e)}`, "err");
-        return false;
+      // At startup, or on a change while nothing is loaded: say why nothing
+      // loads and where it looked, with the backend's error (#740).
+      this.#showLoadFailure(failure);
+      // A missing file is what the app already shows; a custom list that
+      // fails at startup is told in a toast too, as Preferences offers "Use defaults".
+      if (reason === "startup" ? failure.origin === "custom" : failure.kind !== "missing") {
+        toasts.push(`Could not load kubeconfig: ${failure.message}`, "err");
       }
+      // The watch follows the list's origin, not what loaded: creating or
+      // fixing a file brings a `kubeconfig-changed` (#740).
+      if (reason === "startup") await this.#restartKubeconfigWatch();
+      return false;
     }
     await this.refresh();
-    await this.#restartKubeconfigWatch();
+    // A file change keeps the list, so its watch stays as it is.
+    if (reason !== "file-change") await this.#restartKubeconfigWatch();
     if (reason === "file-change" && this.error === null) {
       toasts.push("Kubeconfig updated", "ok");
     }
@@ -284,7 +301,7 @@ class ClustersStore {
     const names = this.contexts.map((c) => c.name);
     const activeSurvives = app.activeCluster !== null && names.includes(app.activeCluster);
     const connectingSurvives = app.connecting !== null && names.includes(app.connecting);
-    if (reason === "startup") return resolved; // +page.svelte picks the initial cluster
+    if (reason === "startup") return true; // +page.svelte picks the initial cluster
     if (!activeSurvives && !connectingSurvives) {
       const next = this.contexts.find((c) => c.is_active)?.name ?? this.contexts[0]?.name ?? null;
       if (next) {
@@ -321,20 +338,28 @@ class ClustersStore {
   }
 
   async #restartKubeconfigWatch(): Promise<void> {
-    // The backend keeps a single kubeconfig watch: a new call replaces the old one.
-    const paths = app.kubeconfigSources.map((s) => s.path);
-    if (paths.length === 0) {
-      await this.stopKubeconfigWatch();
-      return;
-    }
+    // The backend keeps a single kubeconfig watch: a new call replaces the old
+    // one. It resolves what to watch from the list as kubeconfig_sources does.
     try {
-      this.#kubeconfigWatchId = await watchKubeconfig(paths);
+      this.#kubeconfigWatchId = await watchKubeconfig(settings.kubeconfigPaths.value);
     } catch {
-      // Watching is best-effort (e.g. no listed directory exists yet).
+      // Watching is best-effort (no home directory, no directory it may watch).
       // Do not leave the previous watch running on stale paths.
       await this.stopKubeconfigWatch();
-      this.#kubeconfigWatchId = null;
     }
+  }
+
+  /** No kubeconfig loaded: no contexts, and why, from where (#740). */
+  #showLoadFailure(failure: KubeconfigLoadError): void {
+    // A custom list leaves no path: the onboarding and Preferences show the list itself.
+    app.kubeconfigPath = failure.origin === "custom" ? "" : failure.spec;
+    app.kubeconfigSources = [];
+    app.kubeconfigOrigin = failure.origin;
+    this.contexts = [];
+    this.error = failure.message;
+    this.errorKind = failure.kind;
+    this.loading = false;
+    this.loaded = true;
   }
 
   /**
