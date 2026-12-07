@@ -199,3 +199,49 @@ test("Mod+K with a menu open closes the menu; Esc then gives the focus back to t
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
   await expect(trigger).toBeFocused();
 });
+
+// While a switch connects, the control that had the focus under the overlay
+// (inert, but Chromium leaves the focus on it) must not take Enter or Space.
+test("Enter during a switch started from Preferences does not reach Preferences; Tab reaches Cancel, Esc cancels", async ({
+  page,
+}) => {
+  await boot(page, { stagingHangs: true });
+  await page.getByRole("button", { name: "Preferences" }).click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  const close = prefs.getByRole("button", { name: "Close" });
+  await close.focus();
+
+  await page.keyboard.press("Control+Digit2");
+  const overlay = page.getByRole("status").filter({ hasText: "Connecting to staging" });
+  await expect(overlay).toBeVisible();
+  await expect.poll(() => overlay.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Space");
+  await expect(prefs).toBeVisible();
+  await expect(overlay).toBeVisible();
+
+  await page.keyboard.press("Tab");
+  await expect(overlay.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(overlay).toHaveCount(0);
+  await expect(prefs).toBeVisible();
+  await expect(close).toBeFocused();
+});
+
+test("Mod+K with More log options open closes that menu too", async ({ page }) => {
+  await boot(page);
+  await page.getByRole("complementary").getByText("Pods", { exact: true }).first().click();
+  await page.getByText("api-0", { exact: true }).click();
+  await page.getByRole("dialog", { name: "api-0" }).getByRole("button", { name: "Open logs" }).click();
+  const more = page.getByTestId("log-toolbar").getByRole("button", { name: "More log options" });
+  await more.click();
+  await expect(page.getByRole("menu", { name: "More log options" })).toBeVisible();
+
+  await openPalette(page);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("command-palette")).toHaveCount(0);
+  await expect(more).toBeFocused();
+});

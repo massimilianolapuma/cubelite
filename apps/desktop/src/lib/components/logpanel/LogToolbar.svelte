@@ -211,10 +211,12 @@
 		{#if pickerOpen}
 			<div
 				class="{TOOLBAR_MENU} {menuPlace} left-0 w-max max-w-[80vw] min-w-64"
+				role="menu"
+				aria-label="Container"
 				use:fitMenu={{ down: detached }}
 			>
 				{#each mains as c (c.name)}
-					<button type="button" class={TOOLBAR_MENU_ITEM} onclick={() => pick(c.name)}>
+					<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={() => pick(c.name)}>
 						<span class="type-data-sm min-w-0 flex-1 truncate">{c.name}</span>
 						<span class="type-body-sm flex shrink-0 items-center gap-1 text-text-muted">
 							{c.state}
@@ -226,16 +228,16 @@
 					</button>
 				{/each}
 				{#if inits.length > 0}
-					<div class="mx-3 my-1 border-t border-outline"></div>
+					<div class="mx-3 my-1 border-t border-outline" role="separator"></div>
 					{#each inits as c (c.name)}
-						<button type="button" class={TOOLBAR_MENU_ITEM} onclick={() => pick(c.name)}>
+						<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={() => pick(c.name)}>
 							<span class="type-data-sm min-w-0 flex-1 truncate text-text-muted">{c.name}</span>
 							<span class="type-body-sm shrink-0 text-text-muted">init</span>
 						</button>
 					{/each}
 				{/if}
-				<div class="mx-3 my-1 border-t border-outline"></div>
-				<button type="button" class={TOOLBAR_MENU_ITEM} onclick={() => pick(ALL_CONTAINERS)}>
+				<div class="mx-3 my-1 border-t border-outline" role="separator"></div>
+				<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={() => pick(ALL_CONTAINERS)}>
 					<span class="type-data-sm min-w-0 flex-1 whitespace-nowrap">all containers</span>
 					<span class="type-body-sm shrink-0 text-text-muted">merged stream, color-tagged</span>
 				</button>
@@ -362,6 +364,8 @@
 			<div
 				bind:this={overflowMenu}
 				class="{TOOLBAR_MENU} {menuPlace} right-0 min-w-52"
+				role="menu"
+				aria-label="More log options"
 				use:fitMenu={{ down: detached }}
 			>
 				<button
@@ -389,17 +393,18 @@
 					<Check class="h-4 w-4 {logPanel.wrap ? '' : 'invisible'}" aria-hidden="true" />Wrap lines
 				</button>
 				{#if canOpen}
-					<div class="mx-3 my-1 border-t border-outline"></div>
-					<button type="button" class={TOOLBAR_MENU_ITEM} onclick={() => void openKibana()}>
+					<div class="mx-3 my-1 border-t border-outline" role="separator"></div>
+					<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={() => void openKibana()}>
 						Open in Kibana
 					</button>
 				{/if}
-				<div class="mx-3 my-1 border-t border-outline"></div>
-				<button type="button" class={TOOLBAR_MENU_ITEM} onclick={exportVisible}>Export visible…</button>
-				<button type="button" class={TOOLBAR_MENU_ITEM} onclick={exportFull}>Export full buffer…</button>
-				<div class="mx-3 my-1 border-t border-outline"></div>
+				<div class="mx-3 my-1 border-t border-outline" role="separator"></div>
+				<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={exportVisible}>Export visible…</button>
+				<button type="button" role="menuitem" class={TOOLBAR_MENU_ITEM} onclick={exportFull}>Export full buffer…</button>
+				<div class="mx-3 my-1 border-t border-outline" role="separator"></div>
 				<button
 					type="button"
+					role="menuitem"
 					class={TOOLBAR_MENU_ITEM}
 					onclick={() => {
 						session.clear();

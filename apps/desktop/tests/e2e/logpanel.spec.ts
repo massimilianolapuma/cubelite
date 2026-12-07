@@ -79,7 +79,7 @@ test("merged all-containers view interleaves color-tagged lines", async ({ page 
 
   // open the container picker and switch to the merged "all containers" mode
   await page.getByRole("button", { name: "worker", exact: true }).click();
-  await page.getByRole("button", { name: /all containers/ }).click();
+  await page.getByRole("menuitem", { name: /all containers/ }).click();
   await expect(page.getByRole("button", { name: "all containers" })).toBeVisible();
 
   // stream a line per regular container through their own sub-stream
@@ -190,7 +190,7 @@ test("History reads a pod's logs from Elasticsearch and opens Kibana (#501)", as
   await expect(page.getByTestId("ecs-service")).toHaveText("shop-api");
 
   await page.getByLabel("More log options").click();
-  await page.getByRole("button", { name: "Open in Kibana" }).click();
+  await page.getByRole("menuitem", { name: "Open in Kibana" }).click();
   const opened = await page.evaluate(() => window.__kibanaOpened);
   expect(opened).toMatchObject({ kibanaUrl: "https://kibana.example", pod: "api-0", from: "now-1h", to: "now" });
 
@@ -256,7 +256,7 @@ test("Open in Kibana forwards to an in-cluster Kibana without a URL (#505)", asy
   await openLogPanel(page, "api-0");
   for (let i = 0; i < 2; i++) {
     await page.getByLabel("More log options").click();
-    await page.getByRole("button", { name: "Open in Kibana" }).click();
+    await page.getByRole("menuitem", { name: "Open in Kibana" }).click();
   }
   const opened = await page.evaluate(() => window.__kibanaOpened);
   expect(opened).toMatchObject({ kibanaUrl: "https://127.0.0.1:45601", pod: "api-0" });

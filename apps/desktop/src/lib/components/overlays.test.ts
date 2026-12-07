@@ -876,6 +876,11 @@ describe("ConnectingOverlay", () => {
     const overlay = screen.getByRole("status");
     expect(dialog.closest("[inert]")).not.toBeNull();
     expect(overlay.closest("[inert]")).toBeNull();
+    // The focus leaves the dialog's control, which would still take Enter or Space.
+    await Promise.resolve();
+    expect(overlay.contains(document.activeElement)).toBe(true);
+    // On the overlay itself, not on its Cancel: no ring shows for a moment.
+    expect(within(overlay).getByRole("button", { name: "Cancel" })).not.toHaveFocus();
 
     app.connecting = null;
     await tick();

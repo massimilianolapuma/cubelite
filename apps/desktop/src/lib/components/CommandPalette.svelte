@@ -127,10 +127,11 @@
 			return;
 		}
 		untrack(() => {
+			// An open menu would stay above the backdrop, out of reach: it closes,
+			// first, so that the focus goes back to its button when the palette closes.
+			closeMenus();
 			opener = focusOrigin();
 			z = overlayZ(app.openModals + (app.onboardingOpen ? 1 : 0));
-			// An open menu would stay above the backdrop, out of reach: it closes.
-			closeMenus();
 		});
 	});
 	const holdKeyboard: Attachment<HTMLElement> = (layer) =>
