@@ -6,16 +6,19 @@
 //! emits one `kubeconfig-changed` event with the changed paths.
 //!
 //! What is watched follows the origin of the list, not what loaded (#740): the
-//! custom list, the `KUBECONFIG` files, or by default the whole `~/.kube`
-//! directory, so a first `~/.kube/config` or a new kubeconfig there is seen.
-//! A directory that does not exist yet (no `~/.kube` at all) is polled for and
-//! watched once it appears; the watch then reports a change, since the files
-//! may have been written before it was armed. Polling, not a watch on the
-//! nearest existing parent: on macOS a watch on the home directory receives
-//! every file event under it.
+//! custom list, the `KUBECONFIG` files, or by default `~/.kube/config` and the
+//! other kubeconfig files in `~/.kube`, so a first `~/.kube/config` or a new
+//! kubeconfig there is seen, and the files other tools keep there are not
+//! (see [`KubeDirFilter`]). A directory that does not exist yet (no `~/.kube`
+//! at all), cannot be watched yet or was removed is polled for and watched
+//! once it can be; the watch then reports a change, since the files may have
+//! been written before it was armed. Polling, not a watch on the nearest
+//! existing parent: on macOS a watch on the home directory receives every
+//! file event under it.
 
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -68,8 +71,9 @@ pub struct KubeconfigChanged {
 pub struct WatchPlan {
     /// Files whose changes count.
     pub files: Vec<PathBuf>,
-    /// A directory whose non-hidden direct entries all count, as default
-    /// resolution merges them (`discover_kubeconfig_files`).
+    /// A directory whose non-hidden direct entries are candidates, as default
+    /// resolution merges the kubeconfigs among them
+    /// (`discover_kubeconfig_files`); [`KubeDirFilter`] keeps the kubeconfigs.
     pub discover: Option<PathBuf>,
 }
 
@@ -151,11 +155,6 @@ pub fn is_listed_change(event_path: &Path, listed: &[PathBuf]) -> bool {
     listed.iter().any(|p| p == event_path)
 }
 
-/// Split `dirs` into (existing, missing) using `Path::is_dir`.
-pub fn partition_existing_dirs(dirs: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    dirs.iter().cloned().partition(|d| d.is_dir())
-}
-
 /// The `pending` directories that now exist and the `armed` ones that no
 /// longer do, in that order.
 pub fn poll_dirs(armed: &[PathBuf], pending: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -182,45 +181,139 @@ pub fn paths_for_event(result: &notify::Result<Event>, plan: &WatchPlan) -> Vec<
     }
 }
 
+/// Which changed paths count, decided after the debounce (#740 review). In
+/// the default folder only kubeconfigs do, as default resolution merges only
+/// those (`discover_kubeconfig_files`): `~/.kube/config`, a file that is a
+/// kubeconfig now, or one that was (so a removed or broken one counts).
+/// Tools keep their own files there (gke-gcloud-auth-plugin's token cache,
+/// kubectl's `config.lock`): writing them is no kubeconfig change.
+pub struct KubeDirFilter {
+    files: Vec<PathBuf>,
+    dir: Option<PathBuf>,
+    known: HashSet<PathBuf>,
+}
+
+impl KubeDirFilter {
+    pub fn new(plan: &WatchPlan) -> Self {
+        let mut filter = Self {
+            files: plan.files.clone(),
+            dir: plan.discover.clone(),
+            known: HashSet::new(),
+        };
+        filter.learn();
+        filter
+    }
+
+    /// Learn the kubeconfigs the folder holds now (at start, and when it appears).
+    pub fn learn(&mut self) {
+        if let Some(dir) = &self.dir {
+            self.known.extend(cubelite_core::discover_kubeconfig_files(
+                dir,
+                &dir.join("config"),
+            ));
+        }
+    }
+
+    /// True when the change of `path`, which the plan matched, may change
+    /// what loads.
+    pub fn keep(&mut self, path: &Path) -> bool {
+        let Some(dir) = &self.dir else {
+            return true;
+        };
+        if path.parent() != Some(dir.as_path()) || is_listed_change(path, &self.files) {
+            return true;
+        }
+        let is_kubeconfig = std::fs::metadata(path).is_ok_and(|m| m.is_file())
+            && cubelite_core::is_kubeconfig_file(path);
+        if is_kubeconfig {
+            self.known.insert(path.to_path_buf());
+            true
+        } else {
+            self.known.remove(path)
+        }
+    }
+}
+
+/// Watched directories a `notify` result reports removed. Their watch goes
+/// with them (inotify watches the folder's inode, not its path), so they are
+/// polled for and watched again, even when created again between two polls.
+pub fn dirs_gone(result: &notify::Result<Event>, plan: &WatchPlan) -> Vec<PathBuf> {
+    let Ok(event) = result else {
+        return Vec::new();
+    };
+    if !matches!(event.kind, EventKind::Remove(_)) {
+        return Vec::new();
+    }
+    let dirs = plan.dirs();
+    event
+        .paths
+        .iter()
+        .filter(|p| dirs.contains(p))
+        .cloned()
+        .collect()
+}
+
+/// Watch every existing directory of `dirs` with `watch`; returns (armed,
+/// pending). A directory missing now, or one that cannot be watched yet (no
+/// permission), is pending: polled for and watched once it can be.
+pub fn arm_dirs(
+    dirs: &[PathBuf],
+    mut watch: impl FnMut(&Path) -> Result<(), String>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut armed = Vec::new();
+    let mut pending = Vec::new();
+    for dir in dirs {
+        if dir.is_dir() && watch(dir).is_ok() {
+            armed.push(dir.clone());
+        } else {
+            pending.push(dir.clone());
+        }
+    }
+    (armed, pending)
+}
+
+/// What the `notify` callback hands the watch task.
+enum Signal {
+    /// Paths the plan matched.
+    Changed(Vec<PathBuf>),
+    /// Watched directories that were removed.
+    DirsGone(Vec<PathBuf>),
+}
+
 /// Start watching `plan`: `emit` receives each debounced batch of changed
-/// paths outside a self-write window. Directories missing now are polled for
-/// and watched when they appear. The returned task owns the watcher; aborting
-/// it stops the watch.
+/// paths outside a self-write window. Directories missing now (or that cannot
+/// be watched yet) are polled for and watched when they can be. The returned
+/// task owns the watcher; aborting it stops the watch.
 pub fn start_watch(
     plan: WatchPlan,
     suppress_until: Arc<Mutex<Option<Instant>>>,
     emit: impl Fn(Vec<PathBuf>) + Send + 'static,
 ) -> Result<JoinHandle<()>, String> {
-    if plan.files.is_empty() && plan.discover.is_none() {
+    let dirs = plan.dirs();
+    if dirs.is_empty() {
         return Err("no kubeconfig paths to watch".to_string());
     }
 
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<PathBuf>>();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Signal>();
     let callback_plan = plan.clone();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
+        // Ignore send errors: the debounce task is gone, so is the watch.
+        let gone = dirs_gone(&result, &callback_plan);
+        if !gone.is_empty() {
+            let _ = tx.send(Signal::DirsGone(gone));
+        }
         let matched = paths_for_event(&result, &callback_plan);
         if !matched.is_empty() {
-            // Ignore send errors: the debounce task is gone, so is the watch.
-            let _ = tx.send(matched);
+            let _ = tx.send(Signal::Changed(matched));
         }
     })
     .map_err(|e| e.to_string())?;
 
-    let (existing, pending) = partition_existing_dirs(&plan.dirs());
-    let mut failures: Vec<String> = Vec::new();
-    let mut armed: Vec<PathBuf> = Vec::new();
-    for dir in existing {
-        match watcher.watch(&dir, RecursiveMode::NonRecursive) {
-            Ok(()) => armed.push(dir),
-            Err(e) => failures.push(format!("{}: {e}", dir.display())),
-        }
-    }
-    if armed.is_empty() && pending.is_empty() {
-        return Err(format!(
-            "cannot watch any kubeconfig directory: {}",
-            failures.join("; ")
-        ));
-    }
+    let (armed, pending) = arm_dirs(&dirs, |dir| {
+        watcher
+            .watch(dir, RecursiveMode::NonRecursive)
+            .map_err(|e| e.to_string())
+    });
 
     Ok(tokio::spawn(run_watch(
         watcher,
@@ -233,32 +326,49 @@ pub fn start_watch(
     )))
 }
 
+/// Stop watching the `gone` directories and poll for them again.
+fn forget_dirs<W: Watcher>(
+    watcher: &mut W,
+    armed: &mut Vec<PathBuf>,
+    pending: &mut Vec<PathBuf>,
+    gone: Vec<PathBuf>,
+) {
+    for dir in gone {
+        if armed.contains(&dir) {
+            // The watch may already be gone with the directory.
+            let _ = watcher.unwatch(&dir);
+            armed.retain(|d| *d != dir);
+            pending.push(dir);
+        }
+    }
+}
+
 /// The watch task: debounce file events, arm directories as they appear.
 async fn run_watch<W: Watcher>(
     mut watcher: W,
-    mut rx: tokio::sync::mpsc::UnboundedReceiver<Vec<PathBuf>>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<Signal>,
     plan: WatchPlan,
     mut armed: Vec<PathBuf>,
     mut pending: Vec<PathBuf>,
     suppress_until: Arc<Mutex<Option<Instant>>>,
     emit: impl Fn(Vec<PathBuf>),
 ) {
+    let mut filter = KubeDirFilter::new(&plan);
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let mut changed: Vec<PathBuf> = tokio::select! {
-            first = rx.recv() => match first {
-                Some(first) => first,
+            signal = rx.recv() => match signal {
+                Some(Signal::Changed(first)) => first,
+                Some(Signal::DirsGone(gone)) => {
+                    forget_dirs(&mut watcher, &mut armed, &mut pending, gone);
+                    continue;
+                }
                 None => return,
             },
             _ = poll.tick() => {
                 let (appeared, vanished) = poll_dirs(&armed, &pending);
-                for dir in vanished {
-                    // The watch may already be gone with the directory.
-                    let _ = watcher.unwatch(&dir);
-                    armed.retain(|d| *d != dir);
-                    pending.push(dir);
-                }
+                forget_dirs(&mut watcher, &mut armed, &mut pending, vanished);
                 let mut newly_armed = false;
                 for dir in appeared {
                     if watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok() {
@@ -270,6 +380,7 @@ async fn run_watch<W: Watcher>(
                 if !newly_armed {
                     continue;
                 }
+                filter.learn();
                 // Files may have been written before the watch was armed.
                 plan.files.clone()
             }
@@ -277,13 +388,18 @@ async fn run_watch<W: Watcher>(
         // Debounce: swallow everything that arrives within the quiet period.
         loop {
             match tokio::time::timeout(DEBOUNCE, rx.recv()).await {
-                Ok(Some(more)) => changed.extend(more),
+                Ok(Some(Signal::Changed(more))) => changed.extend(more),
+                Ok(Some(Signal::DirsGone(gone))) => {
+                    forget_dirs(&mut watcher, &mut armed, &mut pending, gone)
+                }
                 Ok(None) => return,
                 Err(_) => break,
             }
         }
         changed.sort();
         changed.dedup();
+        // After the debounce, so a file is judged once its writer is done.
+        changed.retain(|p| filter.keep(p));
         if changed.is_empty() {
             continue;
         }
@@ -352,6 +468,7 @@ pub async fn unwatch_kubeconfig(app: AppHandle, watch_id: String) -> Result<(), 
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
     #[test]
     fn watched_dirs_dedupes_parents_in_order() {
@@ -434,16 +551,6 @@ mod tests {
     }
 
     #[test]
-    fn partition_existing_dirs_splits() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let present = tmp.path().to_path_buf();
-        let missing = tmp.path().join("nope");
-        let (e, m) = partition_existing_dirs(&[present.clone(), missing.clone()]);
-        assert_eq!(e, vec![present]);
-        assert_eq!(m, vec![missing]);
-    }
-
-    #[test]
     fn is_suppressed_windows() {
         let now = Instant::now();
         assert!(is_suppressed(now, Some(now + Duration::from_secs(1))));
@@ -482,7 +589,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_plan_counts_every_visible_file_in_the_kube_dir() {
+    fn the_default_plan_matches_every_visible_file_in_the_kube_dir() {
         let plan = plan_watch(Vec::new(), None, Some(Path::new("/home/u")));
         assert!(plan.matches(Path::new("/home/u/.kube/config")));
         assert!(plan.matches(Path::new("/home/u/.kube/team.yaml")));
@@ -510,8 +617,90 @@ mod tests {
         assert_eq!(appeared, vec![later]);
     }
 
+    // -- Only kubeconfigs count in ~/.kube (#740 review) ----------------------
+
+    #[test]
+    fn the_kube_dir_filter_keeps_kubeconfigs_and_forgotten_ones() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path();
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let team = kube.join("team.yaml");
+        std::fs::write(&team, KUBECONFIG).expect("write");
+        let plan = plan_watch(Vec::new(), None, Some(home));
+        let mut filter = KubeDirFilter::new(&plan);
+
+        // gke-gcloud-auth-plugin's cache and kubectl's lock are no kubeconfigs.
+        let cache = kube.join("gke_gcloud_auth_plugin_cache");
+        std::fs::write(&cache, "{\"current_context\": \"gke\"}\n").expect("write");
+        assert!(!filter.keep(&cache));
+        let lock = kube.join("config.lock");
+        std::fs::write(&lock, "").expect("write");
+        assert!(!filter.keep(&lock));
+        // ~/.kube/config always counts, even when absent.
+        assert!(filter.keep(&kube.join("config")));
+        // A new kubeconfig counts, and is known from then on.
+        let new = kube.join("new.yaml");
+        std::fs::write(&new, KUBECONFIG).expect("write");
+        assert!(filter.keep(&new));
+        // A kubeconfig known before counts once more when removed, then no longer.
+        std::fs::remove_file(&team).expect("rm");
+        assert!(filter.keep(&team));
+        assert!(!filter.keep(&team));
+        std::fs::remove_file(&new).expect("rm");
+        assert!(filter.keep(&new));
+        // Outside the folder, what the plan matched counts.
+        assert!(filter.keep(Path::new("/elsewhere/kubeconfig")));
+        // A plan of listed files keeps everything it matched.
+        let mut listed = KubeDirFilter::new(&files(std::slice::from_ref(&cache)));
+        assert!(listed.keep(&cache));
+    }
+
+    #[test]
+    fn a_removed_watched_dir_is_reported_gone() {
+        let plan = plan_watch(Vec::new(), None, Some(Path::new("/home/u")));
+        let kube = PathBuf::from("/home/u/.kube");
+        let removed = ev(
+            EventKind::Remove(notify::event::RemoveKind::Folder),
+            "/home/u/.kube",
+        );
+        assert_eq!(dirs_gone(&removed, &plan), vec![kube]);
+        let file = ev(
+            EventKind::Remove(notify::event::RemoveKind::File),
+            "/home/u/.kube/config",
+        );
+        assert!(dirs_gone(&file, &plan).is_empty());
+        let modified = ev(
+            EventKind::Modify(notify::event::ModifyKind::Any),
+            "/home/u/.kube",
+        );
+        assert!(dirs_gone(&modified, &plan).is_empty());
+    }
+
+    #[test]
+    fn a_dir_that_cannot_be_watched_is_retried() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let open = tmp.path().join("open");
+        let locked = tmp.path().join("locked");
+        let missing = tmp.path().join("missing");
+        std::fs::create_dir(&open).expect("mkdir");
+        std::fs::create_dir(&locked).expect("mkdir");
+        let (armed, pending) = arm_dirs(
+            &[open.clone(), locked.clone(), missing.clone()],
+            |dir: &Path| {
+                if dir.ends_with("locked") {
+                    Err("permission denied".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(armed, vec![open]);
+        assert_eq!(pending, vec![locked, missing]);
+    }
+
     /// A real watch on a temporary home: `emit` sends each batch on a channel.
-    fn watch_home(plan: WatchPlan) -> (JoinHandle<()>, std::sync::mpsc::Receiver<Vec<PathBuf>>) {
+    fn watch_home(plan: WatchPlan) -> (JoinHandle<()>, Receiver<Vec<PathBuf>>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = start_watch(plan, Arc::default(), move |changed| {
             let _ = tx.send(changed);
@@ -520,21 +709,37 @@ mod tests {
         (handle, rx)
     }
 
-    /// Wait (off the runtime's thread) for a batch holding `path`.
-    async fn changed(rx: std::sync::mpsc::Receiver<Vec<PathBuf>>, path: PathBuf) -> bool {
-        tokio::task::spawn_blocking(move || {
+    /// The batches up to the first that holds `path`, calling `touch` now
+    /// and after every 2 s without a batch (a watch may still be starting, a
+    /// lost event is written again); None after 15 s.
+    fn wait_for(
+        rx: &Receiver<Vec<PathBuf>>,
+        path: &Path,
+        mut touch: impl FnMut(),
+    ) -> Option<Vec<Vec<PathBuf>>> {
+        tokio::task::block_in_place(|| {
             let until = Instant::now() + Duration::from_secs(15);
-            while let Some(left) = until.checked_duration_since(Instant::now()) {
-                match rx.recv_timeout(left) {
-                    Ok(batch) if batch.contains(&path) => return true,
-                    Ok(_) => continue,
-                    Err(_) => return false,
+            let mut seen = Vec::new();
+            touch();
+            while Instant::now() < until {
+                match rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(batch) => {
+                        let hit = batch.iter().any(|p| p == path);
+                        seen.push(batch);
+                        if hit {
+                            return Some(seen);
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => touch(),
+                    Err(RecvTimeoutError::Disconnected) => return None,
                 }
             }
-            false
+            None
         })
-        .await
-        .expect("join")
+    }
+
+    fn write(path: &Path) -> impl FnMut() + '_ {
+        move || std::fs::write(path, KUBECONFIG).expect("write")
     }
 
     /// Canonical, so event paths (macOS reports /private/var for /var) match.
@@ -546,15 +751,18 @@ mod tests {
 
     const KUBECONFIG: &str = "apiVersion: v1\nkind: Config\ncontexts: []\n";
 
-    /// #740: with no `~/.kube` at start, creating it and a config is seen.
+    /// #740: with no `~/.kube` at start, creating it is seen, and so is a
+    /// kubeconfig written in it afterwards.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_kube_dir_created_after_the_start_is_watched() {
         let (_tmp, home) = temp_home();
         let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
         let kube = home.join(".kube");
         std::fs::create_dir(&kube).expect("mkdir");
-        std::fs::write(kube.join("config"), KUBECONFIG).expect("write");
-        assert!(changed(rx, kube.join("config")).await);
+        // Armed late: the change is reported for the files that may be there.
+        assert!(wait_for(&rx, &kube.join("config"), || ()).is_some());
+        let team = kube.join("team.yaml");
+        assert!(wait_for(&rx, &team, write(&team)).is_some());
         handle.abort();
     }
 
@@ -565,10 +773,70 @@ mod tests {
         let kube = home.join(".kube");
         std::fs::create_dir(&kube).expect("mkdir");
         let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
-        // Let the watch settle before the write (FSEvents starts asynchronously).
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        std::fs::write(kube.join("team.yaml"), KUBECONFIG).expect("write");
-        assert!(changed(rx, kube.join("team.yaml")).await);
+        let team = kube.join("team.yaml");
+        assert!(wait_for(&rx, &team, write(&team)).is_some());
+        handle.abort();
+    }
+
+    /// #740 review: a tool's own file in `~/.kube` (gke-gcloud-auth-plugin's
+    /// cache, kubectl's lock) is no kubeconfig change.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_that_is_no_kubeconfig_in_the_kube_dir_emits_nothing() {
+        let (_tmp, home) = temp_home();
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        let cache = kube.join("gke_gcloud_auth_plugin_cache");
+        let lock = kube.join("config.lock");
+        let team = kube.join("team.yaml");
+        // The cache is rewritten as the plugin does: a temporary file renamed over it.
+        let seen = wait_for(&rx, &team, || {
+            let tmp = kube.join("gke_gcloud_auth_plugin_cache.tmp");
+            std::fs::write(&tmp, "{\"current_context\": \"gke\"}\n").expect("write");
+            std::fs::rename(&tmp, &cache).expect("rename");
+            std::fs::write(&lock, "").expect("write");
+            std::fs::write(&team, KUBECONFIG).expect("write");
+        })
+        .expect("the kubeconfig is seen");
+        for batch in seen {
+            assert!(
+                batch.iter().all(|p| *p == team),
+                "only the kubeconfig counts: {batch:?}"
+            );
+        }
+        handle.abort();
+    }
+
+    /// #740 review: a kubeconfig removed from `~/.kube` is seen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kubeconfig_removed_from_the_kube_dir_is_seen() {
+        let (_tmp, home) = temp_home();
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let team = kube.join("team.yaml");
+        std::fs::write(&team, KUBECONFIG).expect("write");
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        let config = kube.join("config");
+        assert!(wait_for(&rx, &config, write(&config)).is_some());
+        std::fs::remove_file(&team).expect("rm");
+        assert!(wait_for(&rx, &team, || ()).is_some());
+        handle.abort();
+    }
+
+    /// #740 review: `~/.kube` removed and created again, faster than a poll,
+    /// is watched again (inotify watched the old folder's inode).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kube_dir_removed_and_recreated_is_watched_again() {
+        let (_tmp, home) = temp_home();
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        let config = kube.join("config");
+        assert!(wait_for(&rx, &config, write(&config)).is_some());
+        std::fs::remove_dir_all(&kube).expect("rm");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let team = kube.join("team.yaml");
+        assert!(wait_for(&rx, &team, write(&team)).is_some());
         handle.abort();
     }
 
@@ -579,8 +847,7 @@ mod tests {
         let file = home.join("later").join("kubeconfig");
         let (handle, rx) = watch_home(files(std::slice::from_ref(&file)));
         std::fs::create_dir(home.join("later")).expect("mkdir");
-        std::fs::write(&file, KUBECONFIG).expect("write");
-        assert!(changed(rx, file).await);
+        assert!(wait_for(&rx, &file, write(&file)).is_some());
         handle.abort();
     }
 }

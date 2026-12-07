@@ -24,6 +24,9 @@ test("a kubeconfig created after a start without one loads its contexts", async 
   const dialog = page.getByRole("dialog", { name: "Welcome to CubeLite" });
   await expect(dialog.getByText("No kubeconfig context found")).toBeVisible();
   await expect(dialog.getByText("/home/test/.kube/config")).toBeVisible();
+  // Behind it, no kubeconfig is "no clusters", not a read error.
+  await expect(page.getByTestId("no-clusters")).toBeAttached();
+  await expect(page.getByText("Could not read the kubeconfig")).toHaveCount(0);
   // The watch started anyway, on the default resolution (no custom list).
   expect(await page.evaluate(() => window.__kubeconfigWatches)).toEqual([{ customPaths: [] }]);
 

@@ -78,6 +78,7 @@ beforeEach(() => {
   clusters.identityColors = { prod: "blue", staging: "magenta" };
   clusters.loaded = true;
   clusters.error = null;
+  clusters.errorKind = null;
   health.byContext = {};
   clusters.connectionState = "connected";
   clusters.unreachableReason = null;
@@ -334,6 +335,18 @@ describe("AllClustersView", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("invalid YAML at line 12");
     expect(screen.queryByText("No clusters yet")).toBeNull();
     clusters.error = null;
+  });
+
+  // #740 review: no kubeconfig file at all is "no clusters", not a read error.
+  it("with no kubeconfig file at all, says there are no clusters yet", () => {
+    clusters.contexts = [];
+    clusters.loaded = true;
+    clusters.error = "kubeconfig file not found: /home/u/.kube/config";
+    clusters.errorKind = "missing";
+    render(AllClustersView);
+    expect(screen.getByTestId("no-clusters")).toHaveTextContent("No clusters yet");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Could not read the kubeconfig")).toBeNull();
   });
 
   it("gives every card a disc that shows on the card, and a name that says the cluster and its health", () => {
