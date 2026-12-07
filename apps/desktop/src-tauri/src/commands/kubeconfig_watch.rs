@@ -15,10 +15,18 @@
 //! been written before it was armed. Polling, not a watch on the nearest
 //! existing parent: on macOS a watch on the home directory receives every
 //! file event under it.
+//!
+//! A path may go through symlinks, as in a dotfiles setup (#751): `~/.kube`
+//! a link to a folder elsewhere, `~/.kube/config` a link to a file in another
+//! folder. The plan is resolved through them ([`ResolvedPlan`]): the folder
+//! of each link's target is watched too, every event path (macOS reports the
+//! real one) is taken back to the plan path it stands for, and the plan is
+//! resolved again on each poll and after each batch, so a link pointed
+//! elsewhere is followed.
 
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -155,6 +163,204 @@ pub fn is_listed_change(event_path: &Path, listed: &[PathBuf]) -> bool {
     listed.iter().any(|p| p == event_path)
 }
 
+/// Most links followed from one file, as the kernel's own limit (ELOOP).
+const MAX_LINKS: usize = 40;
+
+/// A folder the watch arms: the path it is watched by, and the path it
+/// really is at, links resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedDir {
+    pub path: PathBuf,
+    pub real: PathBuf,
+}
+
+/// A [`WatchPlan`] resolved through symlinks (#751). Watching a folder
+/// follows a link to it, and the events come back under the real path on
+/// macOS (FSEvents), under the watched path on Linux (inotify) and Windows;
+/// a file that is a link changes where its target lives, a folder no plan
+/// path names. So the watch also arms the real folder of each link target,
+/// and every event path is taken back to the plan path it stands for.
+/// Links can be pointed elsewhere at any time: the watch resolves again on
+/// each poll and after each batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPlan {
+    pub plan: WatchPlan,
+    /// The folders to watch, one per real folder: the plan's, then those of
+    /// the link targets.
+    pub dirs: Vec<WatchedDir>,
+    /// Every real path a file of the plan is reached through (the entry,
+    /// then each link it goes through to the target), with that file.
+    aliases: Vec<(PathBuf, PathBuf)>,
+    /// The real path of `plan.discover`.
+    discover_real: Option<PathBuf>,
+}
+
+/// `dir` with its links resolved, or as given while it cannot be (missing).
+fn real_dir(dir: &Path) -> PathBuf {
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+}
+
+/// Folders resolved during one [`WatchPlan::resolve`]: the links of a
+/// folder share it, so it is resolved once, not once per link.
+type RealFolders = HashMap<PathBuf, Option<PathBuf>>;
+
+/// The real path of the entry `path` names, its own last link not followed:
+/// its folder resolved, its name kept. None when the folder cannot be.
+fn real_entry(path: &Path, folders: &mut RealFolders) -> Option<PathBuf> {
+    let name = path.file_name()?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let real = folders
+        .entry(parent.to_path_buf())
+        .or_insert_with(|| parent.canonicalize().ok())
+        .clone()?;
+    Some(real.join(name))
+}
+
+/// The real paths `path` goes through: its entry, then each link's target,
+/// up to a file, a missing target (a dangling link, an editor's save
+/// between its remove and its rename) or a folder that cannot be resolved.
+/// A loop ends at the first path seen twice.
+fn link_chain(path: &Path, folders: &mut RealFolders) -> Vec<PathBuf> {
+    let mut chain: Vec<PathBuf> = Vec::new();
+    let mut next = real_entry(path, folders).unwrap_or_else(|| path.to_path_buf());
+    while !chain.contains(&next) && chain.len() < MAX_LINKS {
+        chain.push(next.clone());
+        let Ok(target) = std::fs::read_link(&next) else {
+            break;
+        };
+        // A relative target is read from the link's folder.
+        let target = match next.parent() {
+            Some(folder) => folder.join(target),
+            None => target,
+        };
+        match real_entry(&target, folders) {
+            Some(real) => next = real,
+            None => break,
+        }
+    }
+    chain
+}
+
+/// The visible entries of `dir` that are links, other than links to folders:
+/// default resolution merges a kubeconfig there through its link.
+fn linked_entries(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut linked: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_symlink()))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.starts_with('.'))
+        })
+        .filter(|path| !std::fs::metadata(path).is_ok_and(|m| m.is_dir()))
+        .collect();
+    linked.sort();
+    linked
+}
+
+impl WatchPlan {
+    /// Resolve the plan's folders and files through their links, as they
+    /// are now.
+    pub fn resolve(&self) -> ResolvedPlan {
+        // Run on every poll: sets and resolved folders, so a folder of many
+        // links costs a few system calls per link.
+        let mut dirs: Vec<WatchedDir> = Vec::new();
+        // Two paths to one folder are one watch: inotify gives both the same
+        // descriptor, and unwatching one would drop the other.
+        let mut reals: HashSet<PathBuf> = HashSet::new();
+        for dir in self.dirs() {
+            let real = real_dir(&dir);
+            if reals.insert(real.clone()) {
+                dirs.push(WatchedDir { path: dir, real });
+            }
+        }
+        let mut sources = self.files.clone();
+        if let Some(dir) = &self.discover {
+            let mut seen: HashSet<PathBuf> = sources.iter().cloned().collect();
+            for entry in linked_entries(dir) {
+                if seen.insert(entry.clone()) {
+                    sources.push(entry);
+                }
+            }
+        }
+        let mut folders = RealFolders::new();
+        let mut aliases = Vec::new();
+        for file in sources {
+            for hop in link_chain(&file, &mut folders) {
+                // A target's folder, watched by its real path. A missing one
+                // is not polled for: resolving again finds it once it exists.
+                if let Some(folder) = hop.parent() {
+                    if !reals.contains(folder) && folder.is_dir() {
+                        reals.insert(folder.to_path_buf());
+                        dirs.push(WatchedDir {
+                            path: folder.to_path_buf(),
+                            real: folder.to_path_buf(),
+                        });
+                    }
+                }
+                aliases.push((hop, file.clone()));
+            }
+        }
+        ResolvedPlan {
+            plan: self.clone(),
+            dirs,
+            aliases,
+            discover_real: self.discover.as_deref().map(real_dir),
+        }
+    }
+}
+
+impl ResolvedPlan {
+    /// The paths of the folders to watch.
+    pub fn dir_paths(&self) -> Vec<PathBuf> {
+        self.dirs.iter().map(|d| d.path.clone()).collect()
+    }
+
+    /// The real path of an event path: one under a folder's watched path
+    /// (inotify, Windows) moves to the folder's real path; one reported
+    /// under the real path already (FSEvents) stays.
+    fn real_of(&self, path: &Path) -> PathBuf {
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            if let Some(dir) = self.dirs.iter().find(|d| d.path == parent) {
+                return dir.real.join(name);
+            }
+        }
+        path.to_path_buf()
+    }
+
+    /// The plan paths whose change a change of `path` is.
+    pub fn plan_paths(&self, path: &Path) -> Vec<PathBuf> {
+        let real = self.real_of(path);
+        let mut found = vec![path.to_path_buf()];
+        for (alias, file) in &self.aliases {
+            if *alias == real {
+                found.push(file.clone());
+            }
+        }
+        if let (Some(dir), Some(real_dir), Some(name)) =
+            (&self.plan.discover, &self.discover_real, real.file_name())
+        {
+            if real.parent() == Some(real_dir.as_path()) {
+                found.push(dir.join(name));
+            }
+        }
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for p in found {
+            if self.plan.matches(&p) && !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+        paths
+    }
+}
+
 /// The `pending` directories that now exist and the `armed` ones that no
 /// longer do, in that order.
 pub fn poll_dirs(armed: &[PathBuf], pending: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -163,19 +369,23 @@ pub fn poll_dirs(armed: &[PathBuf], pending: &[PathBuf]) -> (Vec<PathBuf>, Vec<P
     (appeared, vanished)
 }
 
-/// Paths of `plan` affected by a `notify` result. Errors and unclassified
-/// events mean "anything may have changed" and yield the listed files.
-pub fn paths_for_event(result: &notify::Result<Event>, plan: &WatchPlan) -> Vec<PathBuf> {
+/// Paths of the plan affected by a `notify` result, as the plan names them.
+/// Errors and unclassified events mean "anything may have changed" and
+/// yield the listed files.
+pub fn paths_for_event(result: &notify::Result<Event>, resolved: &ResolvedPlan) -> Vec<PathBuf> {
     match result {
-        Err(_) => plan.files.clone(),
+        Err(_) => resolved.plan.files.clone(),
         Ok(event) => match event.kind {
-            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => event
-                .paths
-                .iter()
-                .filter(|p| plan.matches(p))
-                .cloned()
-                .collect(),
-            EventKind::Other | EventKind::Any => plan.files.clone(),
+            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {
+                let mut paths: Vec<PathBuf> = Vec::new();
+                for path in event.paths.iter().flat_map(|p| resolved.plan_paths(p)) {
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+                paths
+            }
+            EventKind::Other | EventKind::Any => resolved.plan.files.clone(),
             EventKind::Access(_) => Vec::new(),
         },
     }
@@ -237,19 +447,19 @@ impl KubeDirFilter {
 /// Watched directories a `notify` result reports removed. Their watch goes
 /// with them (inotify watches the folder's inode, not its path), so they are
 /// polled for and watched again, even when created again between two polls.
-pub fn dirs_gone(result: &notify::Result<Event>, plan: &WatchPlan) -> Vec<PathBuf> {
+/// A folder is reported by the path it is watched by or by its real path.
+pub fn dirs_gone(result: &notify::Result<Event>, resolved: &ResolvedPlan) -> Vec<PathBuf> {
     let Ok(event) = result else {
         return Vec::new();
     };
     if !matches!(event.kind, EventKind::Remove(_)) {
         return Vec::new();
     }
-    let dirs = plan.dirs();
-    event
-        .paths
+    resolved
+        .dirs
         .iter()
-        .filter(|p| dirs.contains(p))
-        .cloned()
+        .filter(|d| event.paths.iter().any(|p| *p == d.path || *p == d.real))
+        .map(|d| d.path.clone())
         .collect()
 }
 
@@ -272,14 +482,6 @@ pub fn arm_dirs(
     (armed, pending)
 }
 
-/// What the `notify` callback hands the watch task.
-enum Signal {
-    /// Paths the plan matched.
-    Changed(Vec<PathBuf>),
-    /// Watched directories that were removed.
-    DirsGone(Vec<PathBuf>),
-}
-
 /// Start watching `plan`: `emit` receives each debounced batch of changed
 /// paths outside a self-write window. Directories missing now (or that cannot
 /// be watched yet) are polled for and watched when they can be. The returned
@@ -289,95 +491,148 @@ pub fn start_watch(
     suppress_until: Arc<Mutex<Option<Instant>>>,
     emit: impl Fn(Vec<PathBuf>) + Send + 'static,
 ) -> Result<JoinHandle<()>, String> {
-    let dirs = plan.dirs();
-    if dirs.is_empty() {
+    if plan.dirs().is_empty() {
         return Err("no kubeconfig paths to watch".to_string());
     }
+    let resolved = plan.resolve();
 
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Signal>();
-    let callback_plan = plan.clone();
+    // Every result goes to the task, which matches it against the plan as
+    // resolved now (links may have been pointed elsewhere since the start).
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<notify::Result<Event>>();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
         // Ignore send errors: the debounce task is gone, so is the watch.
-        let gone = dirs_gone(&result, &callback_plan);
-        if !gone.is_empty() {
-            let _ = tx.send(Signal::DirsGone(gone));
-        }
-        let matched = paths_for_event(&result, &callback_plan);
-        if !matched.is_empty() {
-            let _ = tx.send(Signal::Changed(matched));
-        }
+        let _ = tx.send(result);
     })
     .map_err(|e| e.to_string())?;
 
-    let (armed, pending) = arm_dirs(&dirs, |dir| {
+    let (armed, pending) = arm_dirs(&resolved.dir_paths(), |dir| {
         watcher
             .watch(dir, RecursiveMode::NonRecursive)
             .map_err(|e| e.to_string())
     });
 
     Ok(tokio::spawn(run_watch(
-        watcher,
+        Watch {
+            watcher,
+            resolved,
+            armed,
+            pending,
+        },
         rx,
-        plan,
-        armed,
-        pending,
         suppress_until,
         emit,
     )))
 }
 
-/// Stop watching the `gone` directories and poll for them again.
-fn forget_dirs<W: Watcher>(
-    watcher: &mut W,
-    armed: &mut Vec<PathBuf>,
-    pending: &mut Vec<PathBuf>,
-    gone: Vec<PathBuf>,
-) {
-    for dir in gone {
-        if armed.contains(&dir) {
-            // The watch may already be gone with the directory.
-            let _ = watcher.unwatch(&dir);
-            armed.retain(|d| *d != dir);
-            pending.push(dir);
+/// The watcher and what it watches.
+struct Watch<W: Watcher> {
+    watcher: W,
+    resolved: ResolvedPlan,
+    /// Paths of the folders watched now.
+    armed: Vec<PathBuf>,
+    /// Paths of the folders polled for.
+    pending: Vec<PathBuf>,
+}
+
+impl<W: Watcher> Watch<W> {
+    /// The plan paths a `notify` result changed, once the watched folders it
+    /// removed are polled for again.
+    fn take(&mut self, result: &notify::Result<Event>) -> Vec<PathBuf> {
+        let gone = dirs_gone(result, &self.resolved);
+        self.forget(gone);
+        paths_for_event(result, &self.resolved)
+    }
+
+    /// Stop watching the `gone` folders and poll for them again.
+    fn forget(&mut self, gone: Vec<PathBuf>) {
+        for dir in gone {
+            if self.armed.contains(&dir) {
+                // The watch may already be gone with the directory.
+                let _ = self.watcher.unwatch(&dir);
+                self.armed.retain(|d| *d != dir);
+                self.pending.push(dir);
+            }
         }
+    }
+
+    /// Watch the polled-for folders that now exist, poll for the watched ones
+    /// that no longer do. True when a folder was armed.
+    fn poll(&mut self) -> bool {
+        let (appeared, vanished) = poll_dirs(&self.armed, &self.pending);
+        self.forget(vanished);
+        let mut newly_armed = false;
+        for dir in appeared {
+            if self
+                .watcher
+                .watch(&dir, RecursiveMode::NonRecursive)
+                .is_ok()
+            {
+                self.pending.retain(|d| *d != dir);
+                self.armed.push(dir);
+                newly_armed = true;
+            }
+        }
+        newly_armed
+    }
+
+    /// Resolve the plan again. A folder that is no longer wanted, or whose
+    /// path leads somewhere else now (its watch follows the old target), is
+    /// unwatched; a new one is polled for, so [`Self::poll`] arms it. True
+    /// when the resolution changed: what the files are may have too.
+    fn refresh(&mut self) -> bool {
+        let next = self.resolved.plan.resolve();
+        if next == self.resolved {
+            return false;
+        }
+        for dir in &self.resolved.dirs {
+            if !next.dirs.contains(dir) {
+                if self.armed.contains(&dir.path) {
+                    let _ = self.watcher.unwatch(&dir.path);
+                }
+                self.armed.retain(|d| *d != dir.path);
+                self.pending.retain(|d| *d != dir.path);
+            }
+        }
+        for dir in &next.dirs {
+            if !self.armed.contains(&dir.path) && !self.pending.contains(&dir.path) {
+                self.pending.push(dir.path.clone());
+            }
+        }
+        self.resolved = next;
+        true
     }
 }
 
-/// The watch task: debounce file events, arm directories as they appear.
+/// The watch task: debounce file events, arm directories as they appear,
+/// follow links pointed elsewhere.
 async fn run_watch<W: Watcher>(
-    mut watcher: W,
-    mut rx: tokio::sync::mpsc::UnboundedReceiver<Signal>,
-    plan: WatchPlan,
-    mut armed: Vec<PathBuf>,
-    mut pending: Vec<PathBuf>,
+    mut watch: Watch<W>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<notify::Result<Event>>,
     suppress_until: Arc<Mutex<Option<Instant>>>,
     emit: impl Fn(Vec<PathBuf>),
 ) {
+    let plan = watch.resolved.plan.clone();
     let mut filter = KubeDirFilter::new(&plan);
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let mut changed: Vec<PathBuf> = tokio::select! {
-            signal = rx.recv() => match signal {
-                Some(Signal::Changed(first)) => first,
-                Some(Signal::DirsGone(gone)) => {
-                    forget_dirs(&mut watcher, &mut armed, &mut pending, gone);
-                    continue;
+            result = rx.recv() => match result {
+                Some(result) => {
+                    let matched = watch.take(&result);
+                    if matched.is_empty() {
+                        continue;
+                    }
+                    matched
                 }
                 None => return,
             },
             _ = poll.tick() => {
-                let (appeared, vanished) = poll_dirs(&armed, &pending);
-                forget_dirs(&mut watcher, &mut armed, &mut pending, vanished);
-                let mut newly_armed = false;
-                for dir in appeared {
-                    if watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok() {
-                        pending.retain(|d| *d != dir);
-                        armed.push(dir);
-                        newly_armed = true;
-                    }
-                }
-                if !newly_armed {
+                // Links can be pointed elsewhere with no event in a watched
+                // folder (`~/.kube` lives in the home, which is not watched).
+                let moved = watch.refresh();
+                let newly_armed = watch.poll();
+                if !moved && !newly_armed {
                     continue;
                 }
                 filter.learn();
@@ -385,16 +640,26 @@ async fn run_watch<W: Watcher>(
                 plan.files.clone()
             }
         };
-        // Debounce: swallow everything that arrives within the quiet period.
+        // Debounce: swallow every match that arrives within the quiet period.
+        let mut quiet_until = tokio::time::Instant::now() + DEBOUNCE;
         loop {
-            match tokio::time::timeout(DEBOUNCE, rx.recv()).await {
-                Ok(Some(Signal::Changed(more))) => changed.extend(more),
-                Ok(Some(Signal::DirsGone(gone))) => {
-                    forget_dirs(&mut watcher, &mut armed, &mut pending, gone)
+            match tokio::time::timeout_at(quiet_until, rx.recv()).await {
+                Ok(Some(result)) => {
+                    let matched = watch.take(&result);
+                    if !matched.is_empty() {
+                        changed.extend(matched);
+                        quiet_until = tokio::time::Instant::now() + DEBOUNCE;
+                    }
                 }
                 Ok(None) => return,
                 Err(_) => break,
             }
+        }
+        // A link replaced (`ln -sf`) is followed now, not a poll later.
+        if watch.refresh() {
+            watch.poll();
+            filter.learn();
+            changed.extend(plan.files.iter().cloned());
         }
         changed.sort();
         changed.dedup();
@@ -516,7 +781,7 @@ mod tests {
             "/k/config",
         );
         assert_eq!(
-            paths_for_event(&r, &files(&listed)),
+            paths_for_event(&r, &files(&listed).resolve()),
             vec![PathBuf::from("/k/config")]
         );
     }
@@ -528,16 +793,22 @@ mod tests {
             EventKind::Modify(notify::event::ModifyKind::Any),
             "/k/other",
         );
-        assert!(paths_for_event(&r, &files(&listed)).is_empty());
+        assert!(paths_for_event(&r, &files(&listed).resolve()).is_empty());
     }
 
     #[test]
     fn paths_for_event_error_and_other_return_all() {
         let listed = [PathBuf::from("/k/a"), PathBuf::from("/k/b")];
         let err: notify::Result<Event> = Err(notify::Error::generic("boom"));
-        assert_eq!(paths_for_event(&err, &files(&listed)), listed.to_vec());
+        assert_eq!(
+            paths_for_event(&err, &files(&listed).resolve()),
+            listed.to_vec()
+        );
         let other = ev(EventKind::Other, "/k/zzz");
-        assert_eq!(paths_for_event(&other, &files(&listed)), listed.to_vec());
+        assert_eq!(
+            paths_for_event(&other, &files(&listed).resolve()),
+            listed.to_vec()
+        );
     }
 
     #[test]
@@ -547,7 +818,7 @@ mod tests {
             EventKind::Access(notify::event::AccessKind::Any),
             "/k/config",
         );
-        assert!(paths_for_event(&r, &files(&listed)).is_empty());
+        assert!(paths_for_event(&r, &files(&listed).resolve()).is_empty());
     }
 
     #[test]
@@ -664,17 +935,17 @@ mod tests {
             EventKind::Remove(notify::event::RemoveKind::Folder),
             "/home/u/.kube",
         );
-        assert_eq!(dirs_gone(&removed, &plan), vec![kube]);
+        assert_eq!(dirs_gone(&removed, &plan.resolve()), vec![kube]);
         let file = ev(
             EventKind::Remove(notify::event::RemoveKind::File),
             "/home/u/.kube/config",
         );
-        assert!(dirs_gone(&file, &plan).is_empty());
+        assert!(dirs_gone(&file, &plan.resolve()).is_empty());
         let modified = ev(
             EventKind::Modify(notify::event::ModifyKind::Any),
             "/home/u/.kube",
         );
-        assert!(dirs_gone(&modified, &plan).is_empty());
+        assert!(dirs_gone(&modified, &plan.resolve()).is_empty());
     }
 
     #[test]
@@ -848,6 +1119,485 @@ mod tests {
         let (handle, rx) = watch_home(files(std::slice::from_ref(&file)));
         std::fs::create_dir(home.join("later")).expect("mkdir");
         assert!(wait_for(&rx, &file, write(&file)).is_some());
+        handle.abort();
+    }
+
+    // -- Symlinks (#751): real links in a home taken as given ------------------
+
+    /// A temporary home reached through a link, never canonical: as on
+    /// macOS, where the temporary folder is under `/var`, a link to
+    /// `/private/var`, whatever `TMPDIR` says.
+    #[cfg(unix)]
+    fn raw_home() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let real = tmp.path().join("real-home");
+        std::fs::create_dir(&real).expect("mkdir");
+        let home = tmp.path().join("home");
+        link(&real, &home);
+        (tmp, home)
+    }
+
+    #[cfg(unix)]
+    fn link(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).expect("symlink");
+    }
+
+    /// `ln -sf`: the link replaced at once, as one rename.
+    #[cfg(unix)]
+    fn relink(target: &Path, at: &Path) {
+        let tmp = at.with_extension("relink");
+        link(target, &tmp);
+        std::fs::rename(&tmp, at).expect("rename");
+    }
+
+    /// Drain the batches until none comes for 3 s (one debounce and two
+    /// polls), so what follows is judged on its own. Fails, never hangs,
+    /// when the watch is still emitting after 20 s.
+    fn settle(rx: &Receiver<Vec<PathBuf>>) {
+        tokio::task::block_in_place(|| {
+            let until = Instant::now() + Duration::from_secs(20);
+            let mut drained = 0;
+            while let Ok(batch) = rx.recv_timeout(Duration::from_secs(3)) {
+                drained += 1;
+                assert!(
+                    Instant::now() < until,
+                    "the watch never went quiet: {drained} batches in 20 s, the last {batch:?}"
+                );
+            }
+        })
+    }
+
+    fn modified(path: &Path) -> notify::Result<Event> {
+        Ok(Event::new(EventKind::Modify(notify::event::ModifyKind::Any)).add_path(path.into()))
+    }
+
+    fn real(path: &Path) -> PathBuf {
+        path.canonicalize().expect("canonical")
+    }
+
+    /// #751: without links, a folder is watched once, by its given path, and
+    /// an event under its real path or its given one is the plan's.
+    #[test]
+    fn a_plain_plan_resolves_to_its_own_folders() {
+        let (_tmp, home) = temp_home();
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let resolved = plan_watch(Vec::new(), None, Some(&home)).resolve();
+        assert_eq!(
+            resolved.dirs,
+            vec![WatchedDir {
+                path: kube.clone(),
+                real: real(&kube),
+            }]
+        );
+        let config = kube.join("config");
+        assert_eq!(
+            paths_for_event(&modified(&config), &resolved),
+            vec![config.clone()]
+        );
+        assert_eq!(
+            paths_for_event(&modified(&real(&kube).join("config")), &resolved),
+            vec![config]
+        );
+        // Resolving again gives the same: the watch re-arms only on a change.
+        assert_eq!(resolved.plan.resolve(), resolved);
+    }
+
+    /// #751: `~/.kube` a link: one watch, by its given path; an event under
+    /// the target's path (FSEvents) or the given one (inotify) is the plan's.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_kube_dir_is_watched_once_and_mapped_back() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles").join("kube");
+        std::fs::create_dir_all(&dotfiles).expect("mkdir");
+        let kube = home.join(".kube");
+        link(&dotfiles, &kube);
+        let resolved = plan_watch(Vec::new(), None, Some(&home)).resolve();
+        let target = real(&dotfiles);
+        assert_eq!(
+            resolved.dirs,
+            vec![WatchedDir {
+                path: kube.clone(),
+                real: target.clone(),
+            }]
+        );
+        let config = kube.join("config");
+        for event in [target.join("config"), config.clone()] {
+            assert_eq!(
+                paths_for_event(&modified(&event), &resolved),
+                vec![config.clone()]
+            );
+        }
+        assert_eq!(
+            paths_for_event(&modified(&target.join("team.yaml")), &resolved),
+            vec![kube.join("team.yaml")]
+        );
+        assert!(paths_for_event(&modified(&target.join(".config.swp")), &resolved).is_empty());
+        // The target folder removed is the watched folder gone.
+        let removed = Ok(
+            Event::new(EventKind::Remove(notify::event::RemoveKind::Folder))
+                .add_path(target.clone()),
+        );
+        assert_eq!(dirs_gone(&removed, &resolved), vec![kube]);
+    }
+
+    /// #751: `~/.kube/config` a link to a file in another folder: that
+    /// folder is watched, by its real path, and only the target counts there.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_config_watches_its_target_folder() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles");
+        std::fs::create_dir(&dotfiles).expect("mkdir");
+        let target = dotfiles.join("kubeconfig");
+        std::fs::write(&target, KUBECONFIG).expect("write");
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let config = kube.join("config");
+        link(&target, &config);
+        let resolved = plan_watch(Vec::new(), None, Some(&home)).resolve();
+        assert_eq!(resolved.dir_paths(), vec![kube.clone(), real(&dotfiles)]);
+        assert_eq!(
+            paths_for_event(&modified(&real(&target)), &resolved),
+            vec![config.clone()]
+        );
+        assert!(paths_for_event(&modified(&real(&dotfiles).join("other")), &resolved).is_empty());
+        // The link itself replaced, reported under `~/.kube`'s real path.
+        assert_eq!(
+            paths_for_event(&modified(&real(&kube).join("config")), &resolved),
+            vec![config]
+        );
+    }
+
+    /// #751: a chain of links: every folder it goes through is watched, and
+    /// a change at any step is the listed file's.
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_of_links_watches_every_folder_it_goes_through() {
+        let (_tmp, home) = raw_home();
+        let (a, b, work) = (home.join("a"), home.join("b"), home.join("work"));
+        for dir in [&a, &b, &work] {
+            std::fs::create_dir(dir).expect("mkdir");
+        }
+        std::fs::write(b.join("real.yaml"), KUBECONFIG).expect("write");
+        link(&b.join("real.yaml"), &a.join("hop.yaml"));
+        // A relative link, read from the link's folder.
+        let listed = work.join("team.yaml");
+        link(Path::new("../a/hop.yaml"), &listed);
+        let resolved = files(std::slice::from_ref(&listed)).resolve();
+        assert_eq!(resolved.dir_paths(), vec![work, real(&a), real(&b)]);
+        for step in [real(&a).join("hop.yaml"), real(&b).join("real.yaml")] {
+            assert_eq!(
+                paths_for_event(&modified(&step), &resolved),
+                vec![listed.clone()]
+            );
+        }
+    }
+
+    /// #751: a target in a folder already watched through a link is not
+    /// watched twice (inotify would give both one descriptor), and an event
+    /// under either path is the file's.
+    #[cfg(unix)]
+    #[test]
+    fn a_target_in_a_folder_already_watched_is_not_watched_twice() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles");
+        std::fs::create_dir(&dotfiles).expect("mkdir");
+        std::fs::write(dotfiles.join("real.yaml"), KUBECONFIG).expect("write");
+        let kube = home.join(".kube");
+        link(&dotfiles, &kube);
+        let config = kube.join("config");
+        link(Path::new("real.yaml"), &config);
+        let resolved = plan_watch(Vec::new(), None, Some(&home)).resolve();
+        assert_eq!(resolved.dir_paths(), vec![kube.clone()]);
+        // inotify reports the watched path, FSEvents the real one.
+        for event in [kube.join("real.yaml"), real(&dotfiles).join("real.yaml")] {
+            let mut paths = paths_for_event(&modified(&event), &resolved);
+            paths.sort();
+            assert_eq!(paths, vec![config.clone(), kube.join("real.yaml")]);
+        }
+    }
+
+    /// #751: a kubeconfig in `~/.kube` that is a link is followed; a link
+    /// there to a folder is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_kube_dir_is_followed_to_a_file_only() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles");
+        let cache = home.join("elsewhere").join("cache");
+        std::fs::create_dir(&dotfiles).expect("mkdir");
+        std::fs::create_dir_all(&cache).expect("mkdir");
+        std::fs::write(dotfiles.join("team.yaml"), KUBECONFIG).expect("write");
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        link(&dotfiles.join("team.yaml"), &kube.join("team.yaml"));
+        link(&cache, &kube.join("cache"));
+        let resolved = plan_watch(Vec::new(), None, Some(&home)).resolve();
+        assert_eq!(resolved.dir_paths(), vec![kube.clone(), real(&dotfiles)]);
+        assert_eq!(
+            paths_for_event(&modified(&real(&dotfiles).join("team.yaml")), &resolved),
+            vec![kube.join("team.yaml")]
+        );
+    }
+
+    /// #751: dangling links, a link loop and a link to itself resolve, and
+    /// end; a dangling target's folder is watched, so its creation is seen.
+    #[cfg(unix)]
+    #[test]
+    fn dangling_links_and_link_loops_resolve() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles");
+        let work = home.join("work");
+        std::fs::create_dir(&dotfiles).expect("mkdir");
+        std::fs::create_dir(&work).expect("mkdir");
+        let dangling = work.join("dangling.yaml");
+        link(&dotfiles.join("later.yaml"), &dangling);
+        let nowhere = work.join("nowhere.yaml");
+        link(&home.join("missing").join("x.yaml"), &nowhere);
+        let (a, b, me) = (
+            work.join("a.yaml"),
+            work.join("b.yaml"),
+            work.join("me.yaml"),
+        );
+        link(&b, &a);
+        link(&a, &b);
+        link(&me, &me);
+        let listed = [dangling.clone(), nowhere, a.clone(), me];
+        let resolved = files(&listed).resolve();
+        assert_eq!(resolved.dir_paths(), vec![work.clone(), real(&dotfiles)]);
+        assert_eq!(
+            paths_for_event(&modified(&real(&dotfiles).join("later.yaml")), &resolved),
+            vec![dangling]
+        );
+        // b is a step of a's loop: its change is a's.
+        let mut paths = paths_for_event(&modified(&real(&work).join("b.yaml")), &resolved);
+        paths.sort();
+        assert_eq!(paths, vec![a]);
+        assert_eq!(resolved.plan.resolve(), resolved);
+    }
+
+    /// #751: a home given by a path that goes through a link is watched
+    /// (macOS reports the events under the real path).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kube_dir_reached_through_a_link_is_seen() {
+        let (_tmp, home) = raw_home();
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        let config = kube.join("config");
+        assert!(wait_for(&rx, &config, write(&config)).is_some());
+        let team = kube.join("team.yaml");
+        assert!(wait_for(&rx, &team, write(&team)).is_some());
+        handle.abort();
+    }
+
+    /// #751: with no `~/.kube` at start in a home reached through a link,
+    /// the folder created later is watched under its real path.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kube_dir_created_later_through_a_link_is_watched() {
+        let (_tmp, home) = raw_home();
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        assert!(wait_for(&rx, &kube.join("config"), || ()).is_some());
+        settle(&rx);
+        let team = kube.join("team.yaml");
+        assert!(wait_for(&rx, &team, write(&team)).is_some());
+        handle.abort();
+    }
+
+    /// #751: `~/.kube` a link to a folder elsewhere (dotfiles).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_symlinked_kube_dir_is_seen() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles").join("kube");
+        std::fs::create_dir_all(&dotfiles).expect("mkdir");
+        let kube = home.join(".kube");
+        link(&dotfiles, &kube);
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        let config = kube.join("config");
+        assert!(wait_for(&rx, &config, write(&config)).is_some());
+        // Written through the target's path, it is the same file.
+        let team = kube.join("team.yaml");
+        assert!(wait_for(&rx, &team, write(&dotfiles.join("team.yaml"))).is_some());
+        handle.abort();
+    }
+
+    /// #751: `~/.kube/config` a link to a file in another folder: the
+    /// target's folder is watched, and its changes are the config's.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_symlinked_config_is_seen() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles");
+        std::fs::create_dir(&dotfiles).expect("mkdir");
+        let target = dotfiles.join("kubeconfig");
+        std::fs::write(&target, KUBECONFIG).expect("write");
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let config = kube.join("config");
+        link(&target, &config);
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        assert!(wait_for(&rx, &config, write(&target)).is_some());
+        // An editor saving through a rename over the target.
+        let saved = wait_for(&rx, &config, || {
+            let tmp = dotfiles.join("kubeconfig.swp");
+            std::fs::write(&tmp, KUBECONFIG).expect("write");
+            std::fs::rename(&tmp, &target).expect("rename");
+        });
+        assert!(saved.is_some());
+        // Another file of the dotfiles folder is no change.
+        settle(&rx);
+        let other = dotfiles.join("other.yaml");
+        let seen = wait_for(&rx, &config, || {
+            std::fs::write(&other, KUBECONFIG).expect("write");
+            std::fs::write(&target, KUBECONFIG).expect("write");
+        })
+        .expect("the config is seen");
+        for batch in seen {
+            assert_eq!(batch, vec![config.clone()], "only the config counts");
+        }
+        handle.abort();
+    }
+
+    /// #751: a listed file (KUBECONFIG, custom list) that is a link.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_symlinked_listed_file_is_seen() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles");
+        let work = home.join("work");
+        std::fs::create_dir(&dotfiles).expect("mkdir");
+        std::fs::create_dir(&work).expect("mkdir");
+        let target = dotfiles.join("team.yaml");
+        std::fs::write(&target, KUBECONFIG).expect("write");
+        let listed = work.join("team.yaml");
+        link(&target, &listed);
+        let (handle, rx) = watch_home(files(std::slice::from_ref(&listed)));
+        assert!(wait_for(&rx, &listed, write(&target)).is_some());
+        handle.abort();
+    }
+
+    /// #751: a kubeconfig in `~/.kube` that is a link to a file elsewhere.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_symlinked_kubeconfig_in_the_kube_dir_is_seen() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles");
+        std::fs::create_dir(&dotfiles).expect("mkdir");
+        let target = dotfiles.join("team.yaml");
+        std::fs::write(&target, KUBECONFIG).expect("write");
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let team = kube.join("team.yaml");
+        link(&target, &team);
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        assert!(wait_for(&rx, &team, write(&target)).is_some());
+        handle.abort();
+    }
+
+    /// #751: `ln -sf` points the config at a file in a folder not watched
+    /// yet; that file's changes are then the config's.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_config_link_pointed_elsewhere_follows_the_new_target() {
+        let (_tmp, home) = raw_home();
+        let old = home.join("old");
+        let new = home.join("new");
+        std::fs::create_dir(&old).expect("mkdir");
+        std::fs::create_dir(&new).expect("mkdir");
+        std::fs::write(old.join("kubeconfig"), KUBECONFIG).expect("write");
+        let target = new.join("kubeconfig");
+        std::fs::write(&target, KUBECONFIG).expect("write");
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let config = kube.join("config");
+        link(&old.join("kubeconfig"), &config);
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        assert!(wait_for(&rx, &config, write(&old.join("kubeconfig"))).is_some());
+        relink(&target, &config);
+        assert!(wait_for(&rx, &config, || ()).is_some());
+        settle(&rx);
+        assert!(wait_for(&rx, &config, write(&target)).is_some());
+        handle.abort();
+    }
+
+    /// #751: a symlinked setup left alone is quiet: resolving again on each
+    /// poll finds the same links and arms nothing, emits nothing.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_symlinked_setup_left_alone_emits_nothing() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles");
+        let kube_target = dotfiles.join("kube");
+        std::fs::create_dir_all(&kube_target).expect("mkdir");
+        let target = dotfiles.join("kubeconfig");
+        std::fs::write(&target, KUBECONFIG).expect("write");
+        let kube = home.join(".kube");
+        link(&kube_target, &kube);
+        let config = kube.join("config");
+        link(&target, &config);
+        std::fs::write(dotfiles.join("team.yaml"), KUBECONFIG).expect("write");
+        link(&dotfiles.join("team.yaml"), &kube.join("team.yaml"));
+        link(&dotfiles.join("missing.yaml"), &kube.join("dangling.yaml"));
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        assert!(wait_for(&rx, &config, write(&target)).is_some());
+        settle(&rx);
+        let quiet = tokio::task::block_in_place(|| rx.recv_timeout(Duration::from_secs(4)));
+        assert!(
+            matches!(quiet, Err(RecvTimeoutError::Timeout)),
+            "nothing changed, yet: {quiet:?}"
+        );
+        handle.abort();
+    }
+
+    /// #751: `~/.kube` pointed at another folder: no event comes from the
+    /// link's folder (the home is not watched), the poll finds it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kube_dir_link_pointed_elsewhere_follows_the_new_target() {
+        let (_tmp, home) = raw_home();
+        let old = home.join("old");
+        let new = home.join("new");
+        std::fs::create_dir(&old).expect("mkdir");
+        std::fs::create_dir(&new).expect("mkdir");
+        let kube = home.join(".kube");
+        link(&old, &kube);
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        let config = kube.join("config");
+        assert!(wait_for(&rx, &config, write(&old.join("config"))).is_some());
+        relink(&new, &kube);
+        // The files may differ now: the move is a change.
+        assert!(wait_for(&rx, &config, || ()).is_some());
+        settle(&rx);
+        assert!(wait_for(&rx, &config, write(&new.join("config"))).is_some());
+        handle.abort();
+    }
+
+    /// #751: a dangling config link whose target is created later, and a
+    /// link loop next to it: no panic, and the folder is still watched.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dangling_link_and_a_link_loop_are_survived() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles");
+        std::fs::create_dir(&dotfiles).expect("mkdir");
+        let kube = home.join(".kube");
+        std::fs::create_dir(&kube).expect("mkdir");
+        let config = kube.join("config");
+        let target = dotfiles.join("kubeconfig");
+        link(&target, &config);
+        link(&kube.join("b.yaml"), &kube.join("a.yaml"));
+        link(&kube.join("a.yaml"), &kube.join("b.yaml"));
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        assert!(wait_for(&rx, &config, write(&target)).is_some());
+        let team = kube.join("team.yaml");
+        assert!(wait_for(&rx, &team, write(&team)).is_some());
         handle.abort();
     }
 }
