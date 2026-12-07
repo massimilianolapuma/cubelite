@@ -11,7 +11,6 @@
 	import { modLabel } from '#lib/platform.ts';
 	import { focusOrigin } from '#lib/focus-origin.ts';
 	import { holdFocus } from '#lib/modal-focus.ts';
-	import { isKubeconfigMissing } from '#lib/kubeconfig-list.ts';
 
 	const STEPS = 3;
 	/** The clusters step lists this many, the ones Mod+1–5 reach; the rest are counted (#630). */
@@ -20,8 +19,9 @@
 
 	const count = $derived(clusters.contexts.length);
 	// No context because the kubeconfig could not be read (invalid YAML, no access):
-	// an error to show, not an empty kubeconfig. No file at all is "none found".
-	const readError = $derived(count === 0 && !isKubeconfigMissing(clusters.error) ? clusters.error : null);
+	// an error to show, not an empty kubeconfig. No file at all is "none found",
+	// told by the error's kind, not its words (#740).
+	const readError = $derived(count === 0 && clusters.errorKind !== 'missing' ? clusters.error : null);
 	// The files read. A custom list that failed to load leaves no resolved spec:
 	// show the list itself, never ~/.kube/config beside "the files listed in Preferences".
 	const files = $derived(
