@@ -210,8 +210,13 @@
 		<!-- The content card and the detail panel (Tonal §5). The panel renders into
 		     the host beside the card: docked it is a card of its own there, and when this
 		     row is narrower than 1000 px it lies over the card instead. The row's width is
-		     what decides, so the rule follows the sidebar and the rail, not the window. -->
-		<div class="relative flex min-h-0 min-w-0 flex-1" bind:clientWidth={layout.contentWidth}>
+		     what decides, so the rule follows the sidebar and the rail, not the window.
+		     Height: the row fills what the column leaves. Short of room (a small window,
+		     the log panel open, banners above), the log panel gives way first, down to
+		     its own minimum, while the row keeps its 14 rem basis; then the row gives way,
+		     down to 10 rem: still the panel's heading and a body that scrolls to its
+		     actions (#637). The column never runs past the window. -->
+		<div class="relative flex min-h-40 min-w-0 grow basis-56" bind:clientWidth={layout.contentWidth}>
 			<main class="card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-surface-container">
 				<div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					{#if app.view !== 'dashboard' && clusters.connectionState === 'unreachable'}
