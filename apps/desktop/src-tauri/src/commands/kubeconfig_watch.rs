@@ -26,7 +26,7 @@
 
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -200,24 +200,32 @@ fn real_dir(dir: &Path) -> PathBuf {
     dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
 }
 
+/// Folders resolved during one [`WatchPlan::resolve`]: the links of a
+/// folder share it, so it is resolved once, not once per link.
+type RealFolders = HashMap<PathBuf, Option<PathBuf>>;
+
 /// The real path of the entry `path` names, its own last link not followed:
 /// its folder resolved, its name kept. None when the folder cannot be.
-fn real_entry(path: &Path) -> Option<PathBuf> {
+fn real_entry(path: &Path, folders: &mut RealFolders) -> Option<PathBuf> {
     let name = path.file_name()?;
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    Some(parent.canonicalize().ok()?.join(name))
+    let real = folders
+        .entry(parent.to_path_buf())
+        .or_insert_with(|| parent.canonicalize().ok())
+        .clone()?;
+    Some(real.join(name))
 }
 
 /// The real paths `path` goes through: its entry, then each link's target,
 /// up to a file, a missing target (a dangling link, an editor's save
 /// between its remove and its rename) or a folder that cannot be resolved.
 /// A loop ends at the first path seen twice.
-fn link_chain(path: &Path) -> Vec<PathBuf> {
+fn link_chain(path: &Path, folders: &mut RealFolders) -> Vec<PathBuf> {
     let mut chain: Vec<PathBuf> = Vec::new();
-    let mut next = real_entry(path).unwrap_or_else(|| path.to_path_buf());
+    let mut next = real_entry(path, folders).unwrap_or_else(|| path.to_path_buf());
     while !chain.contains(&next) && chain.len() < MAX_LINKS {
         chain.push(next.clone());
         let Ok(target) = std::fs::read_link(&next) else {
@@ -228,7 +236,7 @@ fn link_chain(path: &Path) -> Vec<PathBuf> {
             Some(folder) => folder.join(target),
             None => target,
         };
-        match real_entry(&target) {
+        match real_entry(&target, folders) {
             Some(real) => next = real,
             None => break,
         }
@@ -261,33 +269,41 @@ impl WatchPlan {
     /// Resolve the plan's folders and files through their links, as they
     /// are now.
     pub fn resolve(&self) -> ResolvedPlan {
+        // Run on every poll: sets and resolved folders, so a folder of many
+        // links costs a few system calls per link.
         let mut dirs: Vec<WatchedDir> = Vec::new();
         // Two paths to one folder are one watch: inotify gives both the same
         // descriptor, and unwatching one would drop the other.
-        let add = |dirs: &mut Vec<WatchedDir>, path: PathBuf, real: PathBuf| {
-            if !dirs.iter().any(|d| d.real == real) {
-                dirs.push(WatchedDir { path, real });
-            }
-        };
+        let mut reals: HashSet<PathBuf> = HashSet::new();
         for dir in self.dirs() {
             let real = real_dir(&dir);
-            add(&mut dirs, dir, real);
+            if reals.insert(real.clone()) {
+                dirs.push(WatchedDir { path: dir, real });
+            }
         }
         let mut sources = self.files.clone();
         if let Some(dir) = &self.discover {
+            let mut seen: HashSet<PathBuf> = sources.iter().cloned().collect();
             for entry in linked_entries(dir) {
-                if !sources.contains(&entry) {
+                if seen.insert(entry.clone()) {
                     sources.push(entry);
                 }
             }
         }
+        let mut folders = RealFolders::new();
         let mut aliases = Vec::new();
         for file in sources {
-            for hop in link_chain(&file) {
+            for hop in link_chain(&file, &mut folders) {
                 // A target's folder, watched by its real path. A missing one
                 // is not polled for: resolving again finds it once it exists.
-                if let Some(folder) = hop.parent().filter(|f| f.is_dir()) {
-                    add(&mut dirs, folder.to_path_buf(), folder.to_path_buf());
+                if let Some(folder) = hop.parent() {
+                    if !reals.contains(folder) && folder.is_dir() {
+                        reals.insert(folder.to_path_buf());
+                        dirs.push(WatchedDir {
+                            path: folder.to_path_buf(),
+                            real: folder.to_path_buf(),
+                        });
+                    }
                 }
                 aliases.push((hop, file.clone()));
             }
@@ -1135,9 +1151,20 @@ mod tests {
     }
 
     /// Drain the batches until none comes for 3 s (one debounce and two
-    /// polls), so what follows is judged on its own.
+    /// polls), so what follows is judged on its own. Fails, never hangs,
+    /// when the watch is still emitting after 20 s.
     fn settle(rx: &Receiver<Vec<PathBuf>>) {
-        tokio::task::block_in_place(|| while rx.recv_timeout(Duration::from_secs(3)).is_ok() {})
+        tokio::task::block_in_place(|| {
+            let until = Instant::now() + Duration::from_secs(20);
+            let mut drained = 0;
+            while let Ok(batch) = rx.recv_timeout(Duration::from_secs(3)) {
+                drained += 1;
+                assert!(
+                    Instant::now() < until,
+                    "the watch never went quiet: {drained} batches in 20 s, the last {batch:?}"
+                );
+            }
+        })
     }
 
     fn modified(path: &Path) -> notify::Result<Event> {
@@ -1497,6 +1524,35 @@ mod tests {
         assert!(wait_for(&rx, &config, || ()).is_some());
         settle(&rx);
         assert!(wait_for(&rx, &config, write(&target)).is_some());
+        handle.abort();
+    }
+
+    /// #751: a symlinked setup left alone is quiet: resolving again on each
+    /// poll finds the same links and arms nothing, emits nothing.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_symlinked_setup_left_alone_emits_nothing() {
+        let (_tmp, home) = raw_home();
+        let dotfiles = home.join("dotfiles");
+        let kube_target = dotfiles.join("kube");
+        std::fs::create_dir_all(&kube_target).expect("mkdir");
+        let target = dotfiles.join("kubeconfig");
+        std::fs::write(&target, KUBECONFIG).expect("write");
+        let kube = home.join(".kube");
+        link(&kube_target, &kube);
+        let config = kube.join("config");
+        link(&target, &config);
+        std::fs::write(dotfiles.join("team.yaml"), KUBECONFIG).expect("write");
+        link(&dotfiles.join("team.yaml"), &kube.join("team.yaml"));
+        link(&dotfiles.join("missing.yaml"), &kube.join("dangling.yaml"));
+        let (handle, rx) = watch_home(plan_watch(Vec::new(), None, Some(&home)));
+        assert!(wait_for(&rx, &config, write(&target)).is_some());
+        settle(&rx);
+        let quiet = tokio::task::block_in_place(|| rx.recv_timeout(Duration::from_secs(4)));
+        assert!(
+            matches!(quiet, Err(RecvTimeoutError::Timeout)),
+            "nothing changed, yet: {quiet:?}"
+        );
         handle.abort();
     }
 
