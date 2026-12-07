@@ -34,13 +34,15 @@
 	     than its tab strip, its toolbar as wrapped and four lines (min-content), so a
 	     saved height of 160 cannot squeeze the lines out of the card. A window too
 	     short for the saved height shows less of it (it shrinks, down to that
-	     minimum), so the list and the detail panel above keep their room (#637). While
+	     minimum), so the list and the detail panel above keep their room (#637): its
+	     shrink factor dwarfs the row's, so it gives way first and the row only once
+	     this card is at its minimum. While
 	     the detail panel lies over the list (overlay mode) the card is lifted above it
 	     (z-30) so the toolbar's upward menus stay clickable, below modals (z-40).
 	     Docked, nothing covers it. -->
 	<section
 		bind:this={card}
-		class="card relative flex min-h-min shrink flex-col rounded-xl bg-surface-container data-[lifted=true]:z-[35]"
+		class="card relative flex min-h-min shrink-[1000] flex-col rounded-xl bg-surface-container data-[lifted=true]:z-[35]"
 		style="height: {logPanel.collapsed ? PANEL_COLLAPSED : logPanel.height}px;"
 		aria-label="Pod logs panel"
 		data-lifted={layout.docked ? undefined : 'true'}
