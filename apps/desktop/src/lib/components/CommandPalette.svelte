@@ -194,45 +194,48 @@
 						No results.
 					</Command.Empty>
 
-					<Command.Group>
-						<Command.GroupHeading class={heading}>Switch cluster</Command.GroupHeading>
-						<Command.GroupItems>
-							{#each clusters.contexts as ctx, i (ctx.name)}
-								{@const look =
-									healthLook[ctx.name === app.activeCluster ? clusters.connectionState : health.for(ctx.name).state]}
-								<!-- The row carries its own cluster's tint (Tonal §4.1), whichever cluster is active. -->
-								<Command.Item
-									value={ctx.name}
-									onSelect={() => selectCluster(ctx.name)}
-									data-cluster-row={ctx.name}
-									data-tint
-									style={tintStyle(clusters.identityFor(ctx.name))}
-									class={row}
-								>
-									<span class="h-2.5 w-2.5 shrink-0 rounded-[3px] bg-primary" data-testid="identity-mark"></span>
-									<!-- Long context names (EKS ARNs) often differ only at the end: the name
-									     wraps anywhere onto a second line rather than losing its end (§9.2). -->
-									<span class="type-body line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]" title={ctx.name}
-										>{ctx.name}</span
+					<!-- No context, no group: a heading with nothing under it reads as a fault (#630). -->
+					{#if clusters.contexts.length > 0}
+						<Command.Group>
+							<Command.GroupHeading class={heading}>Switch cluster</Command.GroupHeading>
+							<Command.GroupItems>
+								{#each clusters.contexts as ctx, i (ctx.name)}
+									{@const look =
+										healthLook[ctx.name === app.activeCluster ? clusters.connectionState : health.for(ctx.name).state]}
+									<!-- The row carries its own cluster's tint (Tonal §4.1), whichever cluster is active. -->
+									<Command.Item
+										value={ctx.name}
+										onSelect={() => selectCluster(ctx.name)}
+										data-cluster-row={ctx.name}
+										data-tint
+										style={tintStyle(clusters.identityFor(ctx.name))}
+										class={row}
 									>
-									<span
-										class="type-micro shrink-0 rounded-xs bg-primary-container px-1.5 py-px font-mono text-on-primary-container"
-									>
-										{providerOf(ctx.name, ctx.cluster_server)}
-									</span>
-									<!-- Connected is the circle alone, its word kept for screen readers; a state
-									     that needs attention is written out. -->
-									<span class="flex shrink-0 items-center gap-1.5 {look.tone}" data-testid="cluster-health">
-										<StatusGlyph state={look.glyph} />
-										<span class={look.glyph === 'ok' ? 'sr-only' : 'type-body-sm text-text-muted'}>{look.word}</span>
-									</span>
-									{#if i < 5}
-										<Kbd label="{modLabel}{i + 1}" />
-									{/if}
-								</Command.Item>
-							{/each}
-						</Command.GroupItems>
-					</Command.Group>
+										<span class="h-2.5 w-2.5 shrink-0 rounded-[3px] bg-primary" data-testid="identity-mark"></span>
+										<!-- Long context names (EKS ARNs) often differ only at the end: the name
+										     wraps anywhere onto a second line rather than losing its end (§9.2). -->
+										<span class="type-body line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]" title={ctx.name}
+											>{ctx.name}</span
+										>
+										<span
+											class="type-micro shrink-0 rounded-xs bg-primary-container px-1.5 py-px font-mono text-on-primary-container"
+										>
+											{providerOf(ctx.name, ctx.cluster_server)}
+										</span>
+										<!-- Connected is the circle alone, its word kept for screen readers; a state
+										     that needs attention is written out. -->
+										<span class="flex shrink-0 items-center gap-1.5 {look.tone}" data-testid="cluster-health">
+											<StatusGlyph state={look.glyph} />
+											<span class={look.glyph === 'ok' ? 'sr-only' : 'type-body-sm text-text-muted'}>{look.word}</span>
+										</span>
+										{#if i < 5}
+											<Kbd label="{modLabel}{i + 1}" />
+										{/if}
+									</Command.Item>
+								{/each}
+							</Command.GroupItems>
+						</Command.Group>
+					{/if}
 
 					<Command.Group>
 						<Command.GroupHeading class={heading}>Actions</Command.GroupHeading>

@@ -474,3 +474,69 @@ describe("view mode control (#454, #492)", () => {
     expect(window.localStorage.getItem("cubelite.logPanel.viewMode")).toBe('"ecs"');
   });
 });
+
+// Esc on a toolbar menu closes that menu and nothing under it (#635): the
+// window's Esc must not close the pod panel. The key is marked handled before
+// it reaches the window, and focus goes back to the menu's toggle.
+describe("LogToolbar menus and Esc", () => {
+  function setup(detached = false) {
+    const s = new LogSession("default", "api-0");
+    s.containers = [container({ name: "worker" }), container({ name: "sidecar" })];
+    s.container = "worker";
+    render(LogToolbar, { props: { session: s, detached } });
+    const seen: boolean[] = [];
+    const onWindow = (e: KeyboardEvent) => {
+      if (e.key === "Escape") seen.push(e.defaultPrevented);
+    };
+    window.addEventListener("keydown", onWindow);
+    return { seen, done: () => window.removeEventListener("keydown", onWindow) };
+  }
+
+  for (const detached of [false, true]) {
+    const where = detached ? "in the pop-out" : "in the panel";
+
+    it(`Esc closes the container picker ${where}, marks the key handled and focuses its toggle`, async () => {
+      const { seen, done } = setup(detached);
+      try {
+        const toggle = screen.getByRole("button", { name: /^worker/ });
+        await fireEvent.click(toggle);
+        const item = screen.getByRole("button", { name: /^sidecar/ });
+        item.focus();
+        await fireEvent.keyDown(item, { key: "Escape" });
+        expect(screen.queryByRole("button", { name: /^sidecar/ })).toBeNull();
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+        expect(toggle).toHaveFocus();
+        expect(seen).toEqual([true]);
+      } finally {
+        done();
+      }
+    });
+
+    it(`Esc closes More log options ${where}, marks the key handled and focuses its toggle`, async () => {
+      const { seen, done } = setup(detached);
+      try {
+        const toggle = screen.getByRole("button", { name: "More log options" });
+        await fireEvent.click(toggle);
+        const item = screen.getByRole("menuitemcheckbox", { name: /Timestamps/ });
+        item.focus();
+        await fireEvent.keyDown(item, { key: "Escape" });
+        expect(screen.queryByRole("menuitemcheckbox", { name: /Timestamps/ })).toBeNull();
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+        expect(toggle).toHaveFocus();
+        expect(seen).toEqual([true]);
+      } finally {
+        done();
+      }
+    });
+  }
+
+  it("leaves Esc alone while no toolbar menu is open", async () => {
+    const { seen, done } = setup();
+    try {
+      await fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(seen).toEqual([false]);
+    } finally {
+      done();
+    }
+  });
+});

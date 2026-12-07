@@ -276,6 +276,101 @@ for (const compact of [false, true]) {
   });
 }
 
+// #630: the dialog keeps its size from step to step, so the actions stay under a
+// still pointer, whatever a step holds (no context, a few, more than five).
+const manyContexts = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({ ...FIXTURES.contexts[1], name: `cluster-${i + 1}`, is_active: i === 0 }));
+for (const compact of [false, true]) {
+  for (const [width, height] of [
+    [1280, 720],
+    [800, 600],
+  ] as const) {
+    for (const count of [0, 2, 14]) {
+      test(`${width} x ${height}, ${compact ? "compact" : "default"}, ${count} contexts: the onboarding's actions keep their place on every step`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height });
+        await boot(page, { compact, onboarding: true, contexts: manyContexts(count) });
+        const dialog = page.getByRole("dialog", { name: "Welcome to CubeLite" });
+        const settled = async () => {
+          await page.getByTestId("onboarding").evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+        };
+        const box = async (name: string) => (await dialog.getByRole("button", { name, exact: true }).boundingBox())!;
+
+        await settled();
+        const first = { cont: await box("Continue"), skip: await box("Skip") };
+        await dialog.getByRole("button", { name: "Continue" }).click();
+        await expect(dialog.getByRole("heading", { name: "Your clusters" })).toBeVisible();
+        await settled();
+        expect(await box("Continue")).toEqual(first.cont);
+        expect(await box("Skip")).toEqual(first.skip);
+
+        await dialog.getByRole("button", { name: "Continue" }).click();
+        await expect(dialog.getByRole("heading", { name: "Keyboard first" })).toBeVisible();
+        await settled();
+        // The last action is wider than Continue: it ends where Continue ended, on the same line.
+        const start = await box("Start using CubeLite");
+        expect(start.y).toBe(first.cont.y);
+        expect(start.height).toBe(first.cont.height);
+        expect(start.x + start.width).toBeCloseTo(first.cont.x + first.cont.width, 5);
+      });
+    }
+  }
+}
+
+// #630: with more than five contexts the list and the count agree; with none,
+// the dialog says so, where it looked, and what to do.
+test("the onboarding counts the contexts it does not list", async ({ page }) => {
+  await boot(page, { onboarding: true, contexts: manyContexts(14) });
+  const dialog = page.getByRole("dialog", { name: "Welcome to CubeLite" });
+  await expect(dialog.getByText("14 contexts found")).toBeVisible();
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(dialog.getByRole("list", { name: "Clusters" }).getByRole("listitem")).toHaveCount(5);
+  await expect(dialog.getByText("and 9 more")).toBeVisible();
+  // Everything the step holds is in view, nothing to scroll to.
+  const overflow = await page
+    .getByTestId("onboarding")
+    .locator(":scope > div")
+    .first()
+    .evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(overflow).toBe(0);
+});
+
+test("with no context, the onboarding says where it looked and opens Preferences on the kubeconfig files", async ({ page }) => {
+  await boot(page, { onboarding: true, contexts: [] });
+  const dialog = page.getByRole("dialog", { name: "Welcome to CubeLite" });
+  await expect(dialog.getByText("No kubeconfig context found")).toBeVisible();
+  await expect(dialog.locator('[data-glyph="warn"]')).toBeVisible();
+  // The mock's files come from KUBECONFIG.
+  await expect(dialog.getByText("CubeLite reads the files listed in KUBECONFIG.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(dialog.getByText(/^No clusters yet\./)).toBeVisible();
+  await dialog.getByRole("button", { name: "Open Preferences" }).click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await expect(prefs.getByRole("heading", { name: "Kubeconfig files" })).toBeInViewport();
+});
+
+// #630 review: Open Preferences on the empty clusters step is gone once a file
+// added there brings contexts; closing Preferences gives the focus to the
+// onboarding, not to the page.
+test("after Open Preferences brings contexts, closing Preferences puts the focus back in the onboarding", async ({ page }) => {
+  await boot(page, { onboarding: true, contexts: [] });
+  const dialog = page.getByRole("dialog", { name: "Welcome to CubeLite" });
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await dialog.getByRole("button", { name: "Open Preferences" }).click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await prefs.getByRole("button", { name: "Add file…" }).click();
+  await expect(prefs.getByRole("list", { name: "Kubeconfig files" }).getByText("/home/test/.kube/extra.yaml")).toBeVisible();
+  await expect(dialog.getByRole("list", { name: "Clusters" }).getByText("extra")).toBeAttached();
+  await expect(dialog.getByRole("button", { name: "Open Preferences" })).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  await expect(prefs).toHaveCount(0);
+  await expect(dialog.getByRole("heading", { name: "Your clusters" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("button", { name: "Skip" })).toBeFocused();
+});
+
 test("a cluster row in the palette carries its own cluster's tint, not the active one's", async ({ page }) => {
   await boot(page);
   await openPalette(page);

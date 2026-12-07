@@ -22,6 +22,7 @@
 	import { beginWindowDrag } from '#lib/window-drag.ts';
 	import { KUBECONFIG_CHANGED } from '#lib/tauri.ts';
 	import { matchShortcut } from '#lib/keyboard.ts';
+	import { handleEscape } from '#lib/escape-key.ts';
 	import { profiles } from '#lib/stores/profiles.svelte.ts';
 	import { isMac } from '#lib/platform.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
@@ -125,18 +126,8 @@
 
 	function onKeydown(event: KeyboardEvent) {
 		if (logWindowKey) return;
-		if (event.key === 'Escape') {
-			// The connecting overlay sits above everything else; Esc cancels the switch.
-			if (app.connecting !== null) {
-				event.preventDefault();
-				void clusters.cancelSwitch();
-				return;
-			}
-			if (app.closeTopOverlay()) {
-				event.preventDefault();
-				return;
-			}
-		}
+		// An open menu has taken Esc already; else the switch or the topmost overlay (#635).
+		if (event.key === 'Escape' && handleEscape(event)) return;
 		const action = matchShortcut(event, isMac);
 		if (!action) return;
 		// log-panel/log-search are no-ops while the panel is closed — only
