@@ -3,8 +3,8 @@
 #
 # Prints one line per gate (ok / FAIL / skip, what it counted, how long it
 # took) and, for a failing gate, the end of its output. The full output of
-# each gate is kept in a log file whose path is printed at the end. Exits
-# non-zero when any gate failed.
+# each gate is kept in a log file, in a folder of its own for each run, whose
+# path is printed at the end. Exits non-zero when any gate failed.
 #
 # Usage: scripts/gates.sh [--no-e2e] [--rust] [--only a,b,c] [--port N] [repo-root]
 #   gates: lint types unit design lint-test design-lint e2e
@@ -45,8 +45,12 @@ if [ ! -f apps/desktop/package.json ]; then
 fi
 
 TMP="${TMPDIR:-/tmp}"
-LOGS="${TMP%/}/cubelite-gates"
-mkdir -p "$LOGS"
+# One folder per run: two checkouts running the gates at the same time must
+# not write, and then summarise, each other's logs.
+LOGS="$(mktemp -d "${TMP%/}/cubelite-gates.XXXXXX")" || {
+  echo "gates: cannot create a log folder in $TMP" >&2
+  exit 2
+}
 failed=0
 
 wanted() {
