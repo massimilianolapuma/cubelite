@@ -350,6 +350,27 @@ test("with no context, the onboarding says where it looked and opens Preferences
   await expect(prefs.getByRole("heading", { name: "Kubeconfig files" })).toBeInViewport();
 });
 
+// #630 review: Open Preferences on the empty clusters step is gone once a file
+// added there brings contexts; closing Preferences gives the focus to the
+// onboarding, not to the page.
+test("after Open Preferences brings contexts, closing Preferences puts the focus back in the onboarding", async ({ page }) => {
+  await boot(page, { onboarding: true, contexts: [] });
+  const dialog = page.getByRole("dialog", { name: "Welcome to CubeLite" });
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await dialog.getByRole("button", { name: "Open Preferences" }).click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await prefs.getByRole("button", { name: "Add file…" }).click();
+  await expect(prefs.getByRole("list", { name: "Kubeconfig files" }).getByText("/home/test/.kube/extra.yaml")).toBeVisible();
+  await expect(dialog.getByRole("list", { name: "Clusters" }).getByText("extra")).toBeAttached();
+  await expect(dialog.getByRole("button", { name: "Open Preferences" })).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  await expect(prefs).toHaveCount(0);
+  await expect(dialog.getByRole("heading", { name: "Your clusters" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("button", { name: "Skip" })).toBeFocused();
+});
+
 test("a cluster row in the palette carries its own cluster's tint, not the active one's", async ({ page }) => {
   await boot(page);
   await openPalette(page);
