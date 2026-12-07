@@ -120,3 +120,73 @@ test("Esc on a menu in Preferences closes the menu, not Preferences", async ({ p
   await page.keyboard.press("Escape");
   await expect(prefs).toHaveCount(0);
 });
+
+// The log toolbar's two menus are its own, not bits-ui: they take Esc themselves.
+function logMenus(page: Page) {
+  const bar = page.getByTestId("log-toolbar");
+  return [
+    {
+      name: "the container picker",
+      toggle: bar.locator("button[aria-expanded]").first(),
+      item: page.getByText("merged stream, color-tagged"),
+    },
+    {
+      name: "More log options",
+      toggle: bar.getByRole("button", { name: "More log options" }),
+      item: bar.getByRole("button", { name: "Export visible…" }),
+    },
+  ];
+}
+
+for (const which of [0, 1]) {
+  test(`Esc on the log toolbar's menu ${which + 1} closes the menu, not the pod panel`, async ({ page }) => {
+    await boot(page);
+    const panel = await openPod(page);
+    await panel.getByRole("button", { name: "Open logs" }).click();
+    await expect(page.getByLabel("Pod logs panel")).toBeVisible();
+    const menu = logMenus(page)[which];
+    await menu.toggle.click();
+    await expect(menu.item, menu.name).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(menu.item, menu.name).toHaveCount(0);
+    await expect(menu.toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(menu.toggle).toBeFocused();
+    await expect(panel).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+  });
+}
+
+test("Esc closes the log toolbar's menus in the pop-out window", async ({ page }) => {
+  await boot(page);
+  await page.goto("/?logWindow=default%2Fapi-0");
+  const seed = {
+    key: "default/api-0",
+    namespace: "default",
+    pod: "api-0",
+    container: "worker",
+    previous: false,
+    tailLines: 500,
+    following: true,
+    lines: [{ id: 0, pod: "api-0", namespace: "default", time: null, level: "info", message: "seeded line" }],
+    kubeconfigPath: "/home/test/.kube/config",
+    activeCluster: FIXTURES.contexts[0].name,
+  };
+  // The window listens once it has mounted; send the seed until it has arrived.
+  await expect
+    .poll(async () => {
+      await page.evaluate((s) => window.__emitTauriEvent?.("log-window-seed:default/api-0", s), seed);
+      return page.getByTestId("logwindow-state").count();
+    })
+    .toBe(1);
+
+  for (const menu of logMenus(page)) {
+    await menu.toggle.click();
+    await expect(menu.item, menu.name).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu.item, menu.name).toHaveCount(0);
+    await expect(menu.toggle).toBeFocused();
+  }
+});

@@ -43,6 +43,24 @@
 
 	let pickerOpen = $state(false);
 	let overflowOpen = $state(false);
+	let pickerToggle = $state<HTMLButtonElement | null>(null);
+	let overflowToggle = $state<HTMLButtonElement | null>(null);
+	let overflowMenu = $state<HTMLElement | null>(null);
+
+	// Esc closes an open toolbar menu, and only it (#635): this listener on the
+	// document runs before the window's, which closes the topmost overlay (the
+	// pod panel) unless the key is marked handled. Focus goes back to the toggle.
+	// In the pop-out window it is what closes the menus on Esc at all.
+	function onDocumentKeydown(event: KeyboardEvent) {
+		if (event.key !== 'Escape' || event.defaultPrevented || (!pickerOpen && !overflowOpen)) return;
+		event.preventDefault();
+		const active = document.activeElement;
+		const inOverflow = active !== null && (overflowMenu?.contains(active) || overflowToggle === active);
+		const toggle = overflowOpen && (inOverflow || !pickerOpen) ? overflowToggle : pickerToggle;
+		pickerOpen = false;
+		overflowOpen = false;
+		toggle?.focus();
+	}
 	let searchInput = $state<HTMLInputElement | null>(null);
 
 	const TAIL_PRESETS = [100, 500, 1000, 5000];
@@ -168,6 +186,8 @@
 	];
 </script>
 
+<svelte:document onkeydown={onDocumentKeydown} />
+
 <!-- Toolbar of chips and pill fields on the card (Tonal §8.5). One row from the
      default window down to 1280 px: words of chips give way to their icons as the
      row narrows (they stay in the accessible names), the search field takes what is
@@ -179,6 +199,7 @@
 	<!-- container picker -->
 	<div class="relative min-w-0">
 		<button
+			bind:this={pickerToggle}
 			type="button"
 			class="{TOOLBAR_CHIP_REST} type-data-sm max-w-40"
 			aria-expanded={pickerOpen}
@@ -328,6 +349,7 @@
 	<!-- overflow -->
 	<div class="relative">
 		<button
+			bind:this={overflowToggle}
 			type="button"
 			class={TOOLBAR_ICON}
 			aria-label="More log options"
@@ -337,7 +359,11 @@
 			<Ellipsis class="h-4 w-4" aria-hidden="true" />
 		</button>
 		{#if overflowOpen}
-			<div class="{TOOLBAR_MENU} {menuPlace} right-0 min-w-52" use:fitMenu={{ down: detached }}>
+			<div
+				bind:this={overflowMenu}
+				class="{TOOLBAR_MENU} {menuPlace} right-0 min-w-52"
+				use:fitMenu={{ down: detached }}
+			>
 				<button
 					type="button"
 					role="menuitemcheckbox"
