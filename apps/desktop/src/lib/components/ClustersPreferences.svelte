@@ -20,9 +20,11 @@
 		type EnvironmentChoice
 	} from '#lib/environment.ts';
 	import { ACCENT_LINK_CLASS } from '#lib/integration.ts';
+	import { app } from '#lib/stores/app.svelte.ts';
 	import { clusters } from '#lib/stores/clusters.svelte.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
 	import { clock } from '#lib/stores/clock.svelte.ts';
+	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import type { Environment, EnvironmentVariants } from '#lib/tauri.ts';
 	import { CHECKBOX, FIELD, FIELD_BASE, MENU_CONTENT } from '#lib/ui-classes.ts';
 
@@ -93,7 +95,84 @@
 	/** Letters and digits, at least one letter: what detection can match. */
 	const SINGLE_WORD = /^(?=.*[a-z])[a-z0-9]+$/;
 
+	/** A field's words: those it keeps, and those left out (not letters and digits). */
+	function wordsOf(text: string): { kept: string[]; leftOut: string[] } {
+		const words = text
+			.split(',')
+			.map((w) => w.trim().toLowerCase())
+			.filter((w) => w !== '');
+		return {
+			kept: [...new Set(words.filter((w) => SINGLE_WORD.test(w)))],
+			leftOut: [...new Set(words.filter((w) => !SINGLE_WORD.test(w)))]
+		};
+	}
+
+	const leftOutNote = (leftOut: string[]) =>
+		`Left out ${leftOut.map((w) => `"${w}"`).join(', ')}: letters and digits only`;
+
+	/** A kept word that names another environment: what the field refuses, as its note says it. */
+	function conflictOf(env: Environment, kept: string[]): string | null {
+		const saved = clusterSettings.variants;
+		for (const word of kept) {
+			const other = ENVIRONMENTS.find((e) => e !== env && (saved[e] ?? []).includes(word));
+			if (other) return `"${word}" is already in ${ENVIRONMENT_LABEL[other]}`;
+		}
+		return null;
+	}
+
+	/** Why a field's text would not save as typed (a word refused or left out); null when it would. */
+	function problemOf(env: Environment): string | null {
+		const { kept, leftOut } = wordsOf(drafts[env]);
+		return conflictOf(env, kept) ?? (leftOut.length > 0 ? leftOutNote(leftOut) : null);
+	}
+
+	/** The field's words differ from the saved ones. */
+	function changed(env: Environment): boolean {
+		return joined(wordsOf(drafts[env]).kept) !== joined(clusterSettings.variants[env] ?? []);
+	}
+
+	// Words that would not save as typed: refused and kept in their field, or
+	// in the field being edited (it saves when it loses the focus, which Esc
+	// does not do) with a word that would be refused or left out. Closing
+	// Preferences asks first, naming why (#747). Clean text never asks: it
+	// saves as Preferences closes.
+	$effect(() =>
+		app.trackUnsaved(() => {
+			const unsaved = ENVIRONMENTS.flatMap((env) => {
+				if (drafts[env] === joined(clusterSettings.variants[env] ?? [])) return [];
+				const note = notes[env];
+				if (note?.refused) return [{ env, why: note.text }];
+				const why = editing === env || pending[env] ? problemOf(env) : null;
+				return why === null ? [] : [{ env, why }];
+			});
+			if (unsaved.length === 0) return null;
+			return {
+				name: 'Environment names',
+				scope: `for ${unsaved.map((u) => ENVIRONMENT_LABEL[u.env]).join(', ')}`,
+				reason: unsaved.map((u) => u.why).join('; '),
+				element: document.getElementById(`prefs-variants-${unsaved[0].env}`)
+			};
+		})
+	);
+
+	/** Preferences has closed: the fields are gone, and leaving them saves nothing more. */
+	let gone = false;
+	// Closing Preferences with a field being edited: its clean text saves, as
+	// leaving the field does (text that would not save was asked about first).
+	// The field is gone, so a refusal from the backend is said in a toast.
+	$effect(() => () => {
+		gone = true;
+		const env = editing;
+		if (env === null || problemOf(env) !== null || !changed(env)) return;
+		const next: EnvironmentVariants = { ...clusterSettings.variants, [env]: wordsOf(drafts[env]).kept };
+		void clusterSettings.setVariants(next).then((error) => {
+			if (error) toasts.push(`${ENVIRONMENT_LABEL[env]} names not saved: ${error}`, 'err');
+		});
+	});
+
 	async function save(env: Environment) {
+		// The question about unsaved edits took the focus: the text waits for its answer.
+		if (gone || app.preferencesLeave !== null) return;
 		pending[env] = true;
 		if (editing === env) editing = null;
 		try {
@@ -104,13 +183,7 @@
 	}
 
 	async function saveField(env: Environment) {
-		const text = drafts[env];
-		const words = text
-			.split(',')
-			.map((w) => w.trim().toLowerCase())
-			.filter((w) => w !== '');
-		const kept = [...new Set(words.filter((w) => SINGLE_WORD.test(w)))];
-		const leftOut = [...new Set(words.filter((w) => !SINGLE_WORD.test(w)))];
+		const { kept, leftOut } = wordsOf(drafts[env]);
 		const saved = clusterSettings.variants;
 		if (joined(kept) === joined(saved[env] ?? []) && leftOut.length === 0) {
 			notes[env] = undefined;
@@ -119,12 +192,10 @@
 		}
 		// A word that names another environment is refused here, naming that one; the
 		// backend refuses it too, but cannot know which field was being edited.
-		for (const word of kept) {
-			const other = ENVIRONMENTS.find((e) => e !== env && (saved[e] ?? []).includes(word));
-			if (other) {
-				notes[env] = { text: `"${word}" is already in ${ENVIRONMENT_LABEL[other]}`, refused: true };
-				return;
-			}
+		const conflict = conflictOf(env, kept);
+		if (conflict) {
+			notes[env] = { text: conflict, refused: true };
+			return;
 		}
 		const next: EnvironmentVariants = { ...saved, [env]: kept };
 		const error = await clusterSettings.setVariants(next);
@@ -133,13 +204,7 @@
 			return;
 		}
 		drafts[env] = joined(clusterSettings.variants[env] ?? []);
-		notes[env] =
-			leftOut.length > 0
-				? {
-						text: `Left out ${leftOut.map((w) => `"${w}"`).join(', ')}: letters and digits only`,
-						refused: false
-					}
-				: undefined;
+		notes[env] = leftOut.length > 0 ? { text: leftOutNote(leftOut), refused: false } : undefined;
 	}
 
 	async function resetNames() {

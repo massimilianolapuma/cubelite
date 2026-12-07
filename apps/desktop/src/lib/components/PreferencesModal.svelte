@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { EMPTY } from '#lib/empty.ts';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
+	import { focusOrigin } from '#lib/focus-origin.ts';
+	import { tabbables } from '#lib/modal-focus.ts';
 	import { setMode } from 'mode-watcher';
 	import { open } from '@tauri-apps/plugin-dialog';
 	import {
@@ -22,6 +24,7 @@
 	import ClustersPreferences from '#lib/components/ClustersPreferences.svelte';
 	import ElasticPreferences from '#lib/components/ElasticPreferences.svelte';
 	import PrometheusPreferences from '#lib/components/PrometheusPreferences.svelte';
+	import UnsavedEditsDialog from '#lib/components/UnsavedEditsDialog.svelte';
 	import { errorMessage } from '#lib/errors.ts';
 	import { ACCENT_LINK_CLASS } from '#lib/integration.ts';
 	import { integrations } from '#lib/stores/integrations.svelte.ts';
@@ -39,9 +42,90 @@
 	} from '#lib/stores/settings.svelte.ts';
 	import { updater } from '#lib/stores/updater.svelte.ts';
 
+	// Every way out (Esc, ✕, the backdrop, a view chosen in the palette) comes
+	// here. With unsaved edits Preferences stays open and asks first (#747).
 	function close() {
-		app.preferencesOpen = false;
+		app.closePreferences();
 	}
+
+	// The question names what is unsaved as it is now: an edit saved meanwhile
+	// (a field that saves when it loses the focus to the question, a save that
+	// was running) leaves it, and with nothing left the close or switch goes on.
+	const pending = $derived(app.preferencesLeave === null ? [] : app.pendingEdits());
+	$effect(() => {
+		if (app.preferencesLeave !== null && pending.length === 0) app.discardPreferences();
+	});
+
+	/** What had the focus when the question opened: Keep editing gives it back. */
+	let returnTo: HTMLElement | null = null;
+	let asked = false;
+	// Before the question mounts and takes the focus.
+	$effect.pre(() => {
+		const up = app.preferencesLeave !== null;
+		if (up && !asked) returnTo = untrack(() => focusOrigin());
+		asked = up;
+	});
+
+	/**
+	 * Keep editing: the focus goes back where it was in Preferences; from
+	 * outside it (✕, the palette), to the first unsaved form, scrolled to it.
+	 */
+	async function keepEditing() {
+		const form = pending[0]?.element ?? null;
+		const back = returnTo;
+		returnTo = null;
+		app.keepEditingPreferences();
+		// Once the question has left the page and Preferences is live again.
+		await tick();
+		if (app.preferencesLeave !== null) return;
+		if (back !== null && back.isConnected && content?.contains(back)) {
+			back.focus();
+			return;
+		}
+		if (form === null || !form.isConnected) return;
+		form.scrollIntoView?.({ block: 'start' });
+		fieldIn(form)?.focus({ preventScroll: true });
+	}
+
+	/**
+	 * Discard. A switch leaves Preferences open: once it has ended (its
+	 * connecting overlay gone), the focus goes back where it was, if that is
+	 * still in Preferences.
+	 */
+	function discard() {
+		const back = returnTo;
+		returnTo = null;
+		const switching = app.preferencesLeave?.switchTo != null;
+		app.discardPreferences();
+		if (switching) afterSwitch = back;
+	}
+
+	/** Where the focus goes once a switch Discard started has ended. */
+	let afterSwitch: HTMLElement | null = null;
+	$effect(() => {
+		if (app.connecting !== null || afterSwitch === null) return;
+		const back = afterSwitch;
+		afterSwitch = null;
+		// After the overlay has given the focus back on its own (in a microtask).
+		setTimeout(() => {
+			if (back.isConnected && content?.contains(back) && back.closest('[inert]') === null) back.focus();
+		}, 0);
+	});
+
+	/** The form's first text field, else its first stop: where typing goes on. */
+	function fieldIn(form: HTMLElement): HTMLElement | null {
+		if (form.matches('input, select, textarea')) return form;
+		const stops = tabbables(form);
+		const typed = stops.find(
+			(el) => el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !['radio', 'checkbox'].includes(el.type))
+		);
+		return typed ?? stops[0] ?? null;
+	}
+
+	// A question left over from a close that did not go through here.
+	$effect(() => () => {
+		app.preferencesLeave = null;
+	});
 
 	// "Set up" in a panel opens Preferences on an integration (#526).
 	const sections = $state<Record<PreferencesSection, HTMLElement | null>>({
@@ -466,8 +550,7 @@
 				type="button"
 				class="{ACCENT_LINK_CLASS} self-start"
 				onclick={() => {
-					close();
-					app.onboardingOpen = true;
+					app.closePreferences(() => (app.onboardingOpen = true));
 				}}
 			>
 				Show first-launch onboarding again
@@ -475,3 +558,13 @@
 		</section>
 	</div>
 </Modal>
+
+<!-- Beside Preferences, not inside it: it stacks above it as a modal of its own. -->
+{#if app.preferencesLeave}
+	<UnsavedEditsDialog
+		edits={pending}
+		switchTo={app.preferencesLeave.switchTo}
+		onKeep={() => void keepEditing()}
+		onDiscard={discard}
+	/>
+{/if}

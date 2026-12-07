@@ -145,18 +145,23 @@
 	 * Run what shows something in the window (a view, a cluster's logs) once
 	 * the dialogs under the palette have closed (#629): the user sees where they
 	 * went. A dialog that does not close now (an edit being applied) stays in
-	 * front, and the window stays as it is.
+	 * front, and the window stays as it is. Preferences with unsaved edits asks
+	 * first (#747): this waits for the answer, and Keep editing drops it.
 	 */
-	async function inWindow(run: () => void) {
+	function inWindow(run: () => void) {
 		close();
-		app.closeDialogs();
+		app.closeDialogs(() => void whenClosed(run));
+	}
+
+	/** Once the closed dialogs have left the page; one still open keeps the window as it is. */
+	async function whenClosed(run: () => void) {
 		await tick();
 		if (app.openModals > 0) return;
 		run();
 	}
 
 	function openResource(view: View, pin: boolean) {
-		void inWindow(() => {
+		inWindow(() => {
 			if (pin) profiles.pin(view);
 			app.navigate(view);
 		});
@@ -194,7 +199,7 @@
 
 	function selectCluster(name: string) {
 		close();
-		if (name !== app.activeCluster) void clusters.switchCluster(name);
+		if (name !== app.activeCluster) clusters.requestSwitch(name);
 	}
 
 	// Preferences and Integrations settings open over the dialogs open now (as
@@ -203,7 +208,7 @@
 		const view = action.view;
 		if (action.run) {
 			const run = action.run;
-			if (action.inWindow) void inWindow(run);
+			if (action.inWindow) inWindow(run);
 			else {
 				close();
 				run();
@@ -215,7 +220,7 @@
 			app.preferencesOpen = true;
 			return;
 		}
-		if (view) void inWindow(() => app.navigate(view));
+		if (view) inWindow(() => app.navigate(view));
 		else close();
 	}
 </script>

@@ -158,6 +158,15 @@ class ClustersStore {
   }
 
   /**
+   * A switch asked for by the user (the rail, the palette, Mod+1–5, All
+   * Clusters). With edits in Preferences that it would drop, it asks first
+   * (#747): the switch waits for Discard.
+   */
+  requestSwitch(name: string): void {
+    app.askBeforeSwitch(name, () => void this.switchCluster(name));
+  }
+
+  /**
    * Switch the active cluster (rail click / palette / ⌘1–5).
    * Shows the connecting overlay (cancellable), resets namespace +
    * selections, fail-fast probes the cluster (short-timeout client) and

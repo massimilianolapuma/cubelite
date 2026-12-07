@@ -157,7 +157,7 @@
 			const target = clusters.contexts[action.index];
 			if (target && target.name !== app.activeCluster) {
 				app.paletteOpen = false;
-				void clusters.switchCluster(target.name);
+				clusters.requestSwitch(target.name);
 			}
 		}
 	}
