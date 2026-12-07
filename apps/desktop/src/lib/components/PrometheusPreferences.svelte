@@ -93,6 +93,16 @@
 	}
 	const dirty = $derived(snapshot() !== loaded);
 
+	// Closing Preferences with this unsaved asks first, naming it as the heading does (#747).
+	let root = $state<HTMLElement | null>(null);
+	$effect(() =>
+		app.trackUnsaved(() =>
+			dirty && context
+				? { name: 'Prometheus', scope: view === 'default' ? 'for every context' : `for ${context}`, element: root }
+				: null
+		)
+	);
+
 	$effect(() => {
 		const e = saved;
 		const v = view;
@@ -323,7 +333,7 @@
 	}
 </script>
 
-<section data-testid="prometheus-prefs">
+<section bind:this={root} data-testid="prometheus-prefs">
 	<div class="mb-2 flex items-baseline justify-between gap-3">
 		<div class="type-body text-text">Prometheus</div>
 		<div class="type-body-sm min-w-0 truncate text-text-muted">

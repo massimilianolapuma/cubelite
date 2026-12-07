@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { EMPTY } from '#lib/empty.ts';
 	import { tick } from 'svelte';
+	import { focusOrigin } from '#lib/focus-origin.ts';
+	import { tabbables } from '#lib/modal-focus.ts';
 	import { setMode } from 'mode-watcher';
 	import { open } from '@tauri-apps/plugin-dialog';
 	import {
@@ -22,6 +24,7 @@
 	import ClustersPreferences from '#lib/components/ClustersPreferences.svelte';
 	import ElasticPreferences from '#lib/components/ElasticPreferences.svelte';
 	import PrometheusPreferences from '#lib/components/PrometheusPreferences.svelte';
+	import UnsavedEditsDialog from '#lib/components/UnsavedEditsDialog.svelte';
 	import { errorMessage } from '#lib/errors.ts';
 	import { ACCENT_LINK_CLASS } from '#lib/integration.ts';
 	import { integrations } from '#lib/stores/integrations.svelte.ts';
@@ -39,9 +42,47 @@
 	} from '#lib/stores/settings.svelte.ts';
 	import { updater } from '#lib/stores/updater.svelte.ts';
 
+	// Every way out (Esc, ✕, the backdrop, a view chosen in the palette) comes
+	// here. With unsaved edits Preferences stays open and asks first (#747).
 	function close() {
-		app.preferencesOpen = false;
+		if (app.preferencesLeave === null) returnTo = focusOrigin();
+		app.closePreferences();
 	}
+
+	/** What had the focus when Preferences asked: Keep editing gives it back, if it is in the form. */
+	let returnTo: HTMLElement | null = null;
+
+	/** Keep editing: back on the first unsaved form, scrolled to it, the focus in it. */
+	async function keepEditing() {
+		const form = app.preferencesLeave?.edits[0]?.element ?? null;
+		const back = returnTo;
+		returnTo = null;
+		app.keepEditingPreferences();
+		// Once the question has left the page and Preferences is live again.
+		await tick();
+		if (app.preferencesLeave !== null || form === null || !form.isConnected) return;
+		if (back !== null && back.isConnected && form.contains(back)) {
+			back.focus();
+			return;
+		}
+		form.scrollIntoView?.({ block: 'start' });
+		fieldIn(form)?.focus({ preventScroll: true });
+	}
+
+	/** The form's first text field, else its first stop: where typing goes on. */
+	function fieldIn(form: HTMLElement): HTMLElement | null {
+		if (form.matches('input, select, textarea')) return form;
+		const stops = tabbables(form);
+		const typed = stops.find(
+			(el) => el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !['radio', 'checkbox'].includes(el.type))
+		);
+		return typed ?? stops[0] ?? null;
+	}
+
+	// A question left over from a close that did not go through here.
+	$effect(() => () => {
+		app.preferencesLeave = null;
+	});
 
 	// "Set up" in a panel opens Preferences on an integration (#526).
 	const sections = $state<Record<PreferencesSection, HTMLElement | null>>({
@@ -466,8 +507,8 @@
 				type="button"
 				class="{ACCENT_LINK_CLASS} self-start"
 				onclick={() => {
-					close();
-					app.onboardingOpen = true;
+					returnTo = focusOrigin();
+					app.closePreferences(() => (app.onboardingOpen = true));
 				}}
 			>
 				Show first-launch onboarding again
@@ -475,3 +516,12 @@
 		</section>
 	</div>
 </Modal>
+
+<!-- Beside Preferences, not inside it: it stacks above it as a modal of its own. -->
+{#if app.preferencesLeave}
+	<UnsavedEditsDialog
+		edits={app.preferencesLeave.edits}
+		onKeep={() => void keepEditing()}
+		onDiscard={() => app.discardPreferences()}
+	/>
+{/if}

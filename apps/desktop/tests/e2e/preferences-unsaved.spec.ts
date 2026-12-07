@@ -1,0 +1,115 @@
+// Preferences with unsaved edits asks before it closes (#747): Esc, the close
+// button, the backdrop and a view chosen in the command palette name what is
+// not saved and let the user keep editing or discard it.
+import { type Page } from "@playwright/test";
+import { test, expect } from "./fixtures";
+import { tauriMockScript } from "./tauri-mock";
+
+const URL = "https://es.example.com:9243";
+
+async function boot(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(tauriMockScript());
+  await page.addInitScript(() => {
+    window.localStorage.setItem("cubelite.onboardingSeen", "true");
+    window.localStorage.setItem("cubelite.theme", '"dark"');
+  });
+  await page.goto("/");
+}
+
+/** Preferences open, an Elasticsearch URL typed and not saved, the focus in the field. */
+async function editElasticUrl(page: Page) {
+  await page.getByRole("button", { name: "Preferences" }).click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await expect(prefs).toBeVisible();
+  const form = page.getByTestId("elastic-prefs");
+  await form.getByRole("radio", { name: "External" }).click();
+  const field = form.getByLabel("Elasticsearch URL");
+  await field.fill(URL);
+  await expect(field).toBeFocused();
+  return { prefs, field };
+}
+
+const question = (page: Page) => page.getByRole("dialog", { name: "Discard unsaved changes?" });
+
+test("Esc asks; Keep editing keeps the text and the focus in the field", async ({ page }) => {
+  await boot(page);
+  const { prefs, field } = await editElasticUrl(page);
+
+  await page.keyboard.press("Escape");
+  await expect(question(page)).toBeVisible();
+  await expect(question(page).getByRole("list", { name: "Unsaved changes" })).toContainText(
+    /Elasticsearch for \S+/,
+  );
+  await expect(question(page).getByRole("button", { name: "Keep editing" })).toBeFocused();
+  await expect(prefs).toBeVisible();
+
+  await question(page).getByRole("button", { name: "Keep editing" }).click();
+  await expect(question(page)).toHaveCount(0);
+  await expect(prefs).toBeVisible();
+  await expect(field).toHaveValue(URL);
+  await expect(field).toBeFocused();
+
+  // Esc on the question is Keep editing too.
+  await page.keyboard.press("Escape");
+  await expect(question(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(question(page)).toHaveCount(0);
+  await expect(prefs).toBeVisible();
+  await expect(field).toHaveValue(URL);
+  await expect(field).toBeFocused();
+});
+
+test("Discard changes closes Preferences and the edit is gone", async ({ page }) => {
+  await boot(page);
+  const { prefs } = await editElasticUrl(page);
+  await prefs.getByRole("button", { name: "Close" }).first().click();
+  await expect(question(page)).toBeVisible();
+  await question(page).getByRole("button", { name: "Discard changes" }).click();
+  await expect(question(page)).toHaveCount(0);
+  await expect(prefs).toHaveCount(0);
+  // The focus goes back to what opened Preferences.
+  await expect(page.getByRole("button", { name: "Preferences" })).toBeFocused();
+
+  await page.getByRole("button", { name: "Preferences" }).click();
+  await expect(page.getByTestId("elastic-prefs").getByLabel("Elasticsearch URL")).toHaveCount(0);
+});
+
+test("nothing unsaved: Esc closes Preferences with no question", async ({ page }) => {
+  await boot(page);
+  await page.getByRole("button", { name: "Preferences" }).click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await expect(prefs).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(prefs).toHaveCount(0);
+  await expect(question(page)).toHaveCount(0);
+});
+
+test("a view chosen in the palette over unsaved Preferences waits for the answer", async ({ page }) => {
+  await boot(page);
+  const { prefs, field } = await editElasticUrl(page);
+  const logs = page.getByRole("heading", { name: "Logs", level: 1 });
+
+  // Keep editing: Preferences stays, the view does not change.
+  await page.keyboard.press("Control+KeyK");
+  await page.keyboard.type("tail logs");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("command-palette")).toHaveCount(0);
+  await expect(question(page)).toBeVisible();
+  await expect(question(page).getByRole("button", { name: "Keep editing" })).toBeFocused();
+  await question(page).getByRole("button", { name: "Keep editing" }).click();
+  await expect(prefs).toBeVisible();
+  await expect(field).toHaveValue(URL);
+  await expect(field).toBeFocused();
+  await expect(logs).toHaveCount(0);
+
+  // Discard: Preferences closes and the view chosen shows.
+  await page.keyboard.press("Control+KeyK");
+  await page.keyboard.type("tail logs");
+  await page.keyboard.press("Enter");
+  await expect(question(page)).toBeVisible();
+  await question(page).getByRole("button", { name: "Discard changes" }).click();
+  await expect(prefs).toHaveCount(0);
+  await expect(logs).toBeVisible();
+  expect(await page.locator("main").evaluate((el) => el.closest("[inert]") !== null)).toBe(false);
+});

@@ -20,6 +20,7 @@
 		type EnvironmentChoice
 	} from '#lib/environment.ts';
 	import { ACCENT_LINK_CLASS } from '#lib/integration.ts';
+	import { app } from '#lib/stores/app.svelte.ts';
 	import { clusters } from '#lib/stores/clusters.svelte.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
 	import { clock } from '#lib/stores/clock.svelte.ts';
@@ -89,6 +90,21 @@
 			}
 		}
 	});
+
+	// Words refused stay in their field, not saved: closing Preferences asks first (#747).
+	$effect(() =>
+		app.trackUnsaved(() => {
+			const refused = ENVIRONMENTS.filter(
+				(env) => notes[env]?.refused && drafts[env] !== joined(clusterSettings.variants[env] ?? [])
+			);
+			if (refused.length === 0) return null;
+			return {
+				name: 'Environment names',
+				scope: `for ${refused.map((env) => ENVIRONMENT_LABEL[env]).join(', ')}`,
+				element: document.getElementById(`prefs-variants-${refused[0]}`)
+			};
+		})
+	);
 
 	/** Letters and digits, at least one letter: what detection can match. */
 	const SINGLE_WORD = /^(?=.*[a-z])[a-z0-9]+$/;

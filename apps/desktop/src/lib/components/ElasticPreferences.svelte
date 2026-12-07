@@ -98,6 +98,16 @@
 	}
 	const dirty = $derived(snapshot() !== loaded);
 
+	// Closing Preferences with this unsaved asks first, naming it as the heading does (#747).
+	let root = $state<HTMLElement | null>(null);
+	$effect(() =>
+		app.trackUnsaved(() =>
+			dirty && context
+				? { name: 'Elasticsearch', scope: view === 'default' ? 'for every context' : `for ${context}`, element: root }
+				: null
+		)
+	);
+
 	// Load the saved endpoint whenever the context or the edited scope changes.
 	$effect(() => {
 		const e = saved;
@@ -339,7 +349,7 @@
 	};
 </script>
 
-<section data-testid="elastic-prefs">
+<section bind:this={root} data-testid="elastic-prefs">
 	<div class="mb-2 flex items-baseline justify-between gap-3">
 		<div class="type-body text-text">Elasticsearch</div>
 		<div class="type-body-sm min-w-0 truncate text-text-muted">

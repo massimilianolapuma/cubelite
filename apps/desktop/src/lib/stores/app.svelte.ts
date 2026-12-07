@@ -41,6 +41,23 @@ export type PreferencesSection =
   | "elasticsearch"
   | "prometheus";
 
+/** An edit in Preferences that is not saved yet (#747): what closing would lose. */
+export interface UnsavedEdit {
+  /** What it is, as the confirmation names it: "Elasticsearch", "New profile". */
+  name: string;
+  /** Where it applies, as its form says it ("for prod", "for every context"); null for none. */
+  scope: string | null;
+  /** The form: Keep editing scrolls to it and puts the focus back in it. */
+  element: HTMLElement | null;
+}
+
+/** A close of Preferences waiting for the user's answer about unsaved edits (#747). */
+export interface PreferencesLeave {
+  edits: UnsavedEdit[];
+  /** What the close was for (a view chosen in the palette): carried out on Discard. */
+  then: (() => void) | null;
+}
+
 export function isView(v: unknown): v is View {
   return typeof v === "string" && ((VIEWS as readonly string[]).includes(v) || isCustomView(v));
 }
@@ -86,10 +103,58 @@ class AppState {
   preferencesSection = $state<PreferencesSection | null>(null);
   onboardingOpen = $state(false);
 
+  /** A close of Preferences asking first about unsaved edits; null when none is asked. */
+  preferencesLeave = $state<PreferencesLeave | null>(null);
+  /** The forms of Preferences that can hold unsaved edits, each telling its own. */
+  readonly #unsaved = new Set<() => UnsavedEdit | null>();
+
   /** Opens Preferences, optionally on one of its sections (#526). */
   openPreferences(section: PreferencesSection | null = null): void {
     this.preferencesSection = section;
     this.preferencesOpen = true;
+  }
+
+  /** Tell Preferences about a form's unsaved edit, if any (#747); returns the untrack function. */
+  trackUnsaved(check: () => UnsavedEdit | null): () => void {
+    this.#unsaved.add(check);
+    return () => this.#unsaved.delete(check);
+  }
+
+  /** The edits in Preferences that are not saved, in the order their forms registered. */
+  unsavedEdits(): UnsavedEdit[] {
+    return [...this.#unsaved].map((check) => check()).filter((edit) => edit !== null);
+  }
+
+  /**
+   * Close Preferences, then run `then` (#747). With unsaved edits it stays open
+   * and asks ("warn, don't block"): `then` waits for the answer, carried out on
+   * Discard, dropped on Keep editing. Returns whether Preferences closed now.
+   */
+  closePreferences(then: (() => void) | null = null): boolean {
+    if (this.preferencesOpen) {
+      const edits = this.unsavedEdits();
+      if (edits.length > 0) {
+        this.preferencesLeave = { edits, then };
+        return false;
+      }
+    }
+    this.preferencesLeave = null;
+    this.preferencesOpen = false;
+    then?.();
+    return true;
+  }
+
+  /** The answer Keep editing: Preferences stays open, the close is dropped. */
+  keepEditingPreferences(): void {
+    this.preferencesLeave = null;
+  }
+
+  /** The answer Discard: Preferences closes, its edits with it, and the close goes on. */
+  discardPreferences(): void {
+    const then = this.preferencesLeave?.then ?? null;
+    this.preferencesLeave = null;
+    this.preferencesOpen = false;
+    then?.();
   }
 
   /**
@@ -176,14 +241,16 @@ class AppState {
   }
 
   /**
-   * Close every dialog (#629): each modal through its own close handler,
-   * innermost first, then Preferences and the onboarding. The palette and the
-   * panel stay. A modal may refuse (an edit being applied): it stays open.
+   * Close every dialog (#629), then run `then`: each modal through its own close
+   * handler, innermost first, then Preferences and the onboarding. The palette
+   * and the panel stay. A modal may refuse (an edit being applied): it stays
+   * open. Preferences with unsaved edits asks first (#747): `then` waits for
+   * the answer.
    */
-  closeDialogs(): void {
+  closeDialogs(then: () => void = () => {}): void {
     for (const close of [...this.#modalStack].reverse()) close();
-    this.preferencesOpen = false;
     this.onboardingOpen = false;
+    this.closePreferences(then);
   }
 
   /** Close the topmost overlay; returns false if nothing was open. */
@@ -198,7 +265,7 @@ class AppState {
       return true;
     }
     if (this.preferencesOpen) {
-      this.preferencesOpen = false;
+      this.closePreferences();
       return true;
     }
     if (this.onboardingOpen) {
