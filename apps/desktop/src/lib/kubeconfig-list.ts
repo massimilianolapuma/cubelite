@@ -19,6 +19,15 @@ export function seedIfEmpty(custom: string[], resolved: readonly string[]): stri
   return custom.length > 0 ? custom : [...resolved];
 }
 
+/**
+ * Whether a kubeconfig load failed only because no file exists, in the core's
+ * words (`KubeconfigError::FileNotFound`, pinned in cubelite-core's error.rs).
+ * That is "no context found" (#630); any other failure is a file that cannot be read.
+ */
+export function isKubeconfigMissing(message: string | null): boolean {
+  return message !== null && message.startsWith("kubeconfig file not found");
+}
+
 export function originLabel(origin: KubeconfigOrigin): string {
   switch (origin) {
     case "custom":

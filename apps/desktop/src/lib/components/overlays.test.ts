@@ -77,6 +77,7 @@ beforeEach(() => {
     { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
   ];
   clusters.identityColors = { prod: "blue", staging: "magenta" };
+  clusters.error = null;
 });
 
 describe("Toaster", () => {
@@ -673,6 +674,142 @@ describe("OnboardingModal", () => {
     // The last step has "Start using CubeLite" in place of Continue.
     await Promise.resolve();
     expect(screen.getByRole("heading", { name: "Keyboard first" })).toHaveFocus();
+  });
+
+  // #630: no context at all, or more than the five the list shows.
+  const contexts = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      name: `ctx-${i + 1}`,
+      cluster_server: `https://ctx-${i + 1}:6443`,
+      namespace: "default",
+      is_active: i === 0,
+    }));
+
+  it("with no context, says none was found and where CubeLite reads, with no success mark", async () => {
+    clusters.contexts = [];
+    app.kubeconfigOrigin = "default";
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    const dialog = screen.getByRole("dialog", { name: "Welcome to CubeLite" });
+    expect(within(dialog).queryByText(/\d+ contexts? found/)).toBeNull();
+    expect(within(dialog).getByText("No kubeconfig context found")).toBeInTheDocument();
+    // A warning, by its shape and its word, never the success check.
+    expect(dialog.querySelector('[data-glyph="warn"]')).not.toBeNull();
+    expect(dialog.querySelector(".text-success")).toBeNull();
+    expect(
+      within(dialog).getByText(
+        "CubeLite reads the files in KUBECONFIG when it is set, otherwise ~/.kube/config and the other kubeconfig files in ~/.kube.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["env", "CubeLite reads the files listed in KUBECONFIG."],
+    ["custom", "CubeLite reads the files listed in Preferences, in place of KUBECONFIG and ~/.kube."],
+  ] as const)("with no context and the files from %s, says where it reads", (origin, sentence) => {
+    clusters.contexts = [];
+    app.kubeconfigOrigin = origin;
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+  });
+
+  it("with no context, the clusters step says what to do and opens Preferences on the kubeconfig files", async () => {
+    clusters.contexts = [];
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    await fireEvent.click(screen.getByText("Continue"));
+    expect(screen.getByRole("heading", { name: "Your clusters" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Clusters" })).toBeNull();
+    expect(
+      screen.getByText("No clusters yet. Add a context to your kubeconfig, or pick another kubeconfig file in Preferences."),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Open Preferences" }));
+    expect(app.preferencesOpen).toBe(true);
+    expect(app.preferencesSection).toBe("kubeconfig");
+  });
+
+  it("with 14 contexts, lists five and says how many more there are", async () => {
+    clusters.contexts = contexts(14);
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    expect(screen.getByText("14 contexts found")).toBeInTheDocument();
+    await fireEvent.click(screen.getByText("Continue"));
+    const list = screen.getByRole("list", { name: "Clusters" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(5);
+    expect(screen.getByText("and 9 more")).toBeInTheDocument();
+  });
+
+  it("with five contexts or fewer, says nothing more", async () => {
+    clusters.contexts = contexts(5);
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    await fireEvent.click(screen.getByText("Continue"));
+    expect(within(screen.getByRole("list", { name: "Clusters" })).getAllByRole("listitem")).toHaveLength(5);
+    expect(screen.queryByText(/more$/)).toBeNull();
+  });
+
+  // #630 review: a kubeconfig that cannot be read is not "no context found".
+  it("with a kubeconfig that cannot be read, says so with the error and what to do", async () => {
+    clusters.contexts = [];
+    clusters.error = "failed to parse kubeconfig: did not find expected key at line 3";
+    app.kubeconfigOrigin = "default";
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    const dialog = screen.getByRole("dialog", { name: "Welcome to CubeLite" });
+    expect(within(dialog).getByText("Could not read the kubeconfig")).toBeInTheDocument();
+    expect(dialog.querySelector('[data-glyph="err"]')).not.toBeNull();
+    expect(within(dialog).getByText("failed to parse kubeconfig: did not find expected key at line 3")).toBeInTheDocument();
+    expect(within(dialog).queryByText("No kubeconfig context found")).toBeNull();
+    expect(dialog.querySelector(".text-success")).toBeNull();
+    await fireEvent.click(screen.getByText("Continue"));
+    expect(
+      screen.getByText("The kubeconfig could not be read. Fix the file, or pick other kubeconfig files in Preferences."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^No clusters yet/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Preferences" })).toBeInTheDocument();
+  });
+
+  it("with no kubeconfig file at all, says no context was found", () => {
+    clusters.contexts = [];
+    clusters.error = "kubeconfig file not found: /home/u/.kube/config";
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    expect(screen.getByText("No kubeconfig context found")).toBeInTheDocument();
+    expect(screen.queryByText("Could not read the kubeconfig")).toBeNull();
+  });
+
+  it("with a custom list that could not be loaded, shows the listed files, not ~/.kube/config", () => {
+    clusters.contexts = [];
+    app.kubeconfigOrigin = "custom";
+    app.kubeconfigPath = "";
+    settings.kubeconfigPaths.value = ["/home/u/a.yaml", "/home/u/b.yaml"];
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    const dialog = screen.getByRole("dialog", { name: "Welcome to CubeLite" });
+    expect(within(dialog).getByText("/home/u/a.yaml, /home/u/b.yaml")).toHaveAttribute("title", "/home/u/a.yaml, /home/u/b.yaml");
+    expect(within(dialog).queryByText(/~\/\.kube\/config$/)).toBeNull();
+  });
+
+  it("with no context, the clusters step has no line about the clusters' colours", async () => {
+    clusters.contexts = [];
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    await fireEvent.click(screen.getByText("Continue"));
+    expect(screen.queryByText(/stable identity color/)).toBeNull();
+  });
+
+  it("puts the focus on the step's heading when Open Preferences goes because contexts arrived", async () => {
+    clusters.contexts = [];
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    await fireEvent.click(screen.getByText("Continue"));
+    screen.getByRole("button", { name: "Open Preferences" }).focus();
+    clusters.contexts = contexts(2);
+    await tick();
+    await Promise.resolve();
+    expect(screen.queryByRole("button", { name: "Open Preferences" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Your clusters" })).toHaveFocus();
   });
 
   it("skip marks onboarding as seen", async () => {
