@@ -32,6 +32,7 @@
 				<li class="[overflow-wrap:anywhere]">
 					<span class="font-semibold text-text">{edit.name}</span>
 					{#if edit.scope}{edit.scope}{/if}
+					{#if edit.reason}<span class="block">{edit.reason}</span>{/if}
 				</li>
 			{/each}
 		</ul>

@@ -140,13 +140,6 @@ class ClustersStore {
   }
 
   /**
-   * Switch the active cluster (rail click / palette / ⌘1–5).
-   * Shows the connecting overlay (cancellable), resets namespace +
-   * selections, fail-fast probes the cluster (short-timeout client) and
-   * lands connected or unreachable. Calling it again while a switch is in
-   * flight preempts the previous one.
-   */
-  /**
    * A switch asked for by the user (the rail, the palette, Mod+1–5, All
    * Clusters). With edits in Preferences that it would drop, it asks first
    * (#747): the switch waits for Discard.
@@ -155,6 +148,13 @@ class ClustersStore {
     app.askBeforeSwitch(name, () => void this.switchCluster(name));
   }
 
+  /**
+   * Switch the active cluster (rail click / palette / ⌘1–5).
+   * Shows the connecting overlay (cancellable), resets namespace +
+   * selections, fail-fast probes the cluster (short-timeout client) and
+   * lands connected or unreachable. Calling it again while a switch is in
+   * flight preempts the previous one.
+   */
   async switchCluster(name: string): Promise<void> {
     if (app.connecting === name) return;
     const epoch = ++this.#switchEpoch;

@@ -155,3 +155,43 @@ test("environment names typed and refused: Esc in the field asks and keeps the t
   await expect(staging).toHaveValue("stg, prod");
   await expect(staging).toBeFocused();
 });
+
+test("environment names: clean text saves on Esc with no question; words left out ask", async ({ page }) => {
+  await boot(page);
+  const prefsButton = page.getByRole("button", { name: "Preferences" });
+  await prefsButton.click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await prefs.getByRole("button", { name: "Environment names" }).click();
+  const staging = prefs.getByRole("textbox", { name: "Staging" });
+  const before = await staging.inputValue();
+  await staging.fill(`${before}, stage9`);
+  await page.keyboard.press("Escape");
+  await expect(prefs).toHaveCount(0);
+  await expect(question(page)).toHaveCount(0);
+
+  await prefsButton.click();
+  await prefs.getByRole("button", { name: "Environment names" }).click();
+  await expect(staging).toHaveValue(`${before}, stage9`);
+  await staging.fill(`${before}, foo-bar`);
+  await page.keyboard.press("Escape");
+  await expect(question(page)).toBeVisible();
+  await expect(question(page).getByRole("list", { name: "Unsaved changes" })).toContainText(
+    'Left out "foo-bar": letters and digits only',
+  );
+  await question(page).getByRole("button", { name: "Keep editing" }).click();
+  await expect(staging).toHaveValue(`${before}, foo-bar`);
+  await expect(staging).toBeFocused();
+});
+
+test("Discard on a switch question: once the switch has ended the focus is back where it was", async ({ page }) => {
+  await boot(page);
+  await editElasticUrl(page);
+  const profileName = page.getByLabel("Profile name");
+  await profileName.fill("ops");
+  await expect(profileName).toBeFocused();
+  await page.keyboard.press("Control+Digit2");
+  await question(page).getByRole("button", { name: "Discard changes" }).click();
+  await expect(page.getByTestId("elastic-prefs")).toContainText("for staging");
+  await expect(page.getByTestId("connection-state")).toHaveText(/Connected|Unreachable/);
+  await expect(profileName).toBeFocused();
+});

@@ -87,6 +87,31 @@
 		fieldIn(form)?.focus({ preventScroll: true });
 	}
 
+	/**
+	 * Discard. A switch leaves Preferences open: once it has ended (its
+	 * connecting overlay gone), the focus goes back where it was, if that is
+	 * still in Preferences.
+	 */
+	function discard() {
+		const back = returnTo;
+		returnTo = null;
+		const switching = app.preferencesLeave?.switchTo != null;
+		app.discardPreferences();
+		if (switching) afterSwitch = back;
+	}
+
+	/** Where the focus goes once a switch Discard started has ended. */
+	let afterSwitch: HTMLElement | null = null;
+	$effect(() => {
+		if (app.connecting !== null || afterSwitch === null) return;
+		const back = afterSwitch;
+		afterSwitch = null;
+		// After the overlay has given the focus back on its own (in a microtask).
+		setTimeout(() => {
+			if (back.isConnected && content?.contains(back) && back.closest('[inert]') === null) back.focus();
+		}, 0);
+	});
+
 	/** The form's first text field, else its first stop: where typing goes on. */
 	function fieldIn(form: HTMLElement): HTMLElement | null {
 		if (form.matches('input, select, textarea')) return form;
@@ -540,6 +565,6 @@
 		edits={pending}
 		switchTo={app.preferencesLeave.switchTo}
 		onKeep={() => void keepEditing()}
-		onDiscard={() => app.discardPreferences()}
+		onDiscard={discard}
 	/>
 {/if}

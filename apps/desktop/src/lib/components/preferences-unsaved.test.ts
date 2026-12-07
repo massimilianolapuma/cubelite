@@ -24,6 +24,7 @@ vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(async () => "1.0.0") }
 vi.mock("mode-watcher", () => ({ setMode: vi.fn() }));
 
 import PreferencesModal from "./PreferencesModal.svelte";
+import ConnectingOverlay from "./ui/ConnectingOverlay.svelte";
 import { handleEscape } from "#lib/escape-key.ts";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
@@ -45,6 +46,7 @@ beforeEach(() => {
   app.onboardingOpen = false;
   app.preferencesLeave = null;
   app.preferencesOpen = true;
+  vi.mocked(setEnvironmentVariants).mockClear();
   clusters.contexts = [
     { name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true },
     { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
@@ -311,35 +313,80 @@ describe("review fixes", () => {
     expect(url).toHaveFocus();
   });
 
-  it("environment names typed and not yet left: Esc in the field asks", async () => {
-    render(PreferencesModal);
+  /** Environment names open, `text` typed in Staging, the focus still in the field. */
+  async function typeStaging(text: string) {
+    const view = render(PreferencesModal);
     await settle();
     await fireEvent.click(screen.getByRole("button", { name: "Environment names" }));
-    const staging = screen.getByRole("textbox", { name: "Staging" });
+    const staging = screen.getByRole("textbox", { name: "Staging" }) as HTMLInputElement;
     staging.focus();
     await fireEvent.focus(staging);
-    await fireEvent.input(staging, { target: { value: "stg, prod" } });
+    await fireEvent.input(staging, { target: { value: text } });
+    return { view, staging };
+  }
+
+  it("environment names typed and not yet left: a word of another environment asks, naming why", async () => {
+    const { staging } = await typeStaging("stg, prod");
     handleEscape(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     await settle();
     expect(app.preferencesOpen).toBe(true);
-    // The question took the focus, the field saved on blur and was refused: it stays named.
-    await screen.findByText('"prod" is already in Production');
-    expect(within(confirmation()!).getByRole("list", { name: "Unsaved changes" })).toHaveTextContent(
-      "Environment names for Staging",
-    );
+    const item = within(within(confirmation()!).getByRole("list", { name: "Unsaved changes" })).getByRole("listitem");
+    expect(item).toHaveTextContent("Environment names for Staging");
+    expect(item).toHaveTextContent('"prod" is already in Production');
+    // The question taking the focus does not save the field: the text waits for the answer.
+    expect(setEnvironmentVariants).not.toHaveBeenCalled();
+    expect(staging).toHaveValue("stg, prod");
   });
 
-  it("environment names the field saves as the question opens: Preferences then closes", async () => {
-    render(PreferencesModal);
-    await settle();
-    await fireEvent.click(screen.getByRole("button", { name: "Environment names" }));
-    const staging = screen.getByRole("textbox", { name: "Staging" });
-    staging.focus();
-    await fireEvent.focus(staging);
-    await fireEvent.input(staging, { target: { value: "stg, stage2" } });
+  it("environment names with words that would be left out ask, naming them, and save nothing", async () => {
+    const { staging } = await typeStaging("stg, foo-bar");
     handleEscape(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    await settle();
+    expect(app.preferencesOpen).toBe(true);
+    const item = within(within(confirmation()!).getByRole("list", { name: "Unsaved changes" })).getByRole("listitem");
+    expect(item).toHaveTextContent('Left out "foo-bar": letters and digits only');
+    expect(setEnvironmentVariants).not.toHaveBeenCalled();
+    await fireEvent.click(within(confirmation()!).getByRole("button", { name: "Keep editing" }));
+    await settle();
+    expect(staging).toHaveValue("stg, foo-bar");
+    expect(staging).toHaveFocus();
+  });
+
+  it("clean environment names: Esc in the field does not ask, and the text saves as Preferences closes", async () => {
+    vi.mocked(setEnvironmentVariants).mockClear();
+    const { view } = await typeStaging("stg, stage2");
+    handleEscape(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    expect(confirmation()).toBeNull();
+    expect(app.preferencesOpen).toBe(false);
+    // Preferences leaves the page (the app unmounts it): the field saves as leaving it does.
+    view.unmount();
     await vi.waitFor(() => expect(setEnvironmentVariants).toHaveBeenCalled());
-    await vi.waitFor(() => expect(app.preferencesOpen).toBe(false));
+    expect(vi.mocked(setEnvironmentVariants).mock.calls.at(-1)?.[0].staging).toEqual(["stg", "stage2"]);
+  });
+
+  it("Discard on a switch question gives the focus back where it was once the switch has ended", async () => {
+    const switchCluster = vi.spyOn(clusters, "switchCluster").mockImplementation(async (name) => {
+      app.connecting = name;
+      await settle();
+      app.connecting = null;
+    });
+    render(PreferencesModal);
+    render(ConnectingOverlay);
+    await settle();
+    const form = within(elasticForm());
+    await fireEvent.click(form.getByRole("radio", { name: "External" }));
+    await fireEvent.input(form.getByLabelText("Elasticsearch URL"), { target: { value: "https://es.example" } });
+    const profileName = screen.getByLabelText("Profile name");
+    profileName.focus();
+    clusters.requestSwitch("staging");
+    await settle();
+    await fireEvent.click(within(confirmation()!).getByRole("button", { name: "Discard changes" }));
+    await vi.waitFor(() => expect(switchCluster).toHaveBeenCalledWith("staging"));
+    await settle();
+    await settle();
+    expect(app.connecting).toBeNull();
+    expect(profileName).toHaveFocus();
+    switchCluster.mockRestore();
   });
 
   it("a cluster filter carried by Override is unsaved", async () => {

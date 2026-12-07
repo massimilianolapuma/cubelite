@@ -49,6 +49,8 @@ export interface UnsavedEdit {
   scope: string | null;
   /** The form: Keep editing scrolls to it and puts the focus back in it. */
   element: HTMLElement | null;
+  /** Why it would not save as it is, when that is not plain (a word refused); shown under it. */
+  reason?: string;
   /** The form reloads for the active context: a cluster switch drops the edit too. */
   followsContext?: boolean;
 }
