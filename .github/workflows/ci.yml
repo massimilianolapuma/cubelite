@@ -85,7 +85,23 @@ jobs:
       - name: Generate SvelteKit files
         run: pnpm --filter desktop exec svelte-kit sync
       - name: Unit tests
-        run: pnpm --filter desktop test
+        # The suite takes under a minute; a hang fails here, well inside the
+        # job's limit, instead of running until the job is cancelled (#755).
+        # verbose names every test with its file as it finishes, and
+        # hanging-process lists what keeps the process alive at the end, so
+        # the log points at a hang; it is also kept as an artifact.
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -o pipefail
+          pnpm --filter desktop exec vitest run --reporter=verbose --reporter=hanging-process 2>&1 | tee "$RUNNER_TEMP/unit-tests.log"
+      - name: Upload the unit test log
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-tests-log
+          path: ${{ runner.temp }}/unit-tests.log
+          retention-days: 7
       - name: Design token tests
         run: pnpm design:test
 
