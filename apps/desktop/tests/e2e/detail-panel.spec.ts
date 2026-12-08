@@ -204,6 +204,15 @@ async function reachLastAction(page: Page, { view, name, last, done }: (typeof L
     await page.mouse.move(x, 0, { steps: 8 });
     await page.mouse.up();
   }
+  // Measure the layout as it is drawn (#756). The panel learns its height from a
+  // ResizeObserver, which reports in the next frame, before that frame is painted:
+  // until then a panel already open when the log panel opened keeps its actions
+  // pinned below its body, which is left a sliver of 16 px. Too short to pin them,
+  // it then scrolls them with the content. A panel opened over the list also
+  // slides in from 30 px to the right: its action's box is read once it has landed.
+  await expect(panel.locator("footer")).toHaveAttribute("data-pinned", "false");
+  await panel.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)).then(() => null));
+
   // The log panel stays inside the window, and the detail panel keeps a body to scroll.
   const logsBox = (await logs.boundingBox())!;
   expect(logsBox.y + logsBox.height).toBeLessThanOrEqual(600);
