@@ -132,7 +132,13 @@ describe("refresh", () => {
     vi.mocked(listContexts).mockRejectedValue(new Error("no kubeconfig"));
     await clusters.refresh();
     expect(clusters.error).toBe("no kubeconfig");
+    // The files kubeconfig_sources resolved could not be read (#740).
+    expect(clusters.errorKind).toBe("unreadable");
     expect(clusterSettings.load).not.toHaveBeenCalled();
+    vi.mocked(listContexts).mockResolvedValue(contexts);
+    await clusters.refresh();
+    expect(clusters.error).toBeNull();
+    expect(clusters.errorKind).toBeNull();
   });
 
   it("loads the environment of every context, in rail order (#662)", async () => {
@@ -1046,6 +1052,20 @@ describe("a scale held in the debounce on a cluster switch (#682)", () => {
   });
 });
 
+/** kubeconfig_sources' typed errors (#740). */
+const missing = {
+  kind: "missing",
+  origin: "default",
+  spec: "/home/u/.kube/config",
+  message: "kubeconfig file not found: /home/u/.kube/config",
+} as const;
+const malformedEnv = {
+  kind: "unreadable",
+  origin: "env",
+  spec: "/home/u/bad.yaml",
+  message: "failed to parse kubeconfig: did not find expected key at line 3",
+} as const;
+
 describe("reloadKubeconfig", () => {
   beforeEach(() => {
     toasts.items = [];
@@ -1068,14 +1088,15 @@ describe("reloadKubeconfig", () => {
     expect(app.kubeconfigSources).toHaveLength(1);
     expect(app.kubeconfigOrigin).toBe("default");
     expect(listContexts).toHaveBeenCalledWith("/home/u/.kube/config");
-    expect(watchKubeconfig).toHaveBeenCalledWith(["/home/u/.kube/config"]);
+    // The backend resolves what to watch from the same list (#740).
+    expect(watchKubeconfig).toHaveBeenCalledWith(["/custom/a", "/custom/b"]);
   });
 
-  it("(re)starts the file watcher with the requested paths", async () => {
+  it("(re)starts the file watcher with the custom list", async () => {
     await clusters.reloadKubeconfig("startup");
     await clusters.reloadKubeconfig("preferences");
     expect(watchKubeconfig).toHaveBeenCalledTimes(2);
-    expect(watchKubeconfig).toHaveBeenLastCalledWith(["/home/u/.kube/config"]);
+    expect(watchKubeconfig).toHaveBeenLastCalledWith([]);
     await clusters.stopKubeconfigWatch();
     expect(unwatchKubeconfig).toHaveBeenCalledWith("kw1");
   });
@@ -1097,26 +1118,104 @@ describe("reloadKubeconfig", () => {
     load.mockRestore();
   });
 
-  it("falls back to the default path when no kubeconfig can be read", async () => {
+  // #740: with no kubeconfig at start, the error is the backend's, typed, with
+  // where it looked; the watch still starts, on the list's origin.
+  it("with no kubeconfig at start, keeps the missing error and its origin and still watches", async () => {
     settings.kubeconfigPaths.value = [];
-    vi.mocked(kubeconfigSources).mockRejectedValue(new Error("no kubeconfig"));
+    vi.mocked(kubeconfigSources).mockRejectedValue(missing);
     await expect(clusters.reloadKubeconfig("startup")).resolves.toBe(false);
     expect(app.kubeconfigPath).toBe("/home/u/.kube/config");
     expect(app.kubeconfigSources).toEqual([]);
     expect(app.kubeconfigOrigin).toBe("default");
+    expect(clusters.contexts).toEqual([]);
+    expect(clusters.error).toBe(missing.message);
+    expect(clusters.errorKind).toBe("missing");
+    expect(clusters.loaded).toBe(true);
+    expect(listContexts).not.toHaveBeenCalled();
+    expect(watchKubeconfig).toHaveBeenCalledWith([]);
   });
 
-  it("startup with a broken custom list toasts and leaves contexts empty", async () => {
+  // #740 comment: KUBECONFIG names a malformed file, ~/.kube/config does not exist.
+  it("with a malformed KUBECONFIG file at start, keeps the parse error and the env origin", async () => {
+    settings.kubeconfigPaths.value = [];
+    vi.mocked(kubeconfigSources).mockRejectedValue(malformedEnv);
+    await expect(clusters.reloadKubeconfig("startup")).resolves.toBe(false);
+    expect(app.kubeconfigOrigin).toBe("env");
+    expect(app.kubeconfigPath).toBe("/home/u/bad.yaml");
+    expect(clusters.error).toBe(malformedEnv.message);
+    expect(clusters.errorKind).toBe("unreadable");
+    expect(listContexts).not.toHaveBeenCalled();
+    expect(watchKubeconfig).toHaveBeenCalledWith([]);
+  });
+
+  // #740 comment: the onboarding reads clusters.error, not only a toast.
+  it("startup with a broken custom list toasts, records the error and watches the list", async () => {
     settings.kubeconfigPaths.value = ["/bad"];
     clusters.contexts = [];
-    vi.mocked(kubeconfigSources).mockRejectedValue(new Error("bad file"));
+    vi.mocked(kubeconfigSources).mockRejectedValue({
+      kind: "unreadable",
+      origin: "custom",
+      spec: "/bad",
+      message: "/bad is not a kubeconfig file",
+    });
     await expect(clusters.reloadKubeconfig("startup")).resolves.toBe(false);
     expect(app.kubeconfigOrigin).toBe("custom");
     expect(app.kubeconfigPath).toBe("");
     expect(clusters.contexts).toEqual([]);
-    expect(toasts.items.at(-1)?.message.startsWith("Could not load kubeconfig:")).toBe(true);
+    expect(clusters.error).toBe("/bad is not a kubeconfig file");
+    expect(clusters.errorKind).toBe("unreadable");
+    expect(toasts.items.at(-1)?.message).toBe("Could not load kubeconfig: /bad is not a kubeconfig file");
     expect(listContexts).not.toHaveBeenCalled();
-    expect(watchKubeconfig).not.toHaveBeenCalled();
+    expect(watchKubeconfig).toHaveBeenCalledWith(["/bad"]);
+  });
+
+  it("an untyped load failure reads as unreadable from the list's origin", async () => {
+    settings.kubeconfigPaths.value = [];
+    vi.mocked(kubeconfigSources).mockRejectedValue(new Error("ipc down"));
+    await clusters.reloadKubeconfig("startup");
+    expect(app.kubeconfigOrigin).toBe("default");
+    expect(clusters.error).toBe("ipc down");
+    expect(clusters.errorKind).toBe("unreadable");
+  });
+
+  // #740: the first ~/.kube/config, created while the app runs, loads its contexts.
+  it("a kubeconfig created after an empty start loads and becomes the active cluster", async () => {
+    settings.kubeconfigPaths.value = [];
+    app.activeCluster = null;
+    vi.mocked(kubeconfigSources).mockRejectedValueOnce(missing);
+    await clusters.reloadKubeconfig("startup");
+    const sw = vi.spyOn(clusters, "switchCluster").mockResolvedValue();
+    await expect(clusters.reloadKubeconfig("file-change")).resolves.toBe(true);
+    expect(clusters.contexts.map((c) => c.name)).toEqual(["prod"]);
+    expect(clusters.error).toBeNull();
+    expect(clusters.errorKind).toBeNull();
+    expect(app.kubeconfigPath).toBe("/home/u/.kube/config");
+    expect(sw).toHaveBeenCalledWith("prod");
+    expect(toasts.items.at(-1)?.message).toBe("Kubeconfig updated");
+    // The watch started at startup already covers ~/.kube.
+    expect(watchKubeconfig).toHaveBeenCalledTimes(1);
+    sw.mockRestore();
+  });
+
+  // #740: a file change that still loads nothing says why, as at startup.
+  it("a file change that fails with nothing loaded shows the new failure", async () => {
+    settings.kubeconfigPaths.value = [];
+    vi.mocked(kubeconfigSources).mockRejectedValueOnce(missing);
+    await clusters.reloadKubeconfig("startup");
+    toasts.items = [];
+    // ~/.kube appeared, still without a config: nothing new to say.
+    vi.mocked(kubeconfigSources).mockRejectedValueOnce(missing);
+    await expect(clusters.reloadKubeconfig("file-change")).resolves.toBe(false);
+    expect(clusters.errorKind).toBe("missing");
+    expect(toasts.items).toEqual([]);
+    // Then a config that does not parse.
+    const malformed = { ...malformedEnv, origin: "default", spec: "/home/u/.kube/config" } as const;
+    vi.mocked(kubeconfigSources).mockRejectedValueOnce(malformed);
+    await expect(clusters.reloadKubeconfig("file-change")).resolves.toBe(false);
+    expect(clusters.error).toBe(malformed.message);
+    expect(clusters.errorKind).toBe("unreadable");
+    expect(app.kubeconfigOrigin).toBe("default");
+    expect(toasts.items.at(-1)?.message).toBe(`Could not load kubeconfig: ${malformed.message}`);
   });
 
   it("file-change load failure keeps the active cluster and does not switch", async () => {

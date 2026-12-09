@@ -21,6 +21,8 @@ flate2 = "1"
 url = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2", "charset"] }
 # reqwest without a provider needs a process default: ring, as kube already uses.
+# rustls 0.23.48 deprecates ring's `default_provider` (no post-quantum key
+# exchange); the call that installs it allows the deprecation (#761).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # The line diff of two pod templates (#663); Apache-2.0, no dependencies.
 similar = "3"

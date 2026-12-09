@@ -1167,35 +1167,123 @@ pub struct KubeconfigSources {
     pub origin: KubeconfigOrigin,
 }
 
+/// Why the kubeconfig could not be loaded (#740): no listed file exists, or
+/// one exists and cannot be read as a kubeconfig. The webview reads this, not
+/// the message text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KubeconfigLoadErrorKind {
+    Missing,
+    Unreadable,
+}
+
+/// [`kubeconfig_sources`]'s error: the kind, the precedence level that chose
+/// the files, those files joined like `KUBECONFIG`, and the message.
+#[derive(Debug, Serialize)]
+pub struct KubeconfigLoadError {
+    pub kind: KubeconfigLoadErrorKind,
+    pub origin: KubeconfigOrigin,
+    pub spec: String,
+    pub message: String,
+}
+
+impl KubeconfigLoadErrorKind {
+    /// No file to read is `Missing`; anything else (invalid YAML, no access) is `Unreadable`.
+    pub fn of(error: &cubelite_core::KubeconfigError) -> Self {
+        match error {
+            cubelite_core::KubeconfigError::FileNotFound { .. } => Self::Missing,
+            cubelite_core::KubeconfigError::Io { source }
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Self::Missing
+            }
+            _ => Self::Unreadable,
+        }
+    }
+}
+
+/// `paths` joined with the platform separator, like `KUBECONFIG`.
+fn join_spec(paths: &[std::path::PathBuf]) -> String {
+    std::env::join_paths(paths)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| {
+            paths
+                .first()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        })
+}
+
+/// Resolve and load the kubeconfig list from a custom list, the value of
+/// `KUBECONFIG` and the home directory (spec §1.1 precedence). On failure the
+/// error keeps the origin and the files asked for, so the webview says where
+/// it looked and why nothing loaded (#740).
+pub fn resolve_kubeconfig_sources(
+    custom: Vec<std::path::PathBuf>,
+    kubeconfig_env: Option<String>,
+    home: Option<std::path::PathBuf>,
+) -> Result<KubeconfigSources, KubeconfigLoadError> {
+    let env_set = kubeconfig_env
+        .as_deref()
+        .is_some_and(|v| !cubelite_core::kubeconfig::split_kubeconfig_spec(v).is_empty());
+    let origin = select_kubeconfig_origin(!custom.is_empty(), env_set);
+    let requested = if custom.is_empty() {
+        cubelite_core::kubeconfig::kubeconfig_paths(kubeconfig_env.as_deref(), home.as_deref())
+            .map_err(|e| KubeconfigLoadError {
+                kind: KubeconfigLoadErrorKind::of(&e),
+                origin,
+                spec: String::new(),
+                message: e.to_string(),
+            })?
+    } else {
+        custom
+    };
+    let fail = |kind, message| KubeconfigLoadError {
+        kind,
+        origin,
+        spec: join_spec(&requested),
+        message,
+    };
+    if origin == KubeconfigOrigin::Custom {
+        if let Some(bad) = first_non_kubeconfig(&requested) {
+            return Err(fail(
+                KubeconfigLoadErrorKind::Unreadable,
+                format!(
+                    "{} is not a kubeconfig file (expected a YAML document with `kind: Config` or kubeconfig clusters, contexts or users)",
+                    bad.display()
+                ),
+            ));
+        }
+    }
+    let cfg = cubelite_core::KubeConfig::load_from_paths(&requested)
+        .map_err(|e| fail(KubeconfigLoadErrorKind::of(&e), e.to_string()))?;
+    Ok(KubeconfigSources {
+        spec: cfg.resolved_spec(),
+        sources: cfg.sources(),
+        origin,
+    })
+}
+
 /// Describe the kubeconfig files in use. A non-empty `custom_paths` replaces
 /// `KUBECONFIG` / `~/.kube` resolution entirely (spec §1.1).
 #[tauri::command]
 pub async fn kubeconfig_sources(
     custom_paths: Option<Vec<String>>,
-) -> Result<KubeconfigSources, String> {
+) -> Result<KubeconfigSources, KubeconfigLoadError> {
     let custom = clean_custom_paths(custom_paths.unwrap_or_default());
+    let custom_non_empty = !custom.is_empty();
     tokio::task::spawn_blocking(move || {
-        let origin = select_kubeconfig_origin(!custom.is_empty(), kubeconfig_env_is_set());
-        if let Some(bad) = first_non_kubeconfig(&custom) {
-            return Err(format!(
-                "{} is not a kubeconfig file (expected a YAML document with `kind: Config` or kubeconfig clusters, contexts or users)",
-                bad.display()
-            ));
-        }
-        let cfg = if custom.is_empty() {
-            cubelite_core::KubeConfig::load()
-        } else {
-            cubelite_core::KubeConfig::load_from_paths(&custom)
-        }
-        .map_err(|e| e.to_string())?;
-        Ok(KubeconfigSources {
-            spec: cfg.resolved_spec(),
-            sources: cfg.sources(),
-            origin,
-        })
+        resolve_kubeconfig_sources(custom, std::env::var("KUBECONFIG").ok(), dirs::home_dir())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .unwrap_or_else(|e| {
+        Err(KubeconfigLoadError {
+            kind: KubeconfigLoadErrorKind::Unreadable,
+            origin: select_kubeconfig_origin(custom_non_empty, kubeconfig_env_is_set()),
+            spec: String::new(),
+            message: e.to_string(),
+        })
+    })
 }
 
 /// List all contexts from the kubeconfig (`kubeconfig_path` = the resolved
@@ -1392,6 +1480,114 @@ mod kubeconfig_origin_tests {
         assert_eq!(
             first_non_kubeconfig(&[good, missing, blob.clone()]),
             Some(blob.as_path())
+        );
+    }
+
+    const VALID: &str = "apiVersion: v1\nkind: Config\ncontexts:\n  - name: a\n    context: {}\n";
+
+    /// #740: KUBECONFIG names a malformed file and ~/.kube/config does not
+    /// exist. The parse error and the env origin come back, not a missing
+    /// default file.
+    #[test]
+    fn a_malformed_kubeconfig_env_file_keeps_its_error_and_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let bad = home.path().join("bad.yaml");
+        std::fs::write(&bad, "contexts: [\n").unwrap();
+        let err = resolve_kubeconfig_sources(
+            Vec::new(),
+            Some(bad.display().to_string()),
+            Some(home.path().to_path_buf()),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, KubeconfigLoadErrorKind::Unreadable);
+        assert_eq!(err.origin, KubeconfigOrigin::Env);
+        assert_eq!(err.spec, bad.display().to_string());
+        assert!(
+            err.message.starts_with("failed to parse kubeconfig"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn no_kubeconfig_at_all_is_missing_from_the_default_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let err = resolve_kubeconfig_sources(Vec::new(), None, Some(home.path().to_path_buf()))
+            .unwrap_err();
+        assert_eq!(err.kind, KubeconfigLoadErrorKind::Missing);
+        assert_eq!(err.origin, KubeconfigOrigin::Default);
+        assert_eq!(
+            err.spec,
+            home.path()
+                .join(".kube")
+                .join("config")
+                .display()
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn a_kubeconfig_env_naming_no_existing_file_is_missing_from_env() {
+        let home = tempfile::tempdir().unwrap();
+        let gone = home.path().join("gone.yaml");
+        let err = resolve_kubeconfig_sources(
+            Vec::new(),
+            Some(gone.display().to_string()),
+            Some(home.path().to_path_buf()),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, KubeconfigLoadErrorKind::Missing);
+        assert_eq!(err.origin, KubeconfigOrigin::Env);
+    }
+
+    #[test]
+    fn a_custom_file_that_is_no_kubeconfig_is_unreadable_from_custom() {
+        let home = tempfile::tempdir().unwrap();
+        let blob = home.path().join("blob.json");
+        std::fs::write(&blob, "{\"name\": \"x\"}\n").unwrap();
+        let err =
+            resolve_kubeconfig_sources(vec![blob.clone()], None, Some(home.path().to_path_buf()))
+                .unwrap_err();
+        assert_eq!(err.kind, KubeconfigLoadErrorKind::Unreadable);
+        assert_eq!(err.origin, KubeconfigOrigin::Custom);
+        assert_eq!(err.spec, blob.display().to_string());
+        assert!(
+            err.message.contains("is not a kubeconfig file"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn the_default_kubeconfig_loads_with_the_default_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let kube = home.path().join(".kube");
+        std::fs::create_dir(&kube).unwrap();
+        std::fs::write(kube.join("config"), VALID).unwrap();
+        let ok =
+            resolve_kubeconfig_sources(Vec::new(), None, Some(home.path().to_path_buf())).unwrap();
+        assert_eq!(ok.origin, KubeconfigOrigin::Default);
+        assert_eq!(ok.spec, kube.join("config").display().to_string());
+        assert_eq!(ok.sources.len(), 1);
+    }
+
+    /// #740: the webview reads the error's kind, never its text.
+    #[test]
+    fn the_load_error_matches_its_typescript_type() {
+        use crate::commands::ts_parity::{keys, names, ts_fields, ts_union};
+        let err = KubeconfigLoadError {
+            kind: KubeconfigLoadErrorKind::Missing,
+            origin: KubeconfigOrigin::Default,
+            spec: String::new(),
+            message: String::new(),
+        };
+        assert_eq!(keys(&err), ts_fields("KubeconfigLoadError"));
+        assert_eq!(
+            names(&[
+                KubeconfigLoadErrorKind::Missing,
+                KubeconfigLoadErrorKind::Unreadable
+            ]),
+            ts_union("KubeconfigLoadErrorKind")
         );
     }
 

@@ -1157,7 +1157,10 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     // opens. The walk starts from there: the field has no ring of its own (the
     // highlighted row carries it), so a Tab pressed before the focus arrives
     // would land on the field and count it (#641).
-    await expect(page.getByTestId("command-palette").locator("input")).toBeFocused();
+    const field = page.getByTestId("command-palette").locator("input");
+    await expect(field).toBeFocused();
+    // Tab goes round inside the palette (#629): the walk ends back on the field.
+    await field.evaluate((el) => (el.dataset.walked = "true"));
     await ringsIn(page, '[data-testid="command-palette"]', "palette", 1, 10);
     await page.keyboard.press("Escape");
 

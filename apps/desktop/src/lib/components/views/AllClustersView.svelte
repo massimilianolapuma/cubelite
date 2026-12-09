@@ -47,7 +47,7 @@
 			app.navigate('overview');
 			return;
 		}
-		void clusters.switchCluster(name);
+		clusters.requestSwitch(name);
 	}
 
 	// Online is a warning only when a cluster is known to be down: one that has
@@ -85,7 +85,8 @@
 				<div class="h-40 rounded-lg bg-surface-container-high motion-safe:animate-pulse"></div>
 			{/each}
 		</div>
-	{:else if clusters.contexts.length === 0 && clusters.error}
+	{:else if clusters.contexts.length === 0 && clusters.error && clusters.errorKind !== 'missing'}
+		<!-- A kubeconfig that cannot be read is an error; no file at all is "no clusters" (#740). -->
 		<div class="card flex flex-col items-start gap-3 rounded-lg bg-error-container p-4 text-on-error-container" role="alert">
 			<h2 class="type-title flex items-center gap-2">
 				<StatusGlyph state="err" />

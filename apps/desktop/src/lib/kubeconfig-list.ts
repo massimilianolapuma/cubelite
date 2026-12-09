@@ -1,4 +1,4 @@
-import type { KubeconfigOrigin, KubeconfigSource } from "#lib/tauri.ts";
+import type { KubeconfigLoadError, KubeconfigOrigin, KubeconfigSource } from "#lib/tauri.ts";
 
 /** Append `added` to `current`: trimmed, non-blank, deduplicated, order kept. */
 export function addPaths(current: string[], added: readonly string[]): string[] {
@@ -17,6 +17,25 @@ export function removePath(current: string[], path: string): string[] {
 /** The macOS "seed then edit" rule: an empty custom list starts from the resolved files. */
 export function seedIfEmpty(custom: string[], resolved: readonly string[]): string[] {
   return custom.length > 0 ? custom : [...resolved];
+}
+
+const LOAD_ERROR_KINDS: readonly unknown[] = ["missing", "unreadable"];
+const ORIGINS: readonly unknown[] = ["custom", "env", "default"];
+
+/**
+ * `kubeconfig_sources`' typed error (#740), matched on its fields, never on
+ * the text: `kind` "missing" is "no context found" (#630), "unreadable" a file
+ * that cannot be read.
+ */
+export function isKubeconfigLoadError(e: unknown): e is KubeconfigLoadError {
+  if (typeof e !== "object" || e === null) return false;
+  const { kind, origin, spec, message } = e as Record<string, unknown>;
+  return (
+    LOAD_ERROR_KINDS.includes(kind) &&
+    ORIGINS.includes(origin) &&
+    typeof spec === "string" &&
+    typeof message === "string"
+  );
 }
 
 export function originLabel(origin: KubeconfigOrigin): string {

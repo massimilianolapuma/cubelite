@@ -308,6 +308,19 @@ export type KubeconfigSources = {
   origin: KubeconfigOrigin;
 };
 
+/** Why no kubeconfig loaded: no listed file exists, or one cannot be read as a kubeconfig. */
+export type KubeconfigLoadErrorKind = "missing" | "unreadable";
+
+/** `kubeconfig_sources`' error (#740): told apart by `kind`, never by the text. */
+export type KubeconfigLoadError = {
+  kind: KubeconfigLoadErrorKind;
+  /** The precedence level that chose the files. */
+  origin: KubeconfigOrigin;
+  /** The files looked for, joined like KUBECONFIG; empty when none could be named. */
+  spec: string;
+  message: string;
+};
+
 export type ServiceInfo = {
   name: string;
   namespace: string;
@@ -427,7 +440,7 @@ export type EnvExport = {
 
 // --- Invoke wrappers ---
 
-/** Resolve the kubeconfig list; a non-empty `customPaths` replaces KUBECONFIG. */
+/** Resolve the kubeconfig list; a non-empty `customPaths` replaces KUBECONFIG. Rejects with a `KubeconfigLoadError`. */
 export function kubeconfigSources(customPaths: string[] = []): Promise<KubeconfigSources> {
   return invoke<KubeconfigSources>("kubeconfig_sources", { customPaths });
 }
@@ -1589,8 +1602,13 @@ export function unwatchResources(watchId: string): Promise<void> {
 export const KUBECONFIG_CHANGED = "kubeconfig-changed";
 export type KubeconfigChanged = { paths: string[] };
 
-export function watchKubeconfig(paths: string[]): Promise<string> {
-  return invoke<string>("watch_kubeconfig", { paths });
+/**
+ * Watch the kubeconfig files `customPaths` resolves to, as `kubeconfigSources`
+ * resolves them (the custom list, KUBECONFIG, or all of ~/.kube), whether
+ * they load or not (#740).
+ */
+export function watchKubeconfig(customPaths: string[]): Promise<string> {
+  return invoke<string>("watch_kubeconfig", { customPaths });
 }
 
 export function unwatchKubeconfig(watchId: string): Promise<void> {

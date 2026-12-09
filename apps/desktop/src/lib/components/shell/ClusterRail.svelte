@@ -20,7 +20,7 @@
 			if (app.view === 'dashboard') app.navigate('overview');
 			return;
 		}
-		void clusters.switchCluster(name);
+		clusters.requestSwitch(name);
 	}
 
 	/** "Read-only", "Writable for 12 min", or null for a writable cluster (#662). */

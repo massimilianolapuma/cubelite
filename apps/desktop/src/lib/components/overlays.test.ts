@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, fireEvent, within } from "@testing-library/svelte";
 import { tick } from "svelte";
@@ -35,6 +35,8 @@ import Toaster from "./ui/Toaster.svelte";
 import DeletePodDialog from "./DeletePodDialog.svelte";
 import PreferencesModal from "./PreferencesModal.svelte";
 import OnboardingModal from "./OnboardingModal.svelte";
+import ConnectingOverlay from "./ui/ConnectingOverlay.svelte";
+import { TOP_Z, overlayZ } from "#lib/overlay-z.ts";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
 import { settings } from "#lib/stores/settings.svelte.ts";
@@ -77,6 +79,8 @@ beforeEach(() => {
     { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
   ];
   clusters.identityColors = { prod: "blue", staging: "magenta" };
+  clusters.error = null;
+  clusters.errorKind = null;
 });
 
 describe("Toaster", () => {
@@ -360,6 +364,29 @@ describe("PreferencesModal", () => {
       expect(scrolled).toHaveLength(1);
       expect(scrolled[0].firstElementChild).toBe(screen.getByTestId("prometheus-prefs"));
       expect(scrolled[0].contains(screen.getByTestId("elastic-prefs"))).toBe(false);
+      view.unmount();
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
+  // #629: Integrations settings chosen in the palette over an open Preferences.
+  it("goes to a section asked for while it is open", async () => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      app.openPreferences();
+      const view = render(PreferencesModal);
+      await tick();
+      expect(scrolled).toEqual([]);
+
+      app.openPreferences("integrations");
+      await tick();
+      await tick();
+      expect(scrolled).toEqual([screen.getByRole("region", { name: "Integrations" })]);
+      expect(app.preferencesSection).toBeNull();
       view.unmount();
     } finally {
       delete (Element.prototype as Partial<Element>).scrollIntoView;
@@ -675,11 +702,194 @@ describe("OnboardingModal", () => {
     expect(screen.getByRole("heading", { name: "Keyboard first" })).toHaveFocus();
   });
 
+  // #630: no context at all, or more than the five the list shows.
+  const contexts = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      name: `ctx-${i + 1}`,
+      cluster_server: `https://ctx-${i + 1}:6443`,
+      namespace: "default",
+      is_active: i === 0,
+    }));
+
+  it("with no context, says none was found and where CubeLite reads, with no success mark", async () => {
+    clusters.contexts = [];
+    app.kubeconfigOrigin = "default";
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    const dialog = screen.getByRole("dialog", { name: "Welcome to CubeLite" });
+    expect(within(dialog).queryByText(/\d+ contexts? found/)).toBeNull();
+    expect(within(dialog).getByText("No kubeconfig context found")).toBeInTheDocument();
+    // A warning, by its shape and its word, never the success check.
+    expect(dialog.querySelector('[data-glyph="warn"]')).not.toBeNull();
+    expect(dialog.querySelector(".text-success")).toBeNull();
+    expect(
+      within(dialog).getByText(
+        "CubeLite reads the files in KUBECONFIG when it is set, otherwise ~/.kube/config and the other kubeconfig files in ~/.kube.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["env", "CubeLite reads the files listed in KUBECONFIG."],
+    ["custom", "CubeLite reads the files listed in Preferences, in place of KUBECONFIG and ~/.kube."],
+  ] as const)("with no context and the files from %s, says where it reads", (origin, sentence) => {
+    clusters.contexts = [];
+    app.kubeconfigOrigin = origin;
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+  });
+
+  it("with no context, the clusters step says what to do and opens Preferences on the kubeconfig files", async () => {
+    clusters.contexts = [];
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    await fireEvent.click(screen.getByText("Continue"));
+    expect(screen.getByRole("heading", { name: "Your clusters" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Clusters" })).toBeNull();
+    expect(
+      screen.getByText("No clusters yet. Add a context to your kubeconfig, or pick another kubeconfig file in Preferences."),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Open Preferences" }));
+    expect(app.preferencesOpen).toBe(true);
+    expect(app.preferencesSection).toBe("kubeconfig");
+  });
+
+  it("with 14 contexts, lists five and says how many more there are", async () => {
+    clusters.contexts = contexts(14);
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    expect(screen.getByText("14 contexts found")).toBeInTheDocument();
+    await fireEvent.click(screen.getByText("Continue"));
+    const list = screen.getByRole("list", { name: "Clusters" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(5);
+    expect(screen.getByText("and 9 more")).toBeInTheDocument();
+  });
+
+  it("with five contexts or fewer, says nothing more", async () => {
+    clusters.contexts = contexts(5);
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    await fireEvent.click(screen.getByText("Continue"));
+    expect(within(screen.getByRole("list", { name: "Clusters" })).getAllByRole("listitem")).toHaveLength(5);
+    expect(screen.queryByText(/more$/)).toBeNull();
+  });
+
+  // #630 review: a kubeconfig that cannot be read is not "no context found".
+  it("with a kubeconfig that cannot be read, says so with the error and what to do", async () => {
+    clusters.contexts = [];
+    clusters.error = "failed to parse kubeconfig: did not find expected key at line 3";
+    clusters.errorKind = "unreadable";
+    app.kubeconfigOrigin = "default";
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    const dialog = screen.getByRole("dialog", { name: "Welcome to CubeLite" });
+    expect(within(dialog).getByText("Could not read the kubeconfig")).toBeInTheDocument();
+    expect(dialog.querySelector('[data-glyph="err"]')).not.toBeNull();
+    expect(within(dialog).getByText("failed to parse kubeconfig: did not find expected key at line 3")).toBeInTheDocument();
+    expect(within(dialog).queryByText("No kubeconfig context found")).toBeNull();
+    expect(dialog.querySelector(".text-success")).toBeNull();
+    await fireEvent.click(screen.getByText("Continue"));
+    expect(
+      screen.getByText("The kubeconfig could not be read. Fix the file, or pick other kubeconfig files in Preferences."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^No clusters yet/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Preferences" })).toBeInTheDocument();
+  });
+
+  // #740: told by the error's kind, whatever its words.
+  it("with no kubeconfig file at all, says no context was found", () => {
+    clusters.contexts = [];
+    clusters.error = "no kubeconfig here";
+    clusters.errorKind = "missing";
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    expect(screen.getByText("No kubeconfig context found")).toBeInTheDocument();
+    expect(screen.queryByText("Could not read the kubeconfig")).toBeNull();
+  });
+
+  it("with a custom list that could not be loaded, shows the listed files, not ~/.kube/config", () => {
+    clusters.contexts = [];
+    app.kubeconfigOrigin = "custom";
+    app.kubeconfigPath = "";
+    settings.kubeconfigPaths.value = ["/home/u/a.yaml", "/home/u/b.yaml"];
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    const dialog = screen.getByRole("dialog", { name: "Welcome to CubeLite" });
+    expect(within(dialog).getByText("/home/u/a.yaml, /home/u/b.yaml")).toHaveAttribute("title", "/home/u/a.yaml, /home/u/b.yaml");
+    expect(within(dialog).queryByText(/~\/\.kube\/config$/)).toBeNull();
+  });
+
+  it("with no context, the clusters step has no line about the clusters' colours", async () => {
+    clusters.contexts = [];
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    await fireEvent.click(screen.getByText("Continue"));
+    expect(screen.queryByText(/stable identity color/)).toBeNull();
+  });
+
+  it("puts the focus on the step's heading when Open Preferences goes because contexts arrived", async () => {
+    clusters.contexts = [];
+    app.onboardingOpen = true;
+    render(OnboardingModal);
+    await fireEvent.click(screen.getByText("Continue"));
+    screen.getByRole("button", { name: "Open Preferences" }).focus();
+    clusters.contexts = contexts(2);
+    await tick();
+    await Promise.resolve();
+    expect(screen.queryByRole("button", { name: "Open Preferences" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Your clusters" })).toHaveFocus();
+  });
+
   it("skip marks onboarding as seen", async () => {
     app.onboardingOpen = true;
     render(OnboardingModal);
     await fireEvent.click(screen.getByText("Skip"));
     expect(settings.onboardingSeen.value).toBe(true);
     expect(app.onboardingOpen).toBe(false);
+  });
+});
+
+// #629: Esc cancels a switch before it closes any overlay, so the connecting
+// overlay is the topmost layer, whatever is open under it.
+describe("ConnectingOverlay", () => {
+  afterEach(() => {
+    app.connecting = null;
+  });
+
+  it("is drawn above every overlay, however deep they stack", async () => {
+    app.connecting = "staging";
+    render(ConnectingOverlay);
+    await tick();
+    const overlay = screen.getByRole("status");
+    expect(overlay).toHaveClass(`z-${TOP_Z}`);
+    expect(overlayZ(1000).card).toBeLessThan(TOP_Z);
+    expect(overlayZ(1000).backdrop).toBeLessThan(TOP_Z);
+  });
+
+  it("holds the keyboard over an open dialog, its Cancel live, and gives it back when the switch ends", async () => {
+    render(DeletePodDialog, { props: { pod, cluster: "prod", onCancel: vi.fn(), onConfirm: vi.fn() } });
+    await tick();
+    const dialog = screen.getByRole("dialog", { name: "Delete Pod" });
+    const cancelDelete = within(dialog).getByRole("button", { name: "Cancel" });
+    cancelDelete.focus();
+
+    render(ConnectingOverlay);
+    app.connecting = "staging";
+    await tick();
+    const overlay = screen.getByRole("status");
+    expect(dialog.closest("[inert]")).not.toBeNull();
+    expect(overlay.closest("[inert]")).toBeNull();
+    // The focus leaves the dialog's control, which would still take Enter or Space.
+    await Promise.resolve();
+    expect(overlay.contains(document.activeElement)).toBe(true);
+    // On the overlay itself, not on its Cancel: no ring shows for a moment.
+    expect(within(overlay).getByRole("button", { name: "Cancel" })).not.toHaveFocus();
+
+    app.connecting = null;
+    await tick();
+    await Promise.resolve();
+    expect(dialog.closest("[inert]")).toBeNull();
+    expect(cancelDelete).toHaveFocus();
   });
 });

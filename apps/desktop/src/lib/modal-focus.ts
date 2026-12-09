@@ -11,8 +11,10 @@
  * closes. Inert alone would let Tab leave the last control for the browser's
  * own UI, so Tab and Shift+Tab also wrap at the dialog's edges.
  *
- * What opened later than the dialog (the command palette, a select's list
- * portaled to `<body>`) is not made inert, and keeps its own focus handling.
+ * The command palette is a layer of its own (#629): opened over a dialog, it
+ * holds the keyboard and the dialog is inert until it closes. What else opened
+ * later than the dialog (a select's list portaled to `<body>`) is not made
+ * inert, and keeps its own focus handling.
  *
  * The toasts (`data-modal-keep`) are not made inert either: they report what the
  * dialog just did, inert would silence their live region for a screen reader,
@@ -30,6 +32,8 @@ interface Layer {
   dialog: HTMLElement;
   /** Live beside the dialog: its backdrop, which closes it on a click. */
   keep: readonly Element[];
+  /** Where focus goes in the dialog when nothing in it has it (its title). */
+  initial: () => HTMLElement | null;
 }
 
 /** The open dialogs, innermost last. */
@@ -93,8 +97,8 @@ function onKeydown(event: KeyboardEvent): void {
   const { dialog } = top;
   const active = document.activeElement;
   const inside = active instanceof HTMLElement && dialog.contains(active);
-  // Focus in something that opened over the dialog (the palette, a select's
-  // list): that keeps its own handling. On nothing at all: back into the dialog.
+  // Focus in something that opened over the dialog (a select's list): that
+  // keeps its own handling. On nothing at all: back into the dialog.
   if (!inside && active !== null && active !== document.body && active.closest("[inert]") === null) return;
 
   const stops = tabbables(dialog);
@@ -124,12 +128,15 @@ function onKeydown(event: KeyboardEvent): void {
  *   the dialog took it already (a dialog's own choice, as Cancel of a confirmation).
  * - `opener` is where focus goes back on close, if it is still in the page and
  *   focus has not been put somewhere else meanwhile (by the dialog's owner).
+ *   An opener that has left the page meanwhile (a button its dialog swapped for
+ *   other content, #630) hands the focus to the dialog still open underneath,
+ *   at its `initial` target, rather than to `<body>`.
  */
 export function holdFocus(
   dialog: HTMLElement,
   options: { opener: HTMLElement | null; initial: () => HTMLElement | null; keep?: readonly Element[] },
 ): () => void {
-  const layer: Layer = { dialog, keep: options.keep ?? [] };
+  const layer: Layer = { dialog, keep: options.keep ?? [], initial: options.initial };
   layers.push(layer);
   if (layers.length === 1) document.addEventListener("keydown", onKeydown);
   applyInert();
@@ -155,8 +162,14 @@ export function holdFocus(
     queueMicrotask(() => {
       const active = document.activeElement;
       const lost = active === null || active === document.body || !active.isConnected || dialog.contains(active);
-      if (!lost || opener === null || !opener.isConnected || opener.closest("[inert]") !== null) return;
-      opener.focus({ preventScroll: true });
+      if (!lost) return;
+      if (opener !== null && opener.isConnected && opener.closest("[inert]") === null) {
+        opener.focus({ preventScroll: true });
+        return;
+      }
+      const below = layers.at(-1);
+      if (below === undefined || !below.dialog.isConnected) return;
+      below.initial()?.focus({ preventScroll: true });
     });
   };
 }

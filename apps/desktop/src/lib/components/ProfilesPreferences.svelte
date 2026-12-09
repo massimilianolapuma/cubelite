@@ -8,7 +8,7 @@
 	import { tick } from 'svelte';
 	import SegmentedControl from '#lib/components/ui/SegmentedControl.svelte';
 	import { NAME_MAX, type BuiltInId } from '#lib/profiles.ts';
-	import type { View } from '#lib/stores/app.svelte.ts';
+	import { app, type View } from '#lib/stores/app.svelte.ts';
 	import { navigation } from '#lib/stores/navigation.svelte.ts';
 	import { profiles } from '#lib/stores/profiles.svelte.ts';
 	import { isMac } from '#lib/platform.ts';
@@ -88,6 +88,26 @@
 		}
 	}
 
+	// A name typed and not created or not confirmed: closing Preferences asks first (#747).
+	let newNameField = $state<HTMLElement | null>(null);
+	$effect(() => {
+		const offRename = app.trackUnsaved(() => {
+			const profile = profiles.list.find((p) => p.id === renaming);
+			if (!profile || draft.trim() === profile.name) return null;
+			const field = root?.querySelector<HTMLElement>('[data-rename-field]') ?? root;
+			return { name: 'New name', scope: `for ${profile.name}`, element: field };
+		});
+		const offCreate = app.trackUnsaved(() =>
+			newName.trim() === ''
+				? null
+				: { name: 'New profile', scope: `named ${newName.trim()}`, element: newNameField }
+		);
+		return () => {
+			offRename();
+			offCreate();
+		};
+	});
+
 	// Icon-only buttons are discs (Tonal §7); a disabled one fades to 45 %. No
 	// enlarged hit area: the rows touch, and a 28 px target would reach into the
 	// row above and take its clicks. 24 px meets the WCAG 2.2 minimum.
@@ -106,6 +126,7 @@
 							<input
 								type="text"
 								bind:value={draft}
+								data-rename-field
 								aria-label="New name for {profile.name}"
 								maxlength={NAME_MAX}
 								{@attach focusOnMount}
@@ -241,6 +262,7 @@
 			<div class="flex flex-wrap items-center gap-2">
 				<input
 					type="text"
+					bind:this={newNameField}
 					bind:value={newName}
 					aria-label="Profile name"
 					placeholder="Name"

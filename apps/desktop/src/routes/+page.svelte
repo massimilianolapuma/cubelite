@@ -22,6 +22,7 @@
 	import { beginWindowDrag } from '#lib/window-drag.ts';
 	import { KUBECONFIG_CHANGED } from '#lib/tauri.ts';
 	import { matchShortcut } from '#lib/keyboard.ts';
+	import { handleEscape } from '#lib/escape-key.ts';
 	import { profiles } from '#lib/stores/profiles.svelte.ts';
 	import { isMac } from '#lib/platform.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
@@ -125,18 +126,8 @@
 
 	function onKeydown(event: KeyboardEvent) {
 		if (logWindowKey) return;
-		if (event.key === 'Escape') {
-			// The connecting overlay sits above everything else; Esc cancels the switch.
-			if (app.connecting !== null) {
-				event.preventDefault();
-				void clusters.cancelSwitch();
-				return;
-			}
-			if (app.closeTopOverlay()) {
-				event.preventDefault();
-				return;
-			}
-		}
+		// An open menu has taken Esc already; else the switch or the topmost overlay (#635).
+		if (event.key === 'Escape' && handleEscape(event)) return;
 		const action = matchShortcut(event, isMac);
 		if (!action) return;
 		// log-panel/log-search are no-ops while the panel is closed — only
@@ -150,16 +141,23 @@
 			return;
 		}
 		event.preventDefault();
+		// While a switch connects, its overlay is the topmost layer: nothing opens over it.
+		if (app.connecting !== null && (action.type === 'palette' || action.type === 'preferences')) return;
+		// The palette is the topmost overlay (#629): what a shortcut opens closes it
+		// first, as the palette's own Preferences and cluster rows do, or it would
+		// stay open, hidden and holding the keyboard, under what was opened.
 		if (action.type === 'palette') {
 			app.paletteOpen = !app.paletteOpen;
 		} else if (action.type === 'preferences') {
+			app.paletteOpen = false;
 			app.preferencesOpen = true;
 		} else if (action.type === 'switch-profile') {
 			profiles.activateIndex(action.index);
 		} else {
 			const target = clusters.contexts[action.index];
 			if (target && target.name !== app.activeCluster) {
-				void clusters.switchCluster(target.name);
+				app.paletteOpen = false;
+				clusters.requestSwitch(target.name);
 			}
 		}
 	}
@@ -219,8 +217,13 @@
 		<!-- The content card and the detail panel (Tonal §5). The panel renders into
 		     the host beside the card: docked it is a card of its own there, and when this
 		     row is narrower than 1000 px it lies over the card instead. The row's width is
-		     what decides, so the rule follows the sidebar and the rail, not the window. -->
-		<div class="relative flex min-h-0 min-w-0 flex-1" bind:clientWidth={layout.contentWidth}>
+		     what decides, so the rule follows the sidebar and the rail, not the window.
+		     Height: the row fills what the column leaves. Short of room (a small window,
+		     the log panel open, banners above), the log panel gives way first, down to
+		     its own minimum, while the row keeps its 14 rem basis; then the row gives way,
+		     down to 10 rem: still the panel's heading and a body that scrolls to its
+		     actions (#637). The column never runs past the window. -->
+		<div class="relative flex min-h-40 min-w-0 grow basis-56" bind:clientWidth={layout.contentWidth}>
 			<main class="card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-surface-container">
 				<div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					{#if app.view !== 'dashboard' && clusters.connectionState === 'unreachable'}

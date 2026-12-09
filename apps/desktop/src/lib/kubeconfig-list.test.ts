@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   addPaths,
+  isKubeconfigLoadError,
   originLabel,
   redefinedEntries,
   removePath,
@@ -8,6 +9,18 @@ import {
 } from "#lib/kubeconfig-list.ts";
 
 describe("kubeconfig-list", () => {
+  // #740: a missing kubeconfig is told from an unreadable one by the error's kind, not its text.
+  it("isKubeconfigLoadError recognises kubeconfig_sources' typed error only", () => {
+    const missing = { kind: "missing", origin: "default", spec: "/home/u/.kube/config", message: "x" };
+    expect(isKubeconfigLoadError(missing)).toBe(true);
+    expect(isKubeconfigLoadError({ ...missing, kind: "unreadable", origin: "env" })).toBe(true);
+    expect(isKubeconfigLoadError({ ...missing, kind: "read_only" })).toBe(false);
+    expect(isKubeconfigLoadError({ ...missing, origin: "elsewhere" })).toBe(false);
+    expect(isKubeconfigLoadError({ kind: "missing", message: "x" })).toBe(false);
+    expect(isKubeconfigLoadError("kubeconfig file not found: /home/u/.kube/config")).toBe(false);
+    expect(isKubeconfigLoadError(new Error("x"))).toBe(false);
+    expect(isKubeconfigLoadError(null)).toBe(false);
+  });
   it("addPaths appends new absolute paths, trims, dedupes and keeps order", () => {
     expect(addPaths(["/a"], [" /b ", "/a", "", "/c"])).toEqual(["/a", "/b", "/c"]);
   });
