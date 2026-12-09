@@ -21,7 +21,7 @@ tauri-plugin-process = "2"
 tauri-plugin-dialog = "2"
 # Opens Kibana in the browser from Rust only (#501); no webview permission.
 tauri-plugin-opener = "2"
-notify = "8"
+notify = "9"
 url = "2"
 # Elasticsearch credentials in the OS keychain (#500): macOS Keychain,
 # Windows Credential Manager, Secret Service on Linux.
