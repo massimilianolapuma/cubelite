@@ -369,6 +369,10 @@ pub async fn send(
 pub fn http_builder(skip_tls_verify: bool) -> reqwest::ClientBuilder {
     // reqwest is built without a crypto provider and would panic without a
     // process default; installing ring is a no-op once one is set.
+    // rustls 0.23.48 deprecates the ring provider for having no post-quantum
+    // key exchange. It stays until the whole tree (kube included) moves to
+    // aws-lc-rs together (#761).
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
