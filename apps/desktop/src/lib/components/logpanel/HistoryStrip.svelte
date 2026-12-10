@@ -7,13 +7,18 @@
 
 	// Top strip of the log body in History mode (#501): status, hit count,
 	// Load older and errors.
-	let { history }: { history: LogHistory } = $props();
+	// height: what the strip takes, for the log panel's floor (#770).
+	let { history, height = $bindable(0) }: { history: LogHistory; height?: number } = $props();
 
 	const rangeLabel = $derived(HISTORY_RANGES.find((r) => r.value === history.range)?.label ?? '');
 	const hits = $derived(hitsLabel(history.total, history.totalIsLowerBound));
 </script>
 
-<div class="flex shrink-0 items-center gap-2 px-3 pt-1.5 pb-1" data-testid="history-strip">
+<div
+	class="flex shrink-0 items-center gap-2 px-3 pt-1.5 pb-1"
+	data-testid="history-strip"
+	bind:offsetHeight={height}
+>
 	{#if history.next !== null && history.lines.length < HISTORY_CAP}
 		<Button
 			variant="tonal"
