@@ -9,6 +9,15 @@
 
 	let card = $state<HTMLElement | null>(null);
 
+	const session = $derived(logPanel.collapsed ? null : logPanel.active);
+
+	/** The tab strip and the toolbar as laid out (wrapped, in this density). */
+	let head = $state(0);
+	/** The least the lines box takes in LogBody: four lines and the margin
+	 * under them (min-h-18, mb-3). */
+	const LINES_FLOOR = '5.25rem';
+	const floor = $derived(session ? `calc(${head}px + ${LINES_FLOOR})` : `${head}px`);
+
 	function startDrag(event: PointerEvent) {
 		dragging = true;
 		const startY = event.clientY;
@@ -31,8 +40,11 @@
 {#if logPanel.open}
 	<!-- A card under the list and the detail panel (Tonal §5): tabs and toolbar on
 	     surface-container, the lines on surface-sunken (§8.5). It never gets shorter
-	     than its tab strip, its toolbar as wrapped and four lines (min-content), so a
-	     saved height of 160 cannot squeeze the lines out of the card. A window too
+	     than its tab strip, its toolbar as wrapped and four lines, so a saved height
+	     of 160 cannot squeeze the lines out of the card. That floor is measured, not
+	     min-content: Chromium counted every line held in the scroller there, so the
+	     card grew with the lines, and WebKit took the card's own height, so it never
+	     gave way (#770). A window too
 	     short for the saved height shows less of it (it shrinks, down to that
 	     minimum), so the list and the detail panel above keep their room (#637): its
 	     shrink factor dwarfs the row's, so it gives way first and the row only once
@@ -42,8 +54,8 @@
 	     Docked, nothing covers it. -->
 	<section
 		bind:this={card}
-		class="card relative flex min-h-min shrink-[1000] flex-col rounded-xl bg-surface-container data-[lifted=true]:z-[35]"
-		style="height: {logPanel.collapsed ? PANEL_COLLAPSED : logPanel.height}px;"
+		class="card relative flex shrink-[1000] flex-col rounded-xl bg-surface-container data-[lifted=true]:z-[35]"
+		style="height: {logPanel.collapsed ? PANEL_COLLAPSED : logPanel.height}px; min-height: {floor};"
 		aria-label="Pod logs panel"
 		data-lifted={layout.docked ? undefined : 'true'}
 	>
@@ -64,12 +76,16 @@
 			</div>
 		{/if}
 
-		<!-- tab strip: one tab per session + collapse/close -->
-		<LogTabStrip />
+		<div class="flex shrink-0 flex-col" bind:offsetHeight={head}>
+			<!-- tab strip: one tab per session + collapse/close -->
+			<LogTabStrip />
+			{#if session}
+				<LogToolbar {session} />
+			{/if}
+		</div>
 
-		{#if !logPanel.collapsed && logPanel.active}
-			<LogToolbar session={logPanel.active} />
-			<LogBody session={logPanel.active} />
+		{#if session}
+			<LogBody {session} />
 		{/if}
 	</section>
 {/if}
