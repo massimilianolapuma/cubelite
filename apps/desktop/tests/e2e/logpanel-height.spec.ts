@@ -47,6 +47,26 @@ async function emit(page: Page, from: number, to: number) {
   );
 }
 
+/**
+ * The card holds its tab strip, its toolbar and a lines box of four lines
+ * (4 × 18 px): nothing hangs out of its bottom edge.
+ */
+async function expectFloorHeld(page: Page) {
+  const card = (await page.getByLabel("Pod logs panel").boundingBox())!;
+  const bottom = card.y + card.height;
+  const toolbar = (await page.getByTestId("log-toolbar").boundingBox())!;
+  expect(toolbar.y, "toolbar top inside the card").toBeGreaterThanOrEqual(card.y - 1);
+  expect(toolbar.y + toolbar.height, "toolbar bottom inside the card").toBeLessThanOrEqual(bottom + 1);
+  const lines = (await page.getByTestId("log-lines").boundingBox())!;
+  expect(lines.y + lines.height, "lines box bottom inside the card").toBeLessThanOrEqual(bottom + 1);
+  const scroller = page.getByTestId("log-lines").locator(".overflow-y-auto");
+  if (await scroller.count()) {
+    expect(await scroller.evaluate((el) => el.clientHeight), "four lines in the scroller").toBeGreaterThanOrEqual(72);
+  } else {
+    expect(lines.height, "four lines in the lines box").toBeGreaterThanOrEqual(72);
+  }
+}
+
 // 280 fits both windows; 560 does not fit 800 × 600, where the card gives way
 // down to its minimum (#637), which must not grow with the lines either.
 for (const [width, height, saved] of [
@@ -76,8 +96,7 @@ for (const [width, height, saved] of [
         const box = (await card.boundingBox())!;
         expect(Math.abs(box.height - empty), `card height with ${count} lines`).toBeLessThanOrEqual(1);
         expect(box.y + box.height).toBeLessThanOrEqual(height);
-        // Never fewer than four lines (4 × 18 px) in the lines box.
-        expect((await page.getByTestId("log-lines").boundingBox())!.height).toBeGreaterThanOrEqual(72);
+        await expectFloorHeld(page);
 
         if (count >= 60) {
           const { scrollHeight, clientHeight } = await scroller.evaluate((el) => ({
@@ -106,7 +125,6 @@ test("with 300 lines the resize handle still takes the log panel up to the windo
   await emit(page, 1, 300);
   await expect(page.getByText("e2e-770-line-300", { exact: true })).toBeVisible();
   const card = page.getByLabel("Pod logs panel");
-  const lines = page.getByTestId("log-lines");
 
   const drag = async (to: number) => {
     const handle = (await page.getByRole("separator", { name: "Resize log panel" }).boundingBox())!;
@@ -127,6 +145,105 @@ test("with 300 lines the resize handle still takes the log panel up to the windo
   // Down: to its minimum, which still holds four lines, whatever the lines it holds.
   const down = await drag(799);
   expect(down.height).toBeLessThan(200);
-  expect((await lines.boundingBox())!.height).toBeGreaterThanOrEqual(72);
+  await expectFloorHeld(page);
   expect(down.y + down.height).toBeLessThanOrEqual(800);
 });
+
+// History mode puts a strip at the top of the lines box: at the smallest height
+// the card still keeps four lines under it.
+for (const compact of [false, true]) {
+  test(`at 800 × 600${compact ? ", compact" : ""}, a log panel saved at 160 px keeps four lines in Live and in History (#770)`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem(
+        "cubelite.elastic.endpoints",
+        JSON.stringify({
+          "prod-aks": {
+            target: { kind: "in-cluster", namespace: "logging", service: "quickstart-es-http", port: 9200, https: true },
+            indexPattern: "logs-*",
+            preset: "ecs",
+            kibanaUrl: "https://kibana.example",
+            skipTlsVerify: false,
+          },
+        }),
+      );
+    });
+    await boot(page, 800, 600, compact, 160);
+    await emit(page, 1, 60);
+    await expect(page.getByText("e2e-770-line-60", { exact: true })).toBeVisible();
+    await expectFloorHeld(page);
+
+    await page.getByTestId("logpanel-source").getByRole("radio", { name: "History" }).click();
+    await expect(page.getByText("e2e-history-newest")).toBeVisible();
+    await expect(page.getByTestId("history-strip")).toBeVisible();
+    await expect(async () => expectFloorHeld(page)).toPass({ timeout: 2000 });
+  });
+}
+
+/** The index of the first row the scroller shows, and whether the last one is in view. */
+async function view(page: Page, last: string) {
+  return page.getByTestId("log-lines").locator(".overflow-y-auto").evaluate((el, last) => {
+    const box = el.getBoundingClientRect();
+    const rows = [...el.querySelectorAll<HTMLElement>("[data-index]")];
+    // The row across the scroller's top edge (-1 until the virtualiser has drawn it).
+    const top = rows.find((r) => {
+      const b = r.getBoundingClientRect();
+      return b.top <= box.top + 1 && b.bottom > box.top + 1;
+    });
+    const first = top ? Number(top.dataset.index) : -1;
+    const row = rows.find((r) => r.textContent?.includes(last) && !r.textContent.includes(`${last}0`));
+    const r = row?.getBoundingClientRect();
+    const lastInView = !!r && r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+    return { first, lastInView };
+  }, last);
+}
+
+// Following keeps the newest line in view when the lines get less room and no
+// new line arrives (a quiet pod); paused, the reader's place stays put.
+for (const shrink of ["drag", "height", "width"] as const) {
+  for (const following of [true, false]) {
+    test(`with follow ${following ? "on" : "paused"}, a lines box made shorter by ${shrink === "drag" ? "a drag of its edge" : `the window's ${shrink}`} ${following ? "keeps the newest line in view" : "keeps the first line shown"} (#770)`, async ({
+      page,
+    }) => {
+      await boot(page, 1280, 800, false, 400);
+      await emit(page, 1, 60);
+      const last = "e2e-770-line-60";
+      await expect(page.getByText(last, { exact: true })).toBeVisible();
+      await expect.poll(async () => (await view(page, last)).lastInView).toBe(true);
+      const scroller = page.getByTestId("log-lines").locator(".overflow-y-auto");
+      const before = (await scroller.boundingBox())!.height;
+
+      if (!following) {
+        await page.getByRole("button", { name: "Following" }).click();
+        await expect(page.getByRole("button", { name: "Paused" })).toBeVisible();
+        await scroller.evaluate((el) => (el.scrollTop = 300));
+        await expect.poll(async () => (await view(page, last)).first).toBeGreaterThan(5);
+      }
+      const shown = (await view(page, last)).first;
+
+      if (shrink === "drag") {
+        const handle = (await page.getByRole("separator", { name: "Resize log panel" }).boundingBox())!;
+        const x = handle.x + handle.width / 2;
+        await page.mouse.move(x, handle.y + handle.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(x, 799, { steps: 8 });
+        await page.mouse.up();
+      } else if (shrink === "height") {
+        await page.setViewportSize({ width: 1280, height: 600 });
+      } else {
+        await page.setViewportSize({ width: 820, height: 800 });
+      }
+      await expect.poll(async () => (await scroller.boundingBox())!.height).toBeLessThan(before - 20);
+
+      if (following) {
+        await expect.poll(async () => (await view(page, last)).lastInView, { timeout: 2000 }).toBe(true);
+        await expect(page.getByRole("button", { name: "Following" })).toBeVisible();
+      } else {
+        // Give a re-scroll the time to happen, then check none did.
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        expect((await view(page, last)).first).toBe(shown);
+      }
+    });
+  }
+}

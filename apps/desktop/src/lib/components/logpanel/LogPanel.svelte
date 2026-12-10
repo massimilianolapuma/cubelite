@@ -13,10 +13,16 @@
 
 	/** The tab strip and the toolbar as laid out (wrapped, in this density). */
 	let head = $state(0);
+	/** History's strip at the top of the lines box, as laid out. */
+	let strip = $state(0);
 	/** The least the lines box takes in LogBody: four lines and the margin
-	 * under them (min-h-18, mb-3). */
+	 * under them (min-h-18, mb-3), under History's strip if it shows. */
 	const LINES_FLOOR = '5.25rem';
-	const floor = $derived(session ? `calc(${head}px + ${LINES_FLOOR})` : `${head}px`);
+	const floor = $derived(
+		session
+			? `calc(${head + (session.source === 'history' ? strip : 0)}px + ${LINES_FLOOR})`
+			: `${head}px`
+	);
 
 	function startDrag(event: PointerEvent) {
 		dragging = true;
@@ -40,11 +46,12 @@
 {#if logPanel.open}
 	<!-- A card under the list and the detail panel (Tonal §5): tabs and toolbar on
 	     surface-container, the lines on surface-sunken (§8.5). It never gets shorter
-	     than its tab strip, its toolbar as wrapped and four lines, so a saved height
-	     of 160 cannot squeeze the lines out of the card. That floor is measured, not
-	     min-content: Chromium counted every line held in the scroller there, so the
-	     card grew with the lines, and WebKit took the card's own height, so it never
-	     gave way (#770). A window too
+	     than its tab strip, its toolbar as wrapped and four lines (under History's
+	     strip in History), so a saved height of 160 cannot squeeze the lines out of
+	     the card. That floor is measured, not min-content: in the Playwright builds,
+	     Chromium (WebView2's engine) counted every line held in the scroller there,
+	     so the card grew with the lines, and WebKit (the engine of the macOS and
+	     Linux apps) took the card's own height, so it never gave way (#770). A window too
 	     short for the saved height shows less of it (it shrinks, down to that
 	     minimum), so the list and the detail panel above keep their room (#637): its
 	     shrink factor dwarfs the row's, so it gives way first and the row only once
@@ -85,7 +92,7 @@
 		</div>
 
 		{#if session}
-			<LogBody {session} />
+			<LogBody {session} bind:strip />
 		{/if}
 	</section>
 {/if}
