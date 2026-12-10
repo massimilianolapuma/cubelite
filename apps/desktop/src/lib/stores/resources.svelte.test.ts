@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 
 vi.mock("#lib/tauri.ts", () => ({
   listPods: vi.fn(),
@@ -504,5 +504,193 @@ describe("a start of the watches overtaken by a stop (#693)", () => {
     expect(unlisten).toHaveBeenCalledTimes(2);
     expect(watchResources).not.toHaveBeenCalled();
     vi.mocked(listen).mockImplementation(async () => () => {});
+  });
+});
+
+describe("watch events reload the lists, at least once a second (#765)", () => {
+  /** The listeners the store registered, by event name. */
+  let handlers: Map<string, () => void>;
+
+  function emit(): void {
+    const handler = handlers.get("resource-updated");
+    if (!handler) throw new Error("no listener for resource-updated");
+    handler();
+  }
+
+  /** One watch event every 100 ms, `count` times; time ends `count * 100` ms later. */
+  async function stream(count: number): Promise<void> {
+    for (let i = 0; i < count; i++) {
+      emit();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+  }
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    handlers = new Map();
+    vi.mocked(listen).mockImplementation(async (name, handler) => {
+      handlers.set(name, () => void handler({ event: name, id: 0, payload: null }));
+      return () => {
+        handlers.delete(name);
+      };
+    });
+    vi.mocked(watchResources).mockResolvedValue("w");
+    vi.mocked(unwatchResources).mockResolvedValue(undefined);
+    vi.mocked(listPods).mockResolvedValue([]);
+    await resources.startWatching();
+  });
+
+  afterEach(async () => {
+    await resources.stopWatching();
+    vi.useRealTimers();
+    vi.mocked(listen).mockImplementation(async () => () => {});
+  });
+
+  it("a single event reloads 300 ms after it", async () => {
+    emit();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(listPods).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listPods).toHaveBeenCalledTimes(1);
+  });
+
+  it("events every 100 ms without pause reload 1 s after the first, and every second while they last", async () => {
+    await stream(9);
+    expect(listPods).not.toHaveBeenCalled();
+    await stream(1);
+    expect(listPods).toHaveBeenCalledTimes(1);
+    await stream(20);
+    expect(listPods).toHaveBeenCalledTimes(3);
+  });
+
+  it("a reload still running is not overtaken by the next: the next runs once it is done", async () => {
+    let release!: () => void;
+    vi.mocked(listPods)
+      .mockImplementationOnce(
+        () => new Promise<PodInfo[]>((resolve) => (release = () => resolve([pod("a", "default")]))),
+      )
+      // The second reload stays unanswered: what the list shows is the first one's.
+      .mockImplementationOnce(() => new Promise<PodInfo[]>(() => {}));
+    await stream(10);
+    expect(listPods).toHaveBeenCalledTimes(1);
+    // Another second of events: the wait is over, but the first reload has not answered.
+    await stream(10);
+    expect(listPods).toHaveBeenCalledTimes(1);
+
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    // The first reload is not dropped for a later one, and the waiting one runs.
+    expect(resources.pods).toHaveLength(1);
+    expect(listPods).toHaveBeenCalledTimes(2);
+  });
+
+  it("stopping the watches drops a pending reload, its deadline included", async () => {
+    await stream(5);
+    await resources.stopWatching();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(listPods).not.toHaveBeenCalled();
+
+    // Watches of the next cluster or namespace: their first event waits its own 300 ms.
+    await resources.startWatching();
+    emit();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(listPods).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listPods).toHaveBeenCalledTimes(1);
+  });
+
+  it("a restart of the watches drops the deadline of the old ones", async () => {
+    // The old wait would end at 1000 ms; the restart comes at 900 ms.
+    await stream(9);
+    await resources.startWatching();
+    emit();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(listPods).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listPods).toHaveBeenCalledTimes(1);
+  });
+
+  it("stopping the watches while a reload runs: the one waiting behind it does not run", async () => {
+    let release!: () => void;
+    vi.mocked(listPods).mockImplementationOnce(
+      () => new Promise<PodInfo[]>((resolve) => (release = () => resolve([]))),
+    );
+    await stream(20);
+    expect(listPods).toHaveBeenCalledTimes(1);
+
+    await resources.stopWatching();
+    release();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(listPods).toHaveBeenCalledTimes(1);
+  });
+
+  it("a reload of the old watches answering late does not let the new watches' reloads overlap", async () => {
+    let releaseOld!: () => void;
+    vi.mocked(listPods)
+      .mockImplementationOnce(() => new Promise<PodInfo[]>((resolve) => (releaseOld = () => resolve([]))))
+      .mockImplementationOnce(() => new Promise<PodInfo[]>(() => {}));
+    await stream(10);
+    expect(listPods).toHaveBeenCalledTimes(1);
+
+    await resources.startWatching();
+    emit();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(listPods).toHaveBeenCalledTimes(2);
+
+    releaseOld();
+    await stream(20);
+    // The new watches' reload is still running: the one due waits for it.
+    expect(listPods).toHaveBeenCalledTimes(2);
+  });
+
+  it("a reload stalled for 10 s is overtaken; its late answer starts nothing", async () => {
+    let releaseStalled!: () => void;
+    let releaseNext!: () => void;
+    vi.mocked(listPods)
+      .mockResolvedValue([pod("new", "default")])
+      .mockImplementationOnce(
+        () => new Promise<PodInfo[]>((resolve) => (releaseStalled = () => resolve([pod("old", "default")]))),
+      )
+      .mockImplementationOnce(
+        () => new Promise<PodInfo[]>((resolve) => (releaseNext = () => resolve([pod("new", "default")]))),
+      );
+    // First reload at 1 s; it does not answer.
+    await stream(10);
+    expect(listPods).toHaveBeenCalledTimes(1);
+    // Events go on: up to 10 s after it started, nothing overtakes it.
+    await stream(99);
+    expect(listPods).toHaveBeenCalledTimes(1);
+    // Once the bound has passed, the reload due runs.
+    await stream(1);
+    expect(listPods).toHaveBeenCalledTimes(2);
+
+    // The stalled one answers late, while the second still runs: its answer is
+    // dropped, and the second keeps the next reloads waiting.
+    releaseStalled();
+    await stream(20);
+    expect(resources.pods).toEqual([]);
+    expect(listPods).toHaveBeenCalledTimes(2);
+
+    // The second answers: what it read shows, and the reload due behind it runs once.
+    releaseNext();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resources.pods.map((p) => p.name)).toEqual(["new"]);
+    expect(listPods).toHaveBeenCalledTimes(3);
+
+    // Quiet, then one event: it reloads 300 ms later, as always.
+    await vi.advanceTimersByTimeAsync(2000);
+    const before = vi.mocked(listPods).mock.calls.length;
+    emit();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(listPods).toHaveBeenCalledTimes(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listPods).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it("clearing the lists drops a pending reload", async () => {
+    await stream(5);
+    resources.clear();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(listPods).not.toHaveBeenCalled();
   });
 });

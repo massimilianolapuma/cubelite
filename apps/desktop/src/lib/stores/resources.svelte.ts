@@ -50,7 +50,19 @@ import { app } from "./app.svelte";
 import { dynamic } from "./dynamic.svelte";
 import { settings } from "./settings.svelte";
 
+/** Quiet time after a watch event before the lists reload. */
 const RELOAD_DEBOUNCE_MS = 300;
+/**
+ * Longest a watch event waits for its reload: events closer than the debounce
+ * would otherwise push it away for as long as they keep coming (#765).
+ */
+const RELOAD_MAX_WAIT_MS = 1000;
+/**
+ * A watch reload running longer than this is taken for stalled, and the next
+ * one due runs without waiting for it: the normal client waits minutes on a
+ * request that hangs, and the lists would stay as they are all that time.
+ */
+const RELOAD_STALL_MS = 10_000;
 
 /** Resource kinds loaded on demand when their view is opened. */
 export type ExtraKind =
@@ -178,6 +190,19 @@ class ResourcesStore {
   /** Bumped by stopWatching(): a start it overtook drops what it opens (#693). */
   #watchGen = 0;
   #reloadTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Ends the wait the first event of a burst started, however many follow. */
+  #reloadDeadline: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The token of the watch reload that holds back the next one (#765), null
+   * for none. A reload done, stalled or dropped by stopWatching() gives it up;
+   * one that answers after that finds another token here and leaves it alone.
+   */
+  #reloadRunning: number | null = null;
+  #reloadTokens = 0;
+  /** Ends the hold of the running reload once RELOAD_STALL_MS has passed. */
+  #reloadStall: ReturnType<typeof setTimeout> | null = null;
+  /** A reload fell due while one was running: it runs once that one lets go. */
+  #reloadQueued = false;
   #refreshTimer: ReturnType<typeof setInterval> | null = null;
 
   get runningPods(): number {
@@ -532,6 +557,8 @@ class ResourcesStore {
     this.#loadSeq++;
     this.#extraSeq++;
     this.#overviewSeq++;
+    // A reload due now would fill the lists again with what was just cleared.
+    this.#cancelReload();
     this.pods = [];
     this.namespaces = [];
     this.deployments = [];
@@ -565,12 +592,59 @@ class ResourcesStore {
     this.extraLoading = false;
   }
 
+  /**
+   * A watch event: reload once events pause for RELOAD_DEBOUNCE_MS, and no
+   * later than RELOAD_MAX_WAIT_MS after the first event still waiting.
+   */
   #scheduleReload(): void {
     if (this.#reloadTimer) clearTimeout(this.#reloadTimer);
-    this.#reloadTimer = setTimeout(() => {
-      this.#reloadTimer = null;
-      void this.load();
-    }, RELOAD_DEBOUNCE_MS);
+    this.#reloadTimer = setTimeout(() => this.#reloadNow(), RELOAD_DEBOUNCE_MS);
+    this.#reloadDeadline ??= setTimeout(() => this.#reloadNow(), RELOAD_MAX_WAIT_MS);
+  }
+
+  /** Drop the reload the watch events are waiting for. */
+  #cancelReload(): void {
+    if (this.#reloadTimer) clearTimeout(this.#reloadTimer);
+    if (this.#reloadDeadline) clearTimeout(this.#reloadDeadline);
+    this.#reloadTimer = null;
+    this.#reloadDeadline = null;
+    this.#reloadQueued = false;
+  }
+
+  /**
+   * Run the watch reload. One still running is not overtaken: load() drops
+   * the answer of a call a later one overtook, so reloads due every second
+   * while each takes longer would never show anything. The due one runs once
+   * the running one is done, or has run for RELOAD_STALL_MS.
+   */
+  #reloadNow(): void {
+    this.#cancelReload();
+    if (this.#reloadRunning !== null) {
+      this.#reloadQueued = true;
+      return;
+    }
+    const token = ++this.#reloadTokens;
+    this.#reloadRunning = token;
+    this.#reloadStall = setTimeout(() => this.#releaseReload(token), RELOAD_STALL_MS);
+    void this.load().finally(() => this.#releaseReload(token));
+  }
+
+  /**
+   * The reload `token` is done or stalled: the next one may run. Only the
+   * reload that holds the turn gives it up; a later answer of one that
+   * already gave it up (stalled, or its watches stopped) changes nothing.
+   */
+  #releaseReload(token: number): void {
+    if (this.#reloadRunning !== token) return;
+    this.#endReloadHold();
+    if (this.#reloadQueued) this.#reloadNow();
+  }
+
+  /** Nothing holds back the next watch reload any more. */
+  #endReloadHold(): void {
+    if (this.#reloadStall) clearTimeout(this.#reloadStall);
+    this.#reloadStall = null;
+    this.#reloadRunning = null;
   }
 
   /** Start backend watches + event listeners for the active cluster/namespace. */
@@ -614,6 +688,9 @@ class ResourcesStore {
   /** Tear down watches + listeners (must run before set_context). */
   async stopWatching(): Promise<void> {
     this.#watchGen++;
+    // Their events' reload is not the next cluster's or namespace's (#765).
+    this.#cancelReload();
+    this.#endReloadHold();
     for (const un of this.#unlisteners) un();
     this.#unlisteners = [];
     const ids = this.#watchIds;
