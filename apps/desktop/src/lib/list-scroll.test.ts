@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scrollHints } from "./list-scroll";
+import { revealLeft, scrollHints } from "./list-scroll";
 
 // What a list's sideways scroll shows (#679): columns hidden on the right fade
 // the right edge; once scrolled, the sticky name column shows its edge.
@@ -51,5 +51,39 @@ describe("scrollHints", () => {
       start: true,
       end: false,
     });
+  });
+});
+
+// The open log tab is brought whole into view (#768): the strip scrolls as
+// little as it can, keeps the tab clear of its edges, and shows the start of a
+// tab wider than itself.
+describe("revealLeft", () => {
+  const strip = { clientWidth: 484, scrollWidth: 1200, insetStart: 8, insetEnd: 32 };
+
+  it("stays put when the tab is already in view", () => {
+    expect(revealLeft({ ...strip, scrollLeft: 0, start: 100, end: 300 })).toBe(0);
+    expect(revealLeft({ ...strip, scrollLeft: 200, start: 300, end: 600 })).toBe(200);
+  });
+
+  it("scrolls forward until the tab's end clears the end edge", () => {
+    // 983 to 1083: the fourth tab of the issue, out of sight at scrollLeft 0.
+    expect(revealLeft({ ...strip, scrollLeft: 0, start: 983, end: 1083 })).toBe(1083 + 32 - 484);
+    // A tab cut by the end edge, or lying under its fade, comes out of it.
+    expect(revealLeft({ ...strip, scrollLeft: 0, start: 400, end: 470 })).toBe(470 + 32 - 484);
+  });
+
+  it("scrolls back until the tab's start clears the start edge", () => {
+    expect(revealLeft({ ...strip, scrollLeft: 500, start: 200, end: 400 })).toBe(192);
+    expect(revealLeft({ ...strip, scrollLeft: 500, start: 0, end: 200 })).toBe(0);
+  });
+
+  it("shows the start of a tab wider than the strip", () => {
+    expect(revealLeft({ ...strip, scrollLeft: 0, start: 300, end: 900 })).toBe(292);
+    expect(revealLeft({ ...strip, scrollLeft: 800, start: 300, end: 900 })).toBe(292);
+  });
+
+  it("never asks for more than the strip can scroll", () => {
+    expect(revealLeft({ ...strip, scrollLeft: 0, start: 1100, end: 1200 })).toBe(1200 - 484);
+    expect(revealLeft({ ...strip, scrollWidth: 300, scrollLeft: 0, start: 200, end: 290 })).toBe(0);
   });
 });

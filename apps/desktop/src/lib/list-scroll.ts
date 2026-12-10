@@ -31,3 +31,33 @@ export function scrollHints({
   const hidden = scrollWidth - (scrollLeft + clientWidth);
   return { start: scrollLeft > 0, end: hidden > trailing + SUBPIXEL };
 }
+
+/**
+ * Where a sideways scroller should stand so that an item lies whole in view
+ * (#768: the open log tab). It moves as little as it can, keeps the item
+ * `insetStart` / `insetEnd` clear of the edges (where the hints above are
+ * drawn), and shows the start of an item wider than itself. `start` and `end`
+ * are the item's edges in the scrolled content.
+ */
+export function revealLeft({
+  scrollLeft,
+  clientWidth,
+  scrollWidth,
+  start,
+  end,
+  insetStart = 0,
+  insetEnd = 0,
+}: {
+  scrollLeft: number;
+  clientWidth: number;
+  scrollWidth: number;
+  start: number;
+  end: number;
+  insetStart?: number;
+  insetEnd?: number;
+}): number {
+  let left = scrollLeft;
+  if (end + insetEnd > left + clientWidth) left = end + insetEnd - clientWidth;
+  if (start - insetStart < left) left = start - insetStart;
+  return Math.max(0, Math.min(left, scrollWidth - clientWidth));
+}
