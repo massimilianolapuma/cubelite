@@ -10,9 +10,12 @@
 	import Button from '#lib/components/ui/Button.svelte';
 	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 
-	let { session }: { session: LogSession } = $props();
+	/** strip: the height of History's strip, which the log panel adds to its floor. */
+	let { session, strip = $bindable(0) }: { session: LogSession; strip?: number } = $props();
 
 	let scrollEl = $state<HTMLDivElement | null>(null);
+	/** The scroller's height: following, a change of it scrolls to the end again. */
+	let viewHeight = $state(0);
 
 	let now = $state(Date.now());
 	$effect(() => {
@@ -71,8 +74,12 @@
 
 	// Autoscroll to the newest line while following. Same `get()` rationale
 	// as above — scrollToIndex() must not be re-triggered by its own scroll.
+	// Also when the view gets shorter or taller with no new line (a drag of the
+	// panel's edge, a smaller window, a toolbar that wraps): a quiet pod's newest
+	// line stays in view (#770). Paused, nothing scrolls: the reader keeps the place.
 	$effect(() => {
 		void lines.length;
+		void viewHeight;
 		// History is browsed, not followed: Load older prepends and must keep
 		// the user's place (#501).
 		if (session.source === 'live' && session.following && scrollEl) {
@@ -145,7 +152,7 @@
 	data-testid="log-lines"
 >
 	{#if session.source === 'history'}
-		<HistoryStrip history={session.history} />
+		<HistoryStrip history={session.history} bind:height={strip} />
 	{:else if session.status === 'reconnecting'}
 		<div
 			class="absolute inset-x-3 top-2 z-10 flex items-center justify-center gap-2 rounded-full bg-warning-container px-4 py-1 text-on-warning-container"
@@ -197,7 +204,12 @@
 			{/if}
 		</p>
 	{:else}
-		<div bind:this={scrollEl} onwheel={onWheel} class="min-h-0 flex-1 overflow-y-auto py-1">
+		<div
+			bind:this={scrollEl}
+			bind:clientHeight={viewHeight}
+			onwheel={onWheel}
+			class="min-h-0 flex-1 overflow-y-auto py-1"
+		>
 			<div style="height: {$virtualizer.getTotalSize()}px; position: relative;">
 				{#each $virtualizer.getVirtualItems() as item (item.key)}
 					{@const line = lines[item.index]}
