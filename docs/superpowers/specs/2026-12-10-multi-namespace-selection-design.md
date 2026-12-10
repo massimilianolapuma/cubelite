@@ -5,7 +5,7 @@ that is the user's is proposed, with its alternative, and listed first. Nothing 
 user reads it. Desktop only (the macOS app is not part of this issue).
 
 Mockup (not committed): a self-contained page with the top bar in each state and the Preferences
-entry, dark and light, in the Tonal tokens. Its path is given with this spec.
+entry, dark and light, in the Tonal tokens, shared with the user next to this spec.
 
 ## Decisions for the user
 
@@ -70,8 +70,8 @@ Each one: the question, what this spec proposes, the alternative, and why.
     and not in the acceptance criteria; it can follow on its own.
 12. **Where the RBAC fix goes.** Proposal: delivery 4 of this issue (§15), since the issue asks for
     it explicitly. Alternative: its own bug issue first, per the Bug Discovery Workflow, because it
-    is broken today independently of multi-select. Why: same files, same tests; but the session may
-    prefer the separate issue for tracking.
+    is broken today independently of multi-select. Why: same files, same tests. The bug is now
+    tracked as #764, which waits for this decision.
 
 ## 1. Intent
 
@@ -767,11 +767,11 @@ rebased on 1); 3 needs both; 4 needs 3 (its menu); 5 needs 3 and can come before
 ## 17. Found while tracing (not part of this design)
 
 - **Namespace-scoped RBAC users are stuck on "Cluster unreachable"** (§3.3). Fixed by delivery 4;
-  may deserve its own issue.
+  tracked as #764.
 - **Watch reloads can starve on a busy cluster**: `#scheduleReload` (`resources.svelte.ts:568`)
   is a pure trailing debounce, reset by every event, so a cluster-wide watch that sees an event
   more often than every 300 ms never reloads through the watch; only the 30 s refresh does. A
-  maximum wait would fix it.
+  maximum wait would fix it. Tracked as #765.
 - **Every watch start sends one event per existing object**: kube-rs's initial list arrives as
   `InitApply` events, each emitted to the window (`kubernetes.rs` `watch_resources`); harmless with
   the debounce, but a few thousand events per start under "All".
