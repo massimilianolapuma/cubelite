@@ -454,7 +454,7 @@
      drawn over the item's own room: no text moves, nothing changes size. A
      row's bar is drawn by its first cell, so it stays in view while the
      columns scroll sideways (a row with no cell that stays draws its own).
-     Rows and sidebar rows: at the start edge, half the item's height. */
+     At the start edge, half the item's height, clear of the focus ring. */
   .list-row[data-selected="true"] > .list-sticky:first-child::before,
   .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
   [data-nav][data-active="true"]::before,
@@ -467,16 +467,18 @@
   }
   .list-row[data-selected="true"] > .list-sticky:first-child::before,
   .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
-  [data-nav][data-active="true"]::before {
+  [data-nav][data-active="true"]::before,
+  [data-log-tab][data-active="true"]::before {
     inset-block: 25%;
     inset-inline-start: 4px;
     width: 3px;
   }
-  /* A log tab: along its bottom edge, as a tab strip marks the open tab. */
+  /* A log tab's name button starts 12 px in and rings itself 4 px out: the
+     bar sits 3 px in, so 2 px of the fill stay between them. Along the
+     bottom edge it would meet that ring (and the close button) in a 28 px
+     compact tab, and sit on the pill's edge. */
   [data-log-tab][data-active="true"]::before {
-    inset-inline: 14px;
-    bottom: 0;
-    height: 3px;
+    inset-inline-start: 3px;
   }
   [data-nav],
   [data-log-tab] {

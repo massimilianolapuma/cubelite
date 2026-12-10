@@ -228,17 +228,19 @@ colours) is checked in the browser by `apps/desktop/tests/e2e/a11y-tonal.spec.ts
 
 ### Where you are
 
-The selected list row, the current sidebar row and the open log tab have a tonal fill only
-1.2–2.2:1 from what is around it, so the fill is never the only cue: each carries a 3 px `primary`
-bar (`app.css`, #645), 4.4:1 or more on its fill and on the card, the window or the tab strip.
-Rows and sidebar rows have it at the start edge, 4 px in and half the item's height; a log tab along
-its bottom edge, as tab strips mark the open tab. It is drawn over the item's own room: no text
-moves and nothing changes size between selected and not. A row's bar is drawn by its first cell,
-which stays in view while the columns scroll sideways (that cell reaches back over the row's start
-padding, so the name keeps its gap from the edge there too). In forced colours it takes
-`HighlightText` on the `Highlight` fill. A new selected or current state takes the same bar, not a
-stronger fill (a fill 3:1 from the card leaves its text under 4.5:1 and the state glyphs under 3:1)
-and not a ring (a `primary` ring means pressed, and the focus ring is one too).
+Three states are told by a tonal fill only 1.2–2.2:1 from what is around it: the selected list
+row, the current sidebar row and the open log tab. For these three the fill is not the only cue:
+each carries a 3 px `primary` bar (`app.css`, #645), 4.4:1 or more on its fill and on the card,
+the window or the tab strip. The bar sits at the start edge, half the item's height: 4 px in on a
+row and a sidebar row, 3 px in on a log tab, so 2 px of the fill stay between it and the focus ring
+of the tab's name. It is drawn over the item's own room: no text moves and nothing changes size
+between selected and not. A row's bar is drawn by its first cell, which stays in view while the
+columns scroll sideways (that cell reaches back over the row's start padding, so the name keeps its
+gap from the edge there too; a namespace group's indent is on the name inside it). In forced
+colours it takes `HighlightText`, inside the `Highlight` fill. A selected or current state added
+later takes the same bar, not a stronger fill (a fill 3:1 from the card leaves its text under 4.5:1
+and the state glyphs under 3:1) and not a ring (a `primary` ring means pressed, and the focus ring
+is one too).
 
 ### More contrast, forced colours, reduced motion
 
