@@ -85,6 +85,42 @@ async function expectWhole(page: Page, target: Locator) {
   await expect.poll(async () => (await placement(page, target)).whole).toBe(true);
 }
 
+/** Scrolls the strip by hand and waits until it is there. */
+async function scrollStrip(page: Page, left: number) {
+  await strip(page).evaluate((el, x) => el.scrollTo({ left: x, behavior: "instant" }), left);
+  await expect.poll(() => strip(page).evaluate((el) => el.scrollLeft)).toBe(left);
+}
+
+/**
+ * Starts counting the strip's scroll events, two frames from now (the event of
+ * a scroll already made is fired by then); `scrolls` reads the count two
+ * frames later, by when a scroll started (smooth or not) has fired one.
+ */
+async function countScrolls(page: Page) {
+  await strip(page).evaluate(
+    (el) =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const w = window as unknown as { __stripScrolls: number };
+            w.__stripScrolls = 0;
+            el.addEventListener("scroll", () => w.__stripScrolls++);
+            done();
+          }),
+        ),
+      ),
+  );
+}
+const scrolls = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((done) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => done((window as unknown as { __stripScrolls: number }).__stripScrolls)),
+        ),
+      ),
+  );
+
 /** Collapse and Close lie whole inside the panel, after the strip's visible box. */
 async function expectControlsAtEnd(page: Page) {
   const s = (await strip(page).boundingBox())!;
@@ -147,7 +183,9 @@ test("a tab out of sight that becomes active is brought into view: opened again 
   expect((await placement(page, third)).whole).toBe(false);
   const at = (await third.getByRole("button").first().boundingBox())!;
   await page.mouse.move(at.x + 12, at.y + at.height / 2);
+  await countScrolls(page);
   await page.mouse.down();
+  expect(await scrolls(page)).toBe(0);
   expect(await strip(page).evaluate((el) => el.scrollLeft)).toBe(0);
   await page.mouse.up();
   await expect(activeTab(page)).toContainText(LONG[0]!);
@@ -180,6 +218,88 @@ test("a tab wider than the strip: its start is in view, from either side", async
   await expectWhole(page, activeTab(page));
   await openLogs(page, huge);
   await expect.poll(async () => (await placement(page, tab)).startShown).toBe(true);
+
+  // Its close button, reached from the keyboard, lies past the strip's end: it
+  // is the button that comes into view, not the tab's start.
+  await openLogs(page, LONG[1]!);
+  await expectWhole(page, activeTab(page));
+  await panel(page).getByRole("button", { name: "Collapse log panel" }).focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+Tab");
+  const focused = page.locator(":focus");
+  await expect(focused).toHaveAccessibleName(`Close ${huge} logs`);
+  await expectWhole(page, focused);
+});
+
+// Closing a tab that is not the open one is no request to show the open one:
+// the strip stays where it is, so the next click lands where the pointer is.
+test("closing another tab leaves the strip where it is", async ({ page }) => {
+  await boot(page);
+  for (const pod of FOUR) await openLogs(page, pod);
+  await expectWhole(page, activeTab(page));
+  await scrollStrip(page, 0);
+  const tabs = strip(page).locator("[data-log-tab]");
+  for (const [pod, next] of [
+    ["api-0", "worker-0"],
+    ["worker-0", LONG[0]!],
+  ] as const) {
+    const close = tabs.first().getByRole("button", { name: `Close ${pod} logs` });
+    await tabs.first().hover();
+    const at = (await close.boundingBox())!;
+    const point = { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+    await countScrolls(page);
+    await page.mouse.click(point.x, point.y);
+    await expect(tabs.first()).toContainText(next);
+    expect(await scrolls(page)).toBe(0);
+    expect(await strip(page).evaluate((el) => el.scrollLeft)).toBe(0);
+    // Under the pointer: the tab that took the first place, not one far along.
+    const under = await page.evaluate(
+      ({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-log-tab]")?.textContent ?? "",
+      point,
+    );
+    expect(under).toContain(next);
+  }
+  await expect(activeTab(page)).toContainText(LONG[1]!);
+});
+
+// The open tab asked for again after the strip was scrolled away by hand.
+test("the open tab asked for again comes back into view: opened from the list, or clicked where it shows", async ({
+  page,
+}) => {
+  await boot(page);
+  for (const pod of FOUR) await openLogs(page, pod);
+  await expectWhole(page, activeTab(page));
+  await scrollStrip(page, 0);
+  expect((await placement(page, activeTab(page))).whole).toBe(false);
+  await openLogs(page, LONG[1]!);
+  await expectWhole(page, activeTab(page));
+
+  // Scrolled until the open tab is cut by the end edge, then clicked.
+  const max = await strip(page).evaluate((el) => el.scrollWidth - el.clientWidth);
+  await scrollStrip(page, max - 120);
+  expect((await placement(page, activeTab(page))).whole).toBe(false);
+  const at = (await activeTab(page).getByRole("button").first().boundingBox())!;
+  await page.mouse.click(at.x + 12, at.y + at.height / 2);
+  await expectWhole(page, activeTab(page));
+});
+
+// The window resized while the keyboard is on a tab that is not the open one:
+// that tab stays in view.
+test("keyboard: a focused tab stays in view when the window resizes", async ({ page }) => {
+  await boot(page);
+  for (const pod of FOUR) await openLogs(page, pod);
+  await expectWhole(page, activeTab(page));
+  await panel(page).getByRole("button", { name: "Collapse log panel" }).focus();
+  for (let i = 0; i < FOUR.length * 2; i++) await page.keyboard.press("Shift+Tab");
+  const focused = page.locator(":focus");
+  await expect(focused).toHaveAccessibleName(/api-0/);
+  await expectWhole(page, focused);
+  const width = await strip(page).evaluate((el) => el.clientWidth);
+  await countScrolls(page);
+  await page.setViewportSize({ width: 860, height: 600 });
+  await expect.poll(() => strip(page).evaluate((el) => el.clientWidth)).toBeGreaterThan(width);
+  // Nothing scrolls the strip: the focused tab was in view and stays there.
+  expect(await scrolls(page)).toBe(0);
+  expect((await placement(page, focused)).whole).toBe(true);
 });
 
 test("the strip shows that it scrolls: a fade at the end while tabs are hidden there, a line at the start", async ({

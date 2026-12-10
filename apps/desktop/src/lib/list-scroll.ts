@@ -37,7 +37,10 @@ export function scrollHints({
  * (#768: the open log tab). It moves as little as it can, keeps the item
  * `insetStart` / `insetEnd` clear of the edges (where the hints above are
  * drawn), and shows the start of an item wider than itself. `start` and `end`
- * are the item's edges in the scrolled content.
+ * are the item's edges in the scrolled content. A new offset is rounded
+ * outward (up going forward, down going back): WebKit drops the fraction of a
+ * scroll offset where Chromium rounds it, which could leave the item a pixel
+ * under an edge.
  */
 export function revealLeft({
   scrollLeft,
@@ -59,5 +62,7 @@ export function revealLeft({
   let left = scrollLeft;
   if (end + insetEnd > left + clientWidth) left = end + insetEnd - clientWidth;
   if (start - insetStart < left) left = start - insetStart;
+  if (left > scrollLeft) left = Math.ceil(left);
+  else if (left < scrollLeft) left = Math.floor(left);
   return Math.max(0, Math.min(left, scrollWidth - clientWidth));
 }

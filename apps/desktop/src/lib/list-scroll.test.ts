@@ -82,6 +82,17 @@ describe("revealLeft", () => {
     expect(revealLeft({ ...strip, scrollLeft: 800, start: 300, end: 900 })).toBe(292);
   });
 
+  // WebKit drops the fraction of a scroll offset where Chromium rounds it: a
+  // fractional target could leave the tab a pixel under an edge.
+  it("rounds outward: up when scrolling forward, down when scrolling back", () => {
+    expect(revealLeft({ ...strip, scrollLeft: 0, start: 400.2, end: 470.3 })).toBe(19);
+    expect(revealLeft({ ...strip, scrollLeft: 0, start: 400.2, end: 469.9 })).toBe(18);
+    expect(revealLeft({ ...strip, scrollLeft: 500, start: 200.8, end: 400 })).toBe(192);
+    expect(revealLeft({ ...strip, scrollLeft: 500, start: 200.2, end: 400 })).toBe(192);
+    // A tab already in view leaves a fractional offset as it is.
+    expect(revealLeft({ ...strip, scrollLeft: 100.5, start: 200, end: 300 })).toBe(100.5);
+  });
+
   it("never asks for more than the strip can scroll", () => {
     expect(revealLeft({ ...strip, scrollLeft: 0, start: 1100, end: 1200 })).toBe(1200 - 484);
     expect(revealLeft({ ...strip, scrollWidth: 300, scrollLeft: 0, start: 200, end: 290 })).toBe(0);

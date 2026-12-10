@@ -8,21 +8,28 @@
 	import StreamState from './StreamState.svelte';
 
 	// The tabs scroll sideways beside the panel's own controls, which stay at the
-	// strip's end (#768). The open tab is brought whole into view when a log opens
-	// or another tab becomes active, and while tabs are out of sight on a side the
-	// strip shows it with the edges of a list's sideways scroll (#679, app.css
-	// `.list-fade-*`). The scroll padding keeps a tab clear of those edges, for
-	// this and for the browser's own scroll to a focused tab; the scroll is smooth
-	// unless the system asks for reduced motion. A tab that takes keyboard focus
-	// is brought into view the same way, at once: the browser scrolls to a focused
-	// control that is out of sight, but leaves one partly in view where it is, and
-	// its scroll would cut short a smooth one still running. Focus from a pointer
-	// moves nothing: the tab would slide away under a press; the click that
-	// follows makes it the open tab, which then comes into view.
+	// strip's end (#768). The open tab is brought whole into view on each request
+	// of the store (a log opened, a tab focused or clicked, also the open one; not
+	// another tab closed, which would slide the strip away under the pointer),
+	// and while tabs are out of sight on a side the strip shows it with the edges
+	// of a list's sideways scroll (#679, app.css `.list-fade-*`). The scroll
+	// padding keeps a tab clear of those edges, for this and for the browser's own
+	// scroll to a focused control; the scroll is smooth unless the system asks
+	// for reduced motion.
+	//
+	// A tab whose control takes keyboard focus is brought into view the same way,
+	// at once: the browser scrolls to a focused control that is out of sight, but
+	// leaves one partly in view where it is, and its scroll would cut short a
+	// smooth one still running. In a tab wider than the strip, the control itself
+	// is shown (the tab's start would leave its close button out of sight). Focus
+	// from a pointer moves nothing: the tab would slide away under a press; the
+	// click that follows makes it the open tab, which then comes into view.
 	let hiddenStart = $state(false);
 	let hiddenEnd = $state(false);
 	let scroller = $state<HTMLElement | null>(null);
 	let resizes: ResizeObserver | null = null;
+	/** The tabs whose size is watched. */
+	let observed: Element[] = [];
 
 	function measure(el: HTMLElement) {
 		const hints = scrollHints({ scrollLeft: el.scrollLeft, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth });
@@ -32,35 +39,54 @@
 
 	const activeTab = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-log-tab][data-active="true"]');
 
-	function reveal(el: HTMLElement, tab = activeTab(el), behavior: ScrollBehavior = 'auto') {
-		if (tab) {
+	function insets(el: HTMLElement) {
+		const style = getComputedStyle(el);
+		return { insetStart: parseFloat(style.scrollPaddingLeft) || 0, insetEnd: parseFloat(style.scrollPaddingRight) || 0 };
+	}
+
+	/** The control in the strip that has keyboard focus, if any. */
+	function keyboardFocus(el: HTMLElement): HTMLElement | null {
+		const focused = document.activeElement;
+		return focused instanceof HTMLElement && el.contains(focused) && focused.matches(':focus-visible') ? focused : null;
+	}
+
+	/** What a focused control shows: its tab, or itself in a tab wider than the strip. */
+	function focusTarget(el: HTMLElement, control: HTMLElement): HTMLElement | null {
+		const tab = control.closest<HTMLElement>('[data-log-tab]');
+		if (!tab) return null;
+		const { insetStart, insetEnd } = insets(el);
+		return tab.getBoundingClientRect().width + insetStart + insetEnd > el.clientWidth ? control : tab;
+	}
+
+	/** Scrolls the strip until `target` (a tab, or a control in one) lies whole in view. */
+	function show(el: HTMLElement, target: HTMLElement | null, behavior: ScrollBehavior = 'auto') {
+		if (target) {
 			const box = el.getBoundingClientRect();
-			const r = tab.getBoundingClientRect();
+			const r = target.getBoundingClientRect();
 			const start = r.left - box.left - el.clientLeft + el.scrollLeft;
-			const style = getComputedStyle(el);
 			const left = revealLeft({
 				scrollLeft: el.scrollLeft,
 				clientWidth: el.clientWidth,
 				scrollWidth: el.scrollWidth,
 				start,
 				end: start + r.width,
-				insetStart: parseFloat(style.scrollPaddingLeft) || 0,
-				insetEnd: parseFloat(style.scrollPaddingRight) || 0
+				...insets(el)
 			});
 			if (left !== el.scrollLeft) el.scrollTo({ left, behavior });
 		}
 		measure(el);
 	}
 
-	// Scrolling, and any change of size. The strip, or the open tab, changing
-	// size (the window, a stream state's word) brings that tab back into view;
-	// another tab changing size only updates the edges.
+	// Scrolling, and any change of size. The strip, or the tab it follows,
+	// changing size (the window, a stream state's word) brings that tab back into
+	// view: the one with keyboard focus, else the open one. Another tab changing
+	// size only updates the edges.
 	function watch(el: HTMLElement) {
 		scroller = el;
 		const update = () => measure(el);
 		const focused = (e: FocusEvent) => {
-			const target = e.target instanceof HTMLElement ? e.target : null;
-			if (target?.matches(':focus-visible')) reveal(el, target.closest<HTMLElement>('[data-log-tab]'), 'instant');
+			const control = e.target instanceof HTMLElement ? e.target : null;
+			if (control?.matches(':focus-visible')) show(el, focusTarget(el, control), 'instant');
 		};
 		el.addEventListener('scroll', update, { passive: true });
 		el.addEventListener('focusin', focused);
@@ -68,8 +94,10 @@
 			typeof ResizeObserver === 'undefined'
 				? null
 				: new ResizeObserver((entries) => {
-						const tab = activeTab(el);
-						if (entries.some((e) => e.target === el || e.target === tab)) reveal(el);
+						const control = keyboardFocus(el);
+						const target = control ? focusTarget(el, control) : activeTab(el);
+						const tab = target?.closest('[data-log-tab]');
+						if (entries.some((e) => e.target === el || e.target === tab)) show(el, target, control ? 'instant' : 'auto');
 						else measure(el);
 					});
 		resizes?.observe(el);
@@ -78,18 +106,29 @@
 			el.removeEventListener('focusin', focused);
 			resizes?.disconnect();
 			resizes = null;
+			observed = [];
 			scroller = null;
 		};
 	}
 
-	// A log opened or closed, another tab made active.
+	// A log opened or closed: watch the size of the tabs there are, and update
+	// the edges.
 	$effect(() => {
 		void logPanel.sessions;
-		void logPanel.activeKey;
 		const el = scroller;
 		if (!el) return;
-		for (const tab of el.children) resizes?.observe(tab);
-		reveal(el);
+		const tabs = [...el.children];
+		for (const tab of observed) if (!tabs.includes(tab)) resizes?.unobserve(tab);
+		for (const tab of tabs) if (!observed.includes(tab)) resizes?.observe(tab);
+		observed = tabs;
+		measure(el);
+	});
+
+	// A request to show the open tab.
+	$effect(() => {
+		void logPanel.revealRequests;
+		const el = scroller;
+		if (el) show(el, activeTab(el));
 	});
 </script>
 
