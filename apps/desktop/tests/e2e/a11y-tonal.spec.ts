@@ -433,6 +433,27 @@ test.describe("forced colours (forced-colors: active)", () => {
       expect(await ringOf(pressed), "pressed chip").toBe(canvasText);
       await focusVisible(page, row);
       expect(await ringOf(row, "::after"), "selected row").toBe(highlightText);
+
+      // The "you are here" bar (#645) of the selected row, the current nav row and
+      // the active log tab reads on Highlight: it takes HighlightText.
+      expect((await here(row))?.colour, "selected row's bar").toBe(highlightText);
+      expect((await here(nav))?.colour, "current nav row's bar").toBe(highlightText);
+      await openLogs.click();
+      const tab = page.locator('[data-log-tab][data-active="true"]');
+      expect(await bg(tab)).toBe(highlight);
+      expect((await here(tab))?.colour, "active log tab's bar").toBe(highlightText);
+      // Each bar lies inside its Highlight fill, clear of the edge: against the canvas a
+      // HighlightText bar would read as a notch cut out of the item.
+      for (const [label, el] of [
+        ["selected row", row],
+        ["current nav row", nav],
+        ["active log tab", tab],
+      ] as const) {
+        const b = (await here(el))!.box;
+        const r = (await el.boundingBox())!;
+        const inset = Math.min(b.left - r.x, b.top - r.y, r.x + r.width - b.right, r.y + r.height - b.bottom);
+        expect(inset, `${label}: the bar inside its fill`).toBeGreaterThanOrEqual(1);
+      }
     });
 
     test(`${theme} app on a ${scheme} system palette: Preferences, menus, palette and meters`, async ({ page }) => {
@@ -876,6 +897,37 @@ const ring = (el: Locator) =>
     const drawn = shadows.find((sh) => /inset/.test(sh) && /\s0px\s0px\s0px\s[1-9][\d.]*px/.test(sh));
     return drawn?.match(/^\s*(\w+\([^)]*\)|#\w+|\w+)/)?.[1] ?? "transparent";
   });
+/**
+ * The "you are here" bar (#645) drawn by `el` or an element inside it, as a
+ * ::before or ::after with a fill: its colour, its thin side and its box in the
+ * viewport; null when there is none.
+ */
+const here = (el: Locator) =>
+  el.evaluate((root) => {
+    for (const n of [root, ...root.querySelectorAll("*")]) {
+      for (const pseudo of ["::before", "::after"]) {
+        const s = getComputedStyle(n, pseudo);
+        if (s.content === "none" || s.content === "normal" || s.display === "none") continue;
+        if (s.backgroundColor === "rgba(0, 0, 0, 0)" || s.backgroundColor === "transparent") continue;
+        const [w, h] = [parseFloat(s.width), parseFloat(s.height)];
+        if (!(Math.min(w, h) > 0 && Math.min(w, h) <= 4 && Math.max(w, h) >= 8)) continue;
+        const r = n.getBoundingClientRect();
+        const top = r.top + n.clientTop + parseFloat(s.top);
+        const left = r.left + n.clientLeft + parseFloat(s.left);
+        return {
+          colour: s.backgroundColor,
+          size: Math.min(w, h),
+          box: { top, left, bottom: top + h, right: left + w },
+        };
+      }
+    }
+    return null;
+  });
+
+type Box = { top: number; left: number; bottom: number; right: number };
+/** The gap between two boxes, in px: negative when they overlap. */
+const apart = (a: Box, b: Box) => Math.max(a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom);
+
 /** The colour of an element's top border; transparent when it has none. */
 const borderColour = (el: Locator) =>
   el.evaluate((n) => {
@@ -975,6 +1027,145 @@ test.describe("non-text contrast (WCAG 1.4.11) of the controls the token matrix 
         await expect(toggle).toHaveAttribute("aria-pressed", "false");
         expect(await ring(toggle), "resting has no ring").toBe("transparent");
       }
+    });
+
+    // #645: where you are is a 3 px primary bar, not the fill alone (1.2–2.2:1 from the ground).
+    test(`${theme}: the selected row, the current sidebar row and the active log tab carry a primary bar, and nothing moves`, async ({
+      page,
+    }) => {
+      await boot(page, theme);
+      const aside = page.getByRole("complementary");
+      const pods = aside.locator("[data-nav]").filter({ hasText: /^Pods/ }).first();
+      const podsLabel = pods.getByText("Pods", { exact: true });
+      const [podsBefore, podsLabelBefore] = [await pods.boundingBox(), await podsLabel.boundingBox()];
+      expect(await here(pods), "Pods before it is current").toBeNull();
+      await aside.getByText("Pods", { exact: true }).click();
+      await expect(pods).toHaveAttribute("data-active", "true");
+
+      // The selected row: same place and height, and its name in the same place, as
+      // before it was selected (the panel it opens narrows the card, not the row's height).
+      const row = (name: string) => page.locator("main .list-row").filter({ has: page.getByText(name, { exact: true }) });
+      const api = row("api-0");
+      const name = api.getByText("api-0", { exact: true });
+      const place = async (l: Locator) => {
+        const b = (await l.boundingBox())!;
+        return { x: b.x, y: b.y, height: b.height };
+      };
+      const [rowBefore, nameBefore] = [await place(api), await place(name)];
+      expect(await here(api), "api-0 before it is selected").toBeNull();
+      await api.click();
+      await expect(page.getByRole("dialog", { name: "api-0" })).toBeVisible();
+      await expect(api).toHaveAttribute("data-selected", "true");
+      expect(await place(api), "selected row box").toEqual(rowBefore);
+      expect(await place(name), "selected row name").toEqual(nameBefore);
+      expect(await here(row("worker-0")), "an unselected row").toBeNull();
+      const card = await bg(page.locator("main"));
+      const rowBar = await here(api);
+      expect(rowBar, "selected row has a bar").not.toBeNull();
+      expect(rowBar!.size).toBe(3);
+      expect(await contrast(page, rowBar!.colour, await bg(api)), "row bar on its fill").toBeGreaterThanOrEqual(3);
+      expect(await contrast(page, rowBar!.colour, card), "row bar on the card").toBeGreaterThanOrEqual(3);
+      // Hovered and focused, it stays; the ring is drawn as well.
+      await api.hover();
+      expect(await here(api), "hovered selected row").not.toBeNull();
+      await focusVisible(page, api);
+      expect(await here(api), "focused selected row").not.toBeNull();
+      expect(await api.evaluate((n) => getComputedStyle(n, "::after").outlineStyle)).toBe("solid");
+      // Compact: the row keeps the height of the others and the bar stays inside it.
+      await page.evaluate(() => (document.documentElement.dataset.density = "compact"));
+      const [sel, other] = [(await api.boundingBox())!, (await row("worker-0").boundingBox())!];
+      expect(sel.height).toBe(other.height);
+      const compactBar = await here(api);
+      expect(compactBar).not.toBeNull();
+      expect(compactBar!.box.top).toBeGreaterThanOrEqual(sel.y);
+      expect(compactBar!.box.bottom).toBeLessThanOrEqual(sel.y + sel.height);
+      await page.evaluate(() => (document.documentElement.dataset.density = "comfortable"));
+
+      // The current sidebar row.
+      expect(await pods.boundingBox(), "current sidebar row box").toEqual(podsBefore);
+      expect(await podsLabel.boundingBox(), "current sidebar row label").toEqual(podsLabelBefore);
+      const navBar = await here(pods);
+      expect(navBar, "current sidebar row has a bar").not.toBeNull();
+      expect(navBar!.size).toBe(3);
+      expect(await contrast(page, navBar!.colour, await bg(pods)), "sidebar bar on its fill").toBeGreaterThanOrEqual(3);
+      expect(await contrast(page, navBar!.colour, await ground(aside)), "sidebar bar on the sidebar").toBeGreaterThanOrEqual(3);
+      expect(await here(aside.locator('[data-nav][data-active="false"]').first()), "another sidebar row").toBeNull();
+
+      // The active log tab: two sessions, the same tab active and not.
+      await page.getByRole("button", { name: "Open logs" }).click();
+      await row("worker-0").click();
+      await expect(page.getByRole("dialog", { name: "worker-0" })).toBeVisible();
+      await page.getByRole("button", { name: "Open logs" }).click();
+      const tabs = page.getByTestId("log-tabs");
+      const apiTab = tabs.locator("[data-log-tab]").filter({ hasText: "api-0" });
+      await expect(tabs.locator("[data-log-tab]")).toHaveCount(2);
+      await expect(apiTab).toHaveAttribute("data-active", "false");
+      const tabLabel = apiTab.getByText("api-0", { exact: true });
+      const [tabBefore, tabLabelBefore] = [await apiTab.boundingBox(), await tabLabel.boundingBox()];
+      expect(await here(apiTab), "an inactive tab").toBeNull();
+      const tabButton = apiTab.getByRole("button", { name: /api-0/ }).first();
+      await tabButton.click();
+      await expect(apiTab).toHaveAttribute("data-active", "true");
+      expect(await apiTab.boundingBox(), "active tab box").toEqual(tabBefore);
+      expect(await tabLabel.boundingBox(), "active tab label").toEqual(tabLabelBefore);
+      // In both densities the tab's focus ring and its close button keep clear of the
+      // bar: at least 1 px of the fill between ring and bar, no overlap with the button.
+      for (const density of ["comfortable", "compact"]) {
+        await page.evaluate((d) => (document.documentElement.dataset.density = d), density);
+        await focusVisible(page, tabButton);
+        const bar = (await here(apiTab))!.box;
+        const ringBox = await tabButton.evaluate((n) => {
+          const s = getComputedStyle(n);
+          const grow = parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset);
+          const r = n.getBoundingClientRect();
+          return { top: r.top - grow, left: r.left - grow, bottom: r.bottom + grow, right: r.right + grow };
+        });
+        const closeBox = await apiTab.getByRole("button", { name: "Close api-0 logs" }).evaluate((n) => {
+          const r = n.getBoundingClientRect();
+          return { top: r.top, left: r.left, bottom: r.bottom, right: r.right };
+        });
+        expect(apart(ringBox, bar), `${density}: fill between the focus ring and the bar`).toBeGreaterThanOrEqual(1);
+        expect(apart(closeBox, bar), `${density}: the close button clear of the bar`).toBeGreaterThanOrEqual(0);
+      }
+      await page.evaluate(() => (document.documentElement.dataset.density = "comfortable"));
+      const tabBar = await here(apiTab);
+      expect(tabBar, "active tab has a bar").not.toBeNull();
+      expect(tabBar!.size).toBe(3);
+      expect(await contrast(page, tabBar!.colour, await bg(apiTab)), "tab bar on its fill").toBeGreaterThanOrEqual(3);
+      expect(await contrast(page, tabBar!.colour, await ground(tabs)), "tab bar on the strip").toBeGreaterThanOrEqual(3);
+    });
+
+    // #645: in a namespace group the name keeps its indent in the row's first cell,
+    // which draws the bar: the same selected and not, in a resource list and a generic kind.
+    test(`${theme}: grouped by namespace, a selected row keeps its name's indent and has its bar`, async ({ page }) => {
+      await page.addInitScript(() => window.localStorage.setItem("cubelite.lists.groupByNamespace", "true"));
+      await boot(page, theme);
+      const aside = page.getByRole("complementary");
+      const check = async (label: string, name: string, open: () => Promise<void>) => {
+        await open();
+        const row = page.locator("main .list-row").filter({ has: page.getByText(name, { exact: true }) });
+        const text = row.getByText(name, { exact: true });
+        const offset = async () => (await text.boundingBox())!.x - (await row.boundingBox())!.x;
+        // The row's 12 px padding and the group's 18 px indent.
+        expect(await offset(), `${label}: indent of a name in a group`).toBeCloseTo(30, 0);
+        const before = { offset: await offset(), y: (await text.boundingBox())!.y };
+        await row.click();
+        await expect(row).toHaveAttribute("data-selected", "true");
+        expect({ offset: await offset(), y: (await text.boundingBox())!.y }, `${label}: name selected`).toEqual(before);
+        const bar = await here(row);
+        expect(bar, `${label}: bar`).not.toBeNull();
+        expect(bar!.box.right, `${label}: bar clear of the name`).toBeLessThan((await text.boundingBox())!.x);
+        await page.keyboard.press("Escape");
+      };
+      await check("Pods", "api-0", async () => {
+        await aside.getByText("Pods", { exact: true }).click();
+        await expect(page.getByRole("main").getByText("api-0", { exact: true })).toBeVisible();
+      });
+      await check("DaemonSets", "fluent-bit", async () => {
+        await aside.getByRole("button", { name: /^Workloads/ }).click();
+        await aside.getByText("DaemonSets", { exact: true }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "DaemonSets" })).toBeVisible();
+      });
     });
 
     test(`${theme}: toolbar text fields and selects have a 3:1 edge`, async ({ page }) => {
