@@ -140,8 +140,8 @@
 {#snippet nameCells(item: T, inGroup: boolean)}
 	{@const name = accessors.name(item)}
 	<!-- As tall as the row: a badge passing under it while the columns scroll must not show above or below the name. -->
-	<span class="{LIST_STICKY} flex min-w-0 items-center self-stretch {inGroup ? 'pl-4.5' : ''}">
-		<span class="type-data truncate text-text {nameSuffix ? 'min-w-12' : ''}" title={name}>{name}</span>
+	<span class="{LIST_STICKY} flex min-w-0 items-center self-stretch">
+		<span class="type-data truncate text-text {inGroup ? 'ml-4.5' : ''} {nameSuffix ? 'min-w-12' : ''}" title={name}>{name}</span>
 		<!-- The suffix keeps its whole width (a badge's word is its state); the name
 		     truncates, its full text in the title. -->
 		{#if nameSuffix}

@@ -105,6 +105,16 @@ const CONTROLS: { control: string; fg: string; on: string[] }[] = [
   { control: "meter fill", fg: "primary", on: ["outline"] },
   { control: "meter fill, high", fg: "warning", on: ["outline"] },
   { control: "meter fill, critical", fg: "error", on: ["outline"] },
+  // Where you are (#645): the selected list row, the current sidebar row and the
+  // active log tab carry a 3 px primary bar. Their fill alone is 1.2–2.2:1 from
+  // the ground; the bar sits on that fill, at the edge of the card, the sidebar
+  // (the window) or the log panel's tab strip.
+  { control: "selected row: bar on its fill", fg: "primary", on: ["primary-container"] },
+  { control: "selected row: bar on the card", fg: "primary", on: ["surface-container"] },
+  { control: "current sidebar row: bar on its fill", fg: "primary", on: ["primary-container"] },
+  { control: "current sidebar row: bar on the sidebar", fg: "primary", on: ["surface-window"] },
+  { control: "active log tab: bar on its fill", fg: "primary", on: ["surface-container-high"] },
+  { control: "active log tab: bar on the tab strip", fg: "primary", on: ["surface-container"] },
   // Focus ring: outside a control it sits on the surface; inside a row it sits
   // on the row: hovered, selected (tonal), or a current nav row.
   { control: "focus ring", fg: "primary", on: [...SURFACES, "surface-container-high", "primary-container"] },

@@ -431,6 +431,57 @@
     --color-text-muted: var(--color-on-primary-container);
     --color-text-subtle: var(--color-on-primary-container);
   }
+  /* The first cell of a row and of the column header, where it stays in view
+     while the columns scroll sideways, reaches back over the row's start
+     padding: at rest it covers what the padding covered, so nothing moves;
+     once stuck at the scroller's edge it keeps the name as far from that edge
+     as at rest, and room for a selected row's bar (below). Its start corners
+     follow the row's until it sticks. A namespace group's indent is on the
+     name inside it. */
+  :is(.list-row, .list-head) > .list-sticky:first-child {
+    margin-inline-start: calc(-1 * var(--spacing-3));
+    padding-inline-start: var(--spacing-3);
+    border-start-start-radius: inherit;
+    border-end-start-radius: inherit;
+  }
+  [data-hidden-start] :is(.list-row, .list-head) > .list-sticky:first-child {
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+  }
+  /* Where you are (#645). The selected list row, the current sidebar row and
+     the active log tab have a fill only 1.2–2.2:1 from the ground; a 3 px
+     primary bar says it at 3:1 or more, on the fill and on the ground. It is
+     drawn over the item's own room: no text moves, nothing changes size. A
+     row's bar is drawn by its first cell, so it stays in view while the
+     columns scroll sideways (a row with no cell that stays draws its own).
+     Rows and sidebar rows: at the start edge, half the item's height. */
+  .list-row[data-selected="true"] > .list-sticky:first-child::before,
+  .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
+  [data-nav][data-active="true"]::before,
+  [data-log-tab][data-active="true"]::before {
+    content: "";
+    position: absolute;
+    border-radius: 9999px;
+    background-color: var(--color-primary);
+    pointer-events: none;
+  }
+  .list-row[data-selected="true"] > .list-sticky:first-child::before,
+  .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
+  [data-nav][data-active="true"]::before {
+    inset-block: 25%;
+    inset-inline-start: 4px;
+    width: 3px;
+  }
+  /* A log tab: along its bottom edge, as a tab strip marks the open tab. */
+  [data-log-tab][data-active="true"]::before {
+    inset-inline: 14px;
+    bottom: 0;
+    height: 3px;
+  }
+  [data-nav],
+  [data-log-tab] {
+    position: relative;
+  }
 }
 
 /* Sideways scroll of a list (#679, Tonal §8.1). The scroller's own bar can sit
@@ -745,6 +796,13 @@
   /* A focus ring inside a highlighted row. */
   .list-row[data-selected="true"]:focus-visible::after {
     outline-color: HighlightText;
+  }
+  /* The "you are here" bar (#645) sits on Highlight. */
+  .list-row[data-selected="true"] > .list-sticky:first-child::before,
+  .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
+  [data-nav][data-active="true"]::before,
+  [data-log-tab][data-active="true"]::before {
+    background-color: HighlightText;
   }
   /* The edges of a list's sideways scroll (#679): the browser drops the fade's
      gradient; each line takes the text colour. */

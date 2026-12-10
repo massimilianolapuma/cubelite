@@ -154,8 +154,8 @@
 			>
 				{#each plan as column, i (i)}
 					{#if column.kind === 'name'}
-						<span class="flex min-w-0 items-center self-stretch {sticky(i)} {inGroup ? 'pl-4.5' : ''}">
-							<span class="type-data truncate text-text" title={r.name}>{r.name}</span>
+						<span class="flex min-w-0 items-center self-stretch {sticky(i)}">
+							<span class="type-data truncate text-text {inGroup ? 'ml-4.5' : ''}" title={r.name}>{r.name}</span>
 						</span>
 					{:else if column.kind === 'namespace'}
 						<span class="type-data-sm truncate text-text-muted">{r.namespace ?? ''}</span>

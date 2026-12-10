@@ -218,12 +218,27 @@ A second table, `CONTROLS`, holds the edge, indicator or glyph that identifies e
 `outline-strong` edge (forms, and the filled toolbar fields and selects, on their fill and on the
 card or window), the switch, a checked checkbox, the selected segment's and a pressed chip's or
 log toolbar toggle's `primary` ring (on its fill and on the card), icon glyphs, a pressed icon
-toggle, the meter track's edge and fills, and the focus ring on every surface and row. A control
-named by its own text (a chip's label) is identified by that text, held to 4.5:1 above.
+toggle, the meter track's edge and fills, the bar that says where you are (below), and the focus
+ring on every surface and row. A control named by its own text (a chip's label) is identified by
+that text, held to 4.5:1 above.
 
 Every colour role must appear in one of the tables or in the exempt list with a reason. What the
 tables cannot see (a ring drawn on a real fill, a meter on its card, the controls in forced
 colours) is checked in the browser by `apps/desktop/tests/e2e/a11y-tonal.spec.ts`.
+
+### Where you are
+
+The selected list row, the current sidebar row and the open log tab have a tonal fill only
+1.2–2.2:1 from what is around it, so the fill is never the only cue: each carries a 3 px `primary`
+bar (`app.css`, #645), 4.4:1 or more on its fill and on the card, the window or the tab strip.
+Rows and sidebar rows have it at the start edge, 4 px in and half the item's height; a log tab along
+its bottom edge, as tab strips mark the open tab. It is drawn over the item's own room: no text
+moves and nothing changes size between selected and not. A row's bar is drawn by its first cell,
+which stays in view while the columns scroll sideways (that cell reaches back over the row's start
+padding, so the name keeps its gap from the edge there too). In forced colours it takes
+`HighlightText` on the `Highlight` fill. A new selected or current state takes the same bar, not a
+stronger fill (a fill 3:1 from the card leaves its text under 4.5:1 and the state glyphs under 3:1)
+and not a ring (a `primary` ring means pressed, and the focus ring is one too).
 
 ### More contrast, forced colours, reduced motion
 

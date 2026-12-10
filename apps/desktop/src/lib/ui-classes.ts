@@ -89,7 +89,9 @@ export const LIST_PINNED = "sticky left-0 z-[11] w-[100cqw]";
  * First cell of a row and of the column header: stays in view while the
  * columns scroll sideways. It takes its row's background, so the cells that
  * pass under it do not show through. ListCard draws the edge they pass under
- * at the right of the header's `.list-sticky` cell.
+ * at the right of the header's `.list-sticky` cell. As the first cell, app.css
+ * stretches it back over the row's start padding, where it draws a selected
+ * row's bar (#645): indent what is inside it, not the cell.
  */
 export const LIST_STICKY = "list-sticky sticky left-0 z-[1] bg-inherit";
 

@@ -433,6 +433,15 @@ test.describe("forced colours (forced-colors: active)", () => {
       expect(await ringOf(pressed), "pressed chip").toBe(canvasText);
       await focusVisible(page, row);
       expect(await ringOf(row, "::after"), "selected row").toBe(highlightText);
+
+      // The "you are here" bar (#645) of the selected row, the current nav row and
+      // the active log tab reads on Highlight: it takes HighlightText.
+      expect((await here(row))?.colour, "selected row's bar").toBe(highlightText);
+      expect((await here(nav))?.colour, "current nav row's bar").toBe(highlightText);
+      await openLogs.click();
+      const tab = page.locator('[data-log-tab][data-active="true"]');
+      expect(await bg(tab)).toBe(highlight);
+      expect((await here(tab))?.colour, "active log tab's bar").toBe(highlightText);
     });
 
     test(`${theme} app on a ${scheme} system palette: Preferences, menus, palette and meters`, async ({ page }) => {
@@ -876,6 +885,33 @@ const ring = (el: Locator) =>
     const drawn = shadows.find((sh) => /inset/.test(sh) && /\s0px\s0px\s0px\s[1-9][\d.]*px/.test(sh));
     return drawn?.match(/^\s*(\w+\([^)]*\)|#\w+|\w+)/)?.[1] ?? "transparent";
   });
+/**
+ * The "you are here" bar (#645) drawn by `el` or an element inside it, as a
+ * ::before or ::after with a fill: its colour, its thin side and its box in the
+ * viewport; null when there is none.
+ */
+const here = (el: Locator) =>
+  el.evaluate((root) => {
+    for (const n of [root, ...root.querySelectorAll("*")]) {
+      for (const pseudo of ["::before", "::after"]) {
+        const s = getComputedStyle(n, pseudo);
+        if (s.content === "none" || s.content === "normal" || s.display === "none") continue;
+        if (s.backgroundColor === "rgba(0, 0, 0, 0)" || s.backgroundColor === "transparent") continue;
+        const [w, h] = [parseFloat(s.width), parseFloat(s.height)];
+        if (!(Math.min(w, h) > 0 && Math.min(w, h) <= 4 && Math.max(w, h) >= 8)) continue;
+        const r = n.getBoundingClientRect();
+        const top = r.top + n.clientTop + parseFloat(s.top);
+        const left = r.left + n.clientLeft + parseFloat(s.left);
+        return {
+          colour: s.backgroundColor,
+          size: Math.min(w, h),
+          box: { top, left, bottom: top + h, right: left + w },
+        };
+      }
+    }
+    return null;
+  });
+
 /** The colour of an element's top border; transparent when it has none. */
 const borderColour = (el: Locator) =>
   el.evaluate((n) => {
@@ -975,6 +1011,87 @@ test.describe("non-text contrast (WCAG 1.4.11) of the controls the token matrix 
         await expect(toggle).toHaveAttribute("aria-pressed", "false");
         expect(await ring(toggle), "resting has no ring").toBe("transparent");
       }
+    });
+
+    // #645: where you are is a 3 px primary bar, not the fill alone (1.2–2.2:1 from the ground).
+    test(`${theme}: the selected row, the current sidebar row and the active log tab carry a primary bar, and nothing moves`, async ({
+      page,
+    }) => {
+      await boot(page, theme);
+      const aside = page.getByRole("complementary");
+      const pods = aside.locator("[data-nav]").filter({ hasText: /^Pods/ }).first();
+      const podsBefore = await pods.boundingBox();
+      expect(await here(pods), "Pods before it is current").toBeNull();
+      await aside.getByText("Pods", { exact: true }).click();
+      await expect(pods).toHaveAttribute("data-active", "true");
+
+      // The selected row: same place and height, and its name in the same place, as
+      // before it was selected (the panel it opens narrows the card, not the row's height).
+      const row = (name: string) => page.locator("main .list-row").filter({ has: page.getByText(name, { exact: true }) });
+      const api = row("api-0");
+      const name = api.getByText("api-0", { exact: true });
+      const place = async (l: Locator) => {
+        const b = (await l.boundingBox())!;
+        return { x: b.x, y: b.y, height: b.height };
+      };
+      const [rowBefore, nameBefore] = [await place(api), await place(name)];
+      expect(await here(api), "api-0 before it is selected").toBeNull();
+      await api.click();
+      await expect(page.getByRole("dialog", { name: "api-0" })).toBeVisible();
+      await expect(api).toHaveAttribute("data-selected", "true");
+      expect(await place(api), "selected row box").toEqual(rowBefore);
+      expect(await place(name), "selected row name").toEqual(nameBefore);
+      expect(await here(row("worker-0")), "an unselected row").toBeNull();
+      const card = await bg(page.locator("main"));
+      const rowBar = await here(api);
+      expect(rowBar, "selected row has a bar").not.toBeNull();
+      expect(rowBar!.size).toBe(3);
+      expect(await contrast(page, rowBar!.colour, await bg(api)), "row bar on its fill").toBeGreaterThanOrEqual(3);
+      expect(await contrast(page, rowBar!.colour, card), "row bar on the card").toBeGreaterThanOrEqual(3);
+      // Hovered and focused, it stays; the ring is drawn as well.
+      await api.hover();
+      expect(await here(api), "hovered selected row").not.toBeNull();
+      await focusVisible(page, api);
+      expect(await here(api), "focused selected row").not.toBeNull();
+      expect(await api.evaluate((n) => getComputedStyle(n, "::after").outlineStyle)).toBe("solid");
+      // Compact: the row keeps the height of the others and the bar stays inside it.
+      await page.evaluate(() => (document.documentElement.dataset.density = "compact"));
+      const [sel, other] = [(await api.boundingBox())!, (await row("worker-0").boundingBox())!];
+      expect(sel.height).toBe(other.height);
+      const compactBar = await here(api);
+      expect(compactBar).not.toBeNull();
+      expect(compactBar!.box.top).toBeGreaterThanOrEqual(sel.y);
+      expect(compactBar!.box.bottom).toBeLessThanOrEqual(sel.y + sel.height);
+      await page.evaluate(() => (document.documentElement.dataset.density = "comfortable"));
+
+      // The current sidebar row.
+      expect(await pods.boundingBox(), "current sidebar row box").toEqual(podsBefore);
+      const navBar = await here(pods);
+      expect(navBar, "current sidebar row has a bar").not.toBeNull();
+      expect(navBar!.size).toBe(3);
+      expect(await contrast(page, navBar!.colour, await bg(pods)), "sidebar bar on its fill").toBeGreaterThanOrEqual(3);
+      expect(await contrast(page, navBar!.colour, await ground(aside)), "sidebar bar on the sidebar").toBeGreaterThanOrEqual(3);
+      expect(await here(aside.locator('[data-nav][data-active="false"]').first()), "another sidebar row").toBeNull();
+
+      // The active log tab: two sessions, the same tab active and not.
+      await page.getByRole("button", { name: "Open logs" }).click();
+      await row("worker-0").click();
+      await expect(page.getByRole("dialog", { name: "worker-0" })).toBeVisible();
+      await page.getByRole("button", { name: "Open logs" }).click();
+      const tabs = page.getByTestId("log-tabs");
+      const apiTab = tabs.locator("[data-log-tab]").filter({ hasText: "api-0" });
+      await expect(tabs.locator("[data-log-tab]")).toHaveCount(2);
+      await expect(apiTab).toHaveAttribute("data-active", "false");
+      const tabBefore = await apiTab.boundingBox();
+      expect(await here(apiTab), "an inactive tab").toBeNull();
+      await apiTab.getByRole("button", { name: /api-0/ }).first().click();
+      await expect(apiTab).toHaveAttribute("data-active", "true");
+      expect(await apiTab.boundingBox(), "active tab box").toEqual(tabBefore);
+      const tabBar = await here(apiTab);
+      expect(tabBar, "active tab has a bar").not.toBeNull();
+      expect(tabBar!.size).toBe(3);
+      expect(await contrast(page, tabBar!.colour, await bg(apiTab)), "tab bar on its fill").toBeGreaterThanOrEqual(3);
+      expect(await contrast(page, tabBar!.colour, await ground(tabs)), "tab bar on the strip").toBeGreaterThanOrEqual(3);
     });
 
     test(`${theme}: toolbar text fields and selects have a 3:1 edge`, async ({ page }) => {
