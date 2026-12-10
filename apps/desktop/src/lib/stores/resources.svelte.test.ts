@@ -643,6 +643,50 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
     expect(listPods).toHaveBeenCalledTimes(2);
   });
 
+  it("a reload stalled for 10 s is overtaken; its late answer starts nothing", async () => {
+    let releaseStalled!: () => void;
+    let releaseNext!: () => void;
+    vi.mocked(listPods)
+      .mockResolvedValue([pod("new", "default")])
+      .mockImplementationOnce(
+        () => new Promise<PodInfo[]>((resolve) => (releaseStalled = () => resolve([pod("old", "default")]))),
+      )
+      .mockImplementationOnce(
+        () => new Promise<PodInfo[]>((resolve) => (releaseNext = () => resolve([pod("new", "default")]))),
+      );
+    // First reload at 1 s; it does not answer.
+    await stream(10);
+    expect(listPods).toHaveBeenCalledTimes(1);
+    // Events go on: up to 10 s after it started, nothing overtakes it.
+    await stream(99);
+    expect(listPods).toHaveBeenCalledTimes(1);
+    // Once the bound has passed, the reload due runs.
+    await stream(1);
+    expect(listPods).toHaveBeenCalledTimes(2);
+
+    // The stalled one answers late, while the second still runs: its answer is
+    // dropped, and the second keeps the next reloads waiting.
+    releaseStalled();
+    await stream(20);
+    expect(resources.pods).toEqual([]);
+    expect(listPods).toHaveBeenCalledTimes(2);
+
+    // The second answers: what it read shows, and the reload due behind it runs once.
+    releaseNext();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resources.pods.map((p) => p.name)).toEqual(["new"]);
+    expect(listPods).toHaveBeenCalledTimes(3);
+
+    // Quiet, then one event: it reloads 300 ms later, as always.
+    await vi.advanceTimersByTimeAsync(2000);
+    const before = vi.mocked(listPods).mock.calls.length;
+    emit();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(listPods).toHaveBeenCalledTimes(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listPods).toHaveBeenCalledTimes(before + 1);
+  });
+
   it("clearing the lists drops a pending reload", async () => {
     await stream(5);
     resources.clear();

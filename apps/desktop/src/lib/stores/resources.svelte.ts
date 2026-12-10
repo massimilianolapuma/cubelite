@@ -57,6 +57,12 @@ const RELOAD_DEBOUNCE_MS = 300;
  * would otherwise push it away for as long as they keep coming (#765).
  */
 const RELOAD_MAX_WAIT_MS = 1000;
+/**
+ * A watch reload running longer than this is taken for stalled, and the next
+ * one due runs without waiting for it: the normal client waits minutes on a
+ * request that hangs, and the lists would stay as they are all that time.
+ */
+const RELOAD_STALL_MS = 10_000;
 
 /** Resource kinds loaded on demand when their view is opened. */
 export type ExtraKind =
@@ -186,8 +192,16 @@ class ResourcesStore {
   #reloadTimer: ReturnType<typeof setTimeout> | null = null;
   /** Ends the wait the first event of a burst started, however many follow. */
   #reloadDeadline: ReturnType<typeof setTimeout> | null = null;
-  /** A watch reload is running; one due meanwhile waits for it (#765). */
-  #reloadRunning = false;
+  /**
+   * The token of the watch reload that holds back the next one (#765), null
+   * for none. A reload done, stalled or dropped by stopWatching() gives it up;
+   * one that answers after that finds another token here and leaves it alone.
+   */
+  #reloadRunning: number | null = null;
+  #reloadTokens = 0;
+  /** Ends the hold of the running reload once RELOAD_STALL_MS has passed. */
+  #reloadStall: ReturnType<typeof setTimeout> | null = null;
+  /** A reload fell due while one was running: it runs once that one lets go. */
   #reloadQueued = false;
   #refreshTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -601,22 +615,36 @@ class ResourcesStore {
    * Run the watch reload. One still running is not overtaken: load() drops
    * the answer of a call a later one overtook, so reloads due every second
    * while each takes longer would never show anything. The due one runs once
-   * the running one is done.
+   * the running one is done, or has run for RELOAD_STALL_MS.
    */
   #reloadNow(): void {
     this.#cancelReload();
-    if (this.#reloadRunning) {
+    if (this.#reloadRunning !== null) {
       this.#reloadQueued = true;
       return;
     }
-    this.#reloadRunning = true;
-    const gen = this.#watchGen;
-    void this.load().finally(() => {
-      // The watches stopped meanwhile: what was due belonged to them.
-      if (gen !== this.#watchGen) return;
-      this.#reloadRunning = false;
-      if (this.#reloadQueued) this.#reloadNow();
-    });
+    const token = ++this.#reloadTokens;
+    this.#reloadRunning = token;
+    this.#reloadStall = setTimeout(() => this.#releaseReload(token), RELOAD_STALL_MS);
+    void this.load().finally(() => this.#releaseReload(token));
+  }
+
+  /**
+   * The reload `token` is done or stalled: the next one may run. Only the
+   * reload that holds the turn gives it up; a later answer of one that
+   * already gave it up (stalled, or its watches stopped) changes nothing.
+   */
+  #releaseReload(token: number): void {
+    if (this.#reloadRunning !== token) return;
+    this.#endReloadHold();
+    if (this.#reloadQueued) this.#reloadNow();
+  }
+
+  /** Nothing holds back the next watch reload any more. */
+  #endReloadHold(): void {
+    if (this.#reloadStall) clearTimeout(this.#reloadStall);
+    this.#reloadStall = null;
+    this.#reloadRunning = null;
   }
 
   /** Start backend watches + event listeners for the active cluster/namespace. */
@@ -662,7 +690,7 @@ class ResourcesStore {
     this.#watchGen++;
     // Their events' reload is not the next cluster's or namespace's (#765).
     this.#cancelReload();
-    this.#reloadRunning = false;
+    this.#endReloadHold();
     for (const un of this.#unlisteners) un();
     this.#unlisteners = [];
     const ids = this.#watchIds;
