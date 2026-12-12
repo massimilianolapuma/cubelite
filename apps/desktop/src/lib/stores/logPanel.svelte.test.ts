@@ -249,6 +249,29 @@ describe("logPanel store", () => {
     logPanel.detachedRouter = null;
   });
 
+  // #768: the tab strip brings the open tab into view on each request, also
+  // when the tab asked for is already the open one; closing another tab is no
+  // request (the strip must not slide away under the pointer).
+  it("counts each request to show the open tab: opening, focusing, the open tab closed", async () => {
+    const before = logPanel.revealRequests;
+    await logPanel.openFor({ namespace: "default", name: "api-0" });
+    await logPanel.openFor({ namespace: "default", name: "web-1" });
+    expect(logPanel.revealRequests).toBe(before + 2);
+    // Opened again from a list, and clicked, while it is already the open one.
+    await logPanel.openFor({ namespace: "default", name: "web-1" });
+    logPanel.focus("default/web-1");
+    expect(logPanel.revealRequests).toBe(before + 4);
+    await logPanel.openFor({ namespace: "default", name: "web-2" });
+    expect(logPanel.revealRequests).toBe(before + 5);
+    // Another tab closed: no request.
+    await logPanel.closeSession("default/api-0");
+    expect(logPanel.revealRequests).toBe(before + 5);
+    // The open tab closed: the one that takes over is shown.
+    await logPanel.closeSession("default/web-2");
+    expect(logPanel.activeKey).toBe("default/web-1");
+    expect(logPanel.revealRequests).toBe(before + 6);
+  });
+
   describe("logPanel.openSeeded (#298 pop-out)", () => {
     const transfer = (key: string): SessionTransfer => {
       const [namespace = "default", pod = "x"] = key.split("/");

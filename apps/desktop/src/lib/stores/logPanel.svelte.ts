@@ -29,6 +29,10 @@ const isStringRecord = (v: unknown): v is Record<string, string> =>
 class LogPanelStore {
   sessions = $state<LogSession[]>([]);
   activeKey = $state<string | null>(null);
+  /** Requests to show the open tab (#768): a log opened, a tab focused, also
+   * the one already open; the tab strip scrolls to it on each. Closing a tab
+   * that is not the open one makes none. */
+  revealRequests = $state(0);
   search = new LogSearch();
 
   /** Set by logWindows.init() (main window only): route open-logs for a
@@ -122,6 +126,7 @@ class LogPanelStore {
     const session = this.sessions.find((s) => s.key === key);
     if (!session) return;
     this.activeKey = key;
+    this.revealRequests++;
     this.#focusOrder = [...this.#focusOrder.filter((k) => k !== key), key];
     this.search.attach(() => session.lines);
     this.search.recompute(session.lines);
@@ -146,6 +151,7 @@ class LogPanelStore {
     const session = new LogSession(pod.namespace, pod.name, this.#containers.value[key] ?? null);
     this.sessions = [...this.sessions, session];
     this.activeKey = key;
+    this.revealRequests++;
     this.#focusOrder = [...this.#focusOrder.filter((k) => k !== key), key];
     this.search.clear();
     this.search.attach(() => session.lines);
@@ -173,6 +179,7 @@ class LogPanelStore {
     });
     this.sessions = [...this.sessions, session];
     this.activeKey = transfer.key;
+    this.revealRequests++;
     this.#focusOrder = [...this.#focusOrder.filter((k) => k !== transfer.key), transfer.key];
     this.search.clear();
     this.search.attach(() => session.lines);

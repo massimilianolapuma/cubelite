@@ -160,6 +160,45 @@ for (const { name, first, last } of LISTS) {
   });
 }
 
+/** A selected row's bar (#645), drawn by the row's first cell: its left and right edges in the viewport. */
+const bar = (row: Locator) =>
+  row.evaluate((el) => {
+    const cell = el.querySelector(":scope > .list-sticky");
+    if (!cell) return null;
+    const s = getComputedStyle(cell, "::before");
+    if (s.content === "none" || s.backgroundColor === "rgba(0, 0, 0, 0)") return null;
+    const l = cell.getBoundingClientRect().left + parseFloat(s.left);
+    return { left: l, right: l + parseFloat(s.width) };
+  });
+
+test("Pods at 800 × 600: a selected row's bar and its name stay in place while the columns scroll (#645)", async ({
+  page,
+}) => {
+  await boot(page, 800, 600);
+  await page.getByRole("complementary").getByText("Pods", { exact: true }).click();
+  const scroller = page.getByTestId("list-scroller");
+  const row = page.locator('.list-row[data-selected="true"]');
+  await page.getByRole("main").getByText("api-0", { exact: true }).click();
+  await expect(row).toHaveCount(1);
+  await expect(scroller).toHaveAttribute("data-hidden-end", "");
+  const name = row.getByText("api-0", { exact: true });
+  const from = async (l: Locator) => (await left(l)) - (await left(scroller));
+
+  const atRest = { bar: (await bar(row))!, name: await from(name) };
+  expect(atRest.bar, "a bar at rest").not.toBeNull();
+  for (const to of [40, 4000]) {
+    await scroller.evaluate((el, x) => (el.scrollLeft = x), to);
+    await expect(scroller).toHaveAttribute("data-hidden-start", "");
+    const b = await bar(row);
+    expect(b, `a bar scrolled to ${to}`).not.toBeNull();
+    // Whole, inside the scroller, where it was, and clear of the name.
+    expect(b!.left).toBeGreaterThanOrEqual(await left(scroller));
+    expect(b!.left).toBeCloseTo(atRest.bar.left, 0);
+    expect(b!.right).toBeLessThanOrEqual(await left(name));
+    expect(await from(name)).toBeCloseTo(atRest.name, 0);
+  }
+});
+
 test("Events, which has no column that stays: once scrolled, the edge is the scroller's left edge", async ({ page }) => {
   await boot(page, 800, 600);
   await openList(page, "Events");
