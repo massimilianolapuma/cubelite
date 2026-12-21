@@ -1167,7 +1167,7 @@ test.describe("non-text contrast (WCAG 1.4.11) of the controls the token matrix 
     });
 
     test(`${theme}: toolbar text fields and selects have a 3:1 edge`, async ({ page, browserName }) => {
-      test.fixme(browserName === "webkit", "ISSUE-TBD-select-no-edge: a toolbar select is drawn without its edge");
+      test.fixme(browserName === "webkit", "#782: a toolbar select is drawn without its edge");
       await boot(page, theme);
       const fields: Locator[] = [];
       const check = async (el: Locator, name: string) => {
@@ -1393,7 +1393,7 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
   });
 
   test("onboarding", async ({ page, browserName }) => {
-    test.fixme(browserName === "webkit", "ISSUE-TBD-modal-tab-focus: Tab in a dialog drops the focus on the page body");
+    test.fixme(browserName === "webkit", "#781: Tab in a dialog drops the focus on the page body");
     await page.setViewportSize({ width: 1440, height: 700 });
     await page.addInitScript(tauriMockScript());
     await page.addInitScript(() => window.localStorage.setItem("cubelite.theme", '"dark"'));
