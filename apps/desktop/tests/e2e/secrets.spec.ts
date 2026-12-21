@@ -3,7 +3,7 @@
 // Copy and the .env download go through the backend, which never sends the
 // value to the page.
 import { type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressTab, focusVisible } from "./fixtures";
 import { FIXTURES, SECRETS, SECRET_VALUES, tauriMockScript } from "./tauri-mock";
 import { wholeShown } from "./key-rows";
 import type { SecretInfo } from "../../src/lib/tauri.ts";
@@ -87,8 +87,7 @@ test("binary, Helm and every key's row read as the spec says", async ({ page }) 
 test("keyboard: the Secret's .env, then per key Reveal and Copy, each with its ring; Enter keeps the focus on the button", async ({ page }) => {
   const keys = await boot(page);
   const first = page.getByRole("button", { name: "Download api-credentials as .env" });
-  await page.keyboard.press("Shift");
-  await first.focus();
+  await focusVisible(page, first);
   const order: string[] = [];
   for (let i = 0; i < 11; i++) {
     const focused = await page.evaluate(() => {
@@ -101,7 +100,7 @@ test("keyboard: the Secret's .env, then per key Reveal and Copy, each with its r
     });
     expect(focused.ring, focused.name).toBe(true);
     order.push(focused.name);
-    await page.keyboard.press("Tab");
+    await pressTab(page);
   }
   // The binary ca.crt has Copy only; the next Secret's .env comes before its key.
   expect(order).toEqual([

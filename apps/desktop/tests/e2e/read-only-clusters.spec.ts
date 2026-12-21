@@ -1,5 +1,5 @@
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressTab } from "./fixtures";
 import { FIXTURES, tauriMockScript } from "./tauri-mock";
 
 // Read-only clusters (#662, spec §4, §5, §6.1–6.3, §8): a Production context
@@ -199,13 +199,13 @@ test("keyboard: Tab reaches the disabled Shell and Restart, each described by th
   await boot(page);
   const panel = await openPod(page);
   await panel.getByRole("button", { name: "Open logs" }).focus();
-  await page.keyboard.press("Tab");
+  await pressTab(page);
   const shell = panel.getByRole("button", { name: "Shell" });
   await expect(shell).toBeFocused();
   await expect(shell).toHaveAccessibleDescription(REASON);
-  await page.keyboard.press("Tab");
+  await pressTab(page);
   await expect(panel.getByRole("button", { name: "YAML" })).toBeFocused();
-  await page.keyboard.press("Tab");
+  await pressTab(page);
   const restart = panel.getByRole("button", { name: "Restart" });
   await expect(restart).toBeFocused();
   await expect(restart).toHaveAttribute("aria-disabled", "true");
@@ -234,7 +234,7 @@ test("keyboard: Tab reaches the disabled Shell and Restart, each described by th
   await expect(page.getByRole("menuitem", { name: "5 minutes", exact: true })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-  await page.keyboard.press("Tab");
+  await pressTab(page);
   await expect(dialog.getByRole("button", { name: "Make writable" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog).toHaveCount(0);

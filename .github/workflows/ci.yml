@@ -152,6 +152,43 @@ jobs:
           path: apps/desktop/test-results/
           retention-days: 7
 
+  # The same suite in WebKit, the engine family of the macOS and Linux apps
+  # (e2e-fe's Chromium stands for WebView2 on Windows). Advisory: a failure
+  # shows on the job but does not fail the workflow. It becomes required, and
+  # continue-on-error goes, once it has been green for a while (Refs #772).
+  e2e-fe-webkit:
+    name: E2E Frontend (WebKit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    needs: lint-fe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        # Lifecycle scripts are not needed for the e2e build (vite/esbuild
+        # resolve their platform binaries via optionalDependencies).
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Install Playwright WebKit
+        run: pnpm --filter desktop test:e2e:setup:webkit
+      - name: E2E tests (vite preview + mocked Tauri IPC)
+        env:
+          E2E_BROWSER: webkit
+        run: pnpm --filter desktop test:e2e
+      - name: Upload Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-traces-webkit
+          path: apps/desktop/test-results/
+          retention-days: 7
+
   audit:
     name: Dependency Audit
     runs-on: ubuntu-latest

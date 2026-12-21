@@ -2,7 +2,7 @@
 // dialog on the rendered page. jsdom has no layout and no CSS, so sizes,
 // overflow, tints and contrast are read here.
 import { type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressTab } from "./fixtures";
 import { tauriMockScript, FIXTURES } from "./tauri-mock";
 
 const LONG_POD = "payments-settlement-reconciliation-worker-7f9c8d6b5-x2kqz-with-a-very-long-suffix";
@@ -367,7 +367,7 @@ test("after Open Preferences brings contexts, closing Preferences puts the focus
   await page.keyboard.press("Escape");
   await expect(prefs).toHaveCount(0);
   await expect(dialog.getByRole("heading", { name: "Your clusters" })).toBeFocused();
-  await page.keyboard.press("Tab");
+  await pressTab(page);
   await expect(dialog.getByRole("button", { name: "Skip" })).toBeFocused();
 });
 
@@ -489,14 +489,15 @@ test("every point of an icon button in the Preferences lists belongs to that but
     // A row's button reaching into the row above (or below) would take this click.
     const misses = await button.evaluate((el) => {
       const r = el.getBoundingClientRect();
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      // 1 px inside each edge: hit testing rounds a fractional point.
+      const cx = Math.floor(r.left + r.width / 2);
+      const cy = Math.floor(r.top + r.height / 2);
+      // 1 px inside each edge, at the whole pixels a mouse reports: hit testing
+      // rounds a fractional point, down in Chromium and up in WebKit.
       const points: [string, number, number][] = [
-        ["top", cx, r.top + 1],
-        ["bottom", cx, r.bottom - 1],
-        ["left", r.left + 1, cy],
-        ["right", r.right - 1, cy],
+        ["top", cx, Math.floor(r.top + 1)],
+        ["bottom", cx, Math.floor(r.bottom - 1)],
+        ["left", Math.floor(r.left + 1), cy],
+        ["right", Math.floor(r.right - 1), cy],
       ];
       return points
         .filter(([, x, y]) => document.elementFromPoint(x, y)?.closest("button") !== el)

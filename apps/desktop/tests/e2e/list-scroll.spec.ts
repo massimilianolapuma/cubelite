@@ -6,7 +6,7 @@
 // scroller's own bar sits below the window, so without them a cut column reads
 // as clipped.
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, needsForcedColours } from "./fixtures";
 import { CONFIGMAPS, SECRETS, tauriMockScript } from "./tauri-mock";
 
 const EVENTS = [
@@ -259,6 +259,7 @@ test("more contrast: each edge's line is the strong outline", async ({ page }) =
 });
 
 test("forced colours: no block over the rows; each edge is a line in the text colour", async ({ page }) => {
+  await needsForcedColours(page);
   await page.emulateMedia({ forcedColors: "active" });
   await boot(page, 800, 600);
   await openList(page, "Secrets");
