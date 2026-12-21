@@ -32,6 +32,12 @@ export const test = base.extend({
 export const inWebKit = (page: Page) => page.context().browser()?.browserType().name() === "webkit";
 
 /**
+ * WebKit on Linux, as in CI: it stands for the Linux app (WebKitGTK), and
+ * differs from WebKit on macOS in what the platform draws and scrolls.
+ */
+export const webkitOnLinux = (browserName: string) => browserName === "webkit" && process.platform === "linux";
+
+/**
  * Presses one of the app's shortcuts: with ⌘ where the user agent is a Mac's,
  * as WebKit's is here, with Ctrl elsewhere. Not Playwright's ControlOrMeta,
  * which goes by the machine the suite runs on.
@@ -58,7 +64,12 @@ export async function pressTab(page: Page, { back = false } = {}): Promise<void>
  */
 export async function focusVisible(page: Page, el: Locator): Promise<void> {
   if (inWebKit(page)) {
-    await el.evaluate((n) => (n as HTMLElement).focus({ focusVisible: true } as FocusOptions));
+    // Blurred first: on Linux a click has given a button the focus already, and
+    // focusing it again would change nothing.
+    await el.evaluate((n) => {
+      (n as HTMLElement).blur();
+      (n as HTMLElement).focus({ focusVisible: true } as FocusOptions);
+    });
   } else {
     await page.keyboard.press("Shift");
     await el.focus();

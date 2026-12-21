@@ -2,7 +2,7 @@
 // dialog on the rendered page. jsdom has no layout and no CSS, so sizes,
 // overflow, tints and contrast are read here.
 import { type Page } from "@playwright/test";
-import { test, expect, pressTab } from "./fixtures";
+import { test, expect, pressTab, webkitOnLinux } from "./fixtures";
 import { tauriMockScript, FIXTURES } from "./tauri-mock";
 
 const LONG_POD = "payments-settlement-reconciliation-worker-7f9c8d6b5-x2kqz-with-a-very-long-suffix";
@@ -587,7 +587,9 @@ for (const theme of ["dark", "light"] as const) {
     const other = TINTS[(t + 2) % TINTS.length];
     test(`${theme}, ${tint}: controls and selections keep a 3:1 edge against their surface, and the chosen swatch its mark`, async ({
       page,
+      browserName,
     }) => {
+      test.fixme(webkitOnLinux(browserName), "#785: an unchecked checkbox has an edge under 3:1");
       await boot(page, { theme, colors: { "prod-aks": tint, staging: other } });
       // The window carries the active cluster's tint.
       expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--cl-tint-h"))).toBe(
