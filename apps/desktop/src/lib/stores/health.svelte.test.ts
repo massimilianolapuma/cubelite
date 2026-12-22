@@ -48,8 +48,8 @@ describe("health.probeAll", () => {
       capacity: null,
       error:
         context === "prod"
-          ? 'ApiError: forbidden: User "dev" cannot get path "/version" (Status { code: 403 })'
-          : 'ApiError: Unauthorized (Status { code: 401 })',
+          ? 'ApiError: forbidden: User "dev" cannot get path "/version" (Status { status: Some(Failure), code: 403, message: "forbidden" })'
+          : 'ApiError: Unauthorized (Status { status: Some(Failure), code: 401, message: "Unauthorized" })',
     }));
     await health.probeAll();
     expect(health.for("prod")).toMatchObject({ state: "connected", version: null, reason: null });

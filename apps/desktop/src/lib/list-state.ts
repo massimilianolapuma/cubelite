@@ -44,6 +44,13 @@ export type ListInput = {
 /** Beside a refusal another namespace may not have. */
 export const CHOOSE_NAMESPACE = "Choose a namespace you can use in the top bar.";
 
+/**
+ * The error of the deployments of all namespaces when the namespace list is
+ * refused (#764): they are asked for namespace by namespace, so none was.
+ */
+export const NEEDS_NAMESPACE_LIST =
+  "Deployments of all namespaces need the namespace list, which you are not allowed to read.";
+
 /** "You are not allowed to list pods in payments." */
 export function forbiddenTitle(plural: string, namespace: string | null, namespaced = true): string {
   return `You are not allowed to list ${plural} ${scope({ namespace, namespaced })}.`;
@@ -57,6 +64,7 @@ function scope(input: Pick<ListInput, "namespace" | "namespaced">): string {
 export function listState(input: ListInput): ListState {
   const plural = input.nouns[1];
   if (input.unavailable) return { kind: "unavailable" };
+  if (input.error === NEEDS_NAMESPACE_LIST) return { kind: "forbidden", title: input.error, hint: CHOOSE_NAMESPACE };
   if (input.error !== null) {
     if (!isForbiddenError(input.error)) {
       return { kind: "error", title: `Could not load ${plural}`, message: input.error };

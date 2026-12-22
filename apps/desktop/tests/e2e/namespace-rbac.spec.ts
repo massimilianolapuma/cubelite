@@ -214,6 +214,9 @@ test("the open menu closes on a cluster switch", async ({ page }) => {
   await pressMod(page, "Digit2");
   await expect(field(page)).toHaveCount(0);
   await expect(page.locator("[data-cluster-chip]")).toContainText("staging");
+  await expect(page.getByTestId("connection-state")).toHaveText("Connected");
+  await expect(chip(page)).toHaveAttribute("aria-haspopup", "menu");
+  await expect(chip(page)).toBeFocused();
 });
 
 test("namespaces readable, pods of all refused: the plain menu, with All marked", async ({ page }) => {
@@ -225,6 +228,48 @@ test("namespaces readable, pods of all refused: the plain menu, with All marked"
   await chip(page).click();
   await expect(page.getByRole("menuitemradio", { name: /all namespaces/ })).toContainText("not allowed");
   await expect(page.getByRole("menuitemradio", { name: /team-a/ })).toHaveAttribute("aria-checked", "true");
+});
+
+test("the plain menu open across a switch to such a cluster closes: the next one has the field", async ({ page }) => {
+  await boot(page, { rbac: { [STAGING.name]: { allowed: [] } } });
+  await expect(page.getByTestId("connection-state")).toHaveText("Connected");
+  await chip(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await pressMod(page, "Digit2");
+  await expect(page.locator("[data-cluster-chip]")).toContainText("staging");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByTestId("connection-state")).toHaveText("Connected");
+  await expect(chip(page)).toHaveAttribute("aria-haspopup", "dialog");
+  await expect(chip(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(field(page)).toBeFocused();
+});
+
+test("a click on the menu's text leaves the focus in the field", async ({ page }) => {
+  await boot(page);
+  await chip(page).click();
+  await expect(field(page)).toBeFocused();
+  await page.getByText("You are not allowed to list namespaces on prod-aks. Type one you can use.").click();
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type("team-b");
+  await expect(field(page)).toHaveValue("team-b");
+});
+
+test("Deployments under All, pods allowed and namespaces refused: says what is missing, the same everywhere", async ({ page }) => {
+  await boot(page, { rbac: { [PROD.name]: { allowed: ["team-a"], allPods: true } } });
+  const text = "Deployments of all namespaces need the namespace list, which you are not allowed to read.";
+  await expect(chip(page)).toContainText("all");
+  await expect(page.getByRole("main").getByRole("button", { name: /^Deploys healthy/ })).toContainText("\u2013");
+  await expect(page.getByRole("region", { name: "Deployments" })).toContainText(text);
+  const row = page.getByRole("complementary").locator("[data-nav]").filter({ hasText: /^\s*Deployments/ }).first();
+  await expect(row).toHaveText(/^\s*Deployments\s*$/);
+  await row.click();
+  const list = page.locator('[data-list-state="forbidden"]');
+  await expect(list).toContainText(text);
+  await expect(page.getByText("You are not allowed to list deployments")).toHaveCount(0);
+  await list.getByRole("button", { name: "Choose namespace" }).click();
+  await expect(field(page)).toBeFocused();
 });
 
 test("Mod+K over the open menu closes it, and Esc gives the focus back to the chip", async ({ page }) => {

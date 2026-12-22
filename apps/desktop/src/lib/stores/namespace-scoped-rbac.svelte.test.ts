@@ -43,9 +43,11 @@ import {
   probeCluster,
   watchResources,
   type ContextInfo,
+  type DeploymentInfo,
   type EventInfo,
   type PodInfo,
 } from "#lib/tauri.ts";
+import { NEEDS_NAMESPACE_LIST } from "#lib/list-state.ts";
 import { app } from "./app.svelte";
 import { clusters } from "./clusters.svelte";
 import { namespaceAccess } from "./namespace-access.svelte";
@@ -223,6 +225,19 @@ describe("a refusal is an answer of the cluster (#764)", () => {
     expect(countFor("events")).toBeNull();
   });
 
+  it("All with the pods allowed and the namespaces refused: no deployment is asked for, and nobody is said to refuse them", async () => {
+    vi.mocked(listNamespaces).mockRejectedValue(forbidden("namespaces"));
+    resources.deployments = [{ name: "old" } as unknown as DeploymentInfo];
+    expect(await resources.load()).toBe(true);
+    expect(listDeployments).not.toHaveBeenCalled();
+    expect(resources.pods).toHaveLength(1);
+    expect(resources.listError("deployments")).toBe(NEEDS_NAMESPACE_LIST);
+    // Not known, so neither rows nor a count: the sidebar and the Overview tile read these.
+    expect(resources.deployments).toEqual([]);
+    expect(resources.listRefused("deployments")).toBe(true);
+    expect(countFor("deployments")).toBeNull();
+  });
+
   it("a late answer for a cluster no longer active is dropped, its namespaces with it", async () => {
     const late = deferred<never[]>();
     vi.mocked(listPods).mockReturnValueOnce(late.promise);
@@ -351,6 +366,31 @@ describe("All namespaces refused at connect (#764)", () => {
     expect(toastTexts()).toEqual([
       "You are not allowed to list pods in every namespace of scoped, nor in default, the namespace kubectl uses for this context.",
     ]);
+  });
+
+  it("the context names what cannot be a namespace: stays on All, its refusal in the list", async () => {
+    clusters.contexts = [context("prod", "default"), context("scoped", "Team_A")];
+    await clusters.switchCluster("scoped");
+    expect(podCalls("scoped")).toEqual([null]);
+    expect(clusters.connectionState).toBe("connected");
+    expect([app.namespace, app.fellBackTo]).toEqual([null, null]);
+    expect(resources.listRefused("pods")).toBe(true);
+    expect(toasts.items).toEqual([]);
+  });
+
+  it("superseded by a cluster that falls back to a namespace of the same name: one toast, its own", async () => {
+    allowed = { scoped: ["team-a"], twin: ["team-a"] };
+    clusters.contexts = [...clusters.contexts, context("twin", "team-a")];
+    const late = deferred<PodInfo[]>();
+    vi.mocked(listPods).mockImplementation((_kc, ns, c) =>
+      c === "scoped" && ns === "team-a" ? late.promise : answer("pods", c, ns, () => []),
+    );
+    const first = clusters.switchCluster("scoped");
+    await vi.waitFor(() => expect(app.fellBackTo).toBe("team-a"));
+    await clusters.switchCluster("twin");
+    late.resolve([]);
+    await first;
+    expect(toastTexts()).toEqual([NOTICE.replace("scoped", "twin")]);
   });
 
   it("unreachable first, answered on Retry: that Retry is the connect", async () => {

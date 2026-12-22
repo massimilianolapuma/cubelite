@@ -14,9 +14,16 @@
 	// but Chromium keeps the focus there) Enter or Space would still press it.
 	// Not on Cancel, whose ring would flash on every switch; Tab reaches it. Once
 	// the switch has ended the focus goes back where it was, if that is still in
-	// the page.
-	const holdKeyboard: Attachment<HTMLElement> = (layer) =>
-		holdFocus(layer, { opener: focusOrigin(), initial: () => layer });
+	// the page. The namespace button may be another by then (one opens a menu, one
+	// a field, #764): the one that is there takes it.
+	const holdKeyboard: Attachment<HTMLElement> = (layer) => {
+		const origin = focusOrigin();
+		const atNamespace = origin?.closest('[data-namespace-chip], [data-namespace-menu]') != null;
+		return holdFocus(layer, {
+			opener: () => (atNamespace ? document.querySelector<HTMLElement>('[data-namespace-chip]') : origin),
+			initial: () => layer
+		});
+	};
 </script>
 
 {#if app.connecting !== null}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { listState, type ListInput } from "./list-state";
+import { listState, NEEDS_NAMESPACE_LIST, type ListInput } from "./list-state";
 
 const base: ListInput = {
   nouns: ["pod", "pods"],
@@ -106,6 +106,14 @@ describe("listState", () => {
     expect(listState({ ...base, error, landed: true })).toMatchObject({ kind: "forbidden", hint });
     expect(listState({ ...base, error })).not.toHaveProperty("hint");
     expect(listState({ ...base, namespace: null, namespaced: false, error })).not.toHaveProperty("hint");
+  });
+
+  it("deployments of all namespaces without the namespace list: what is missing, not a refusal nobody gave (#764)", () => {
+    expect(listState({ ...base, namespace: null, error: NEEDS_NAMESPACE_LIST })).toEqual({
+      kind: "forbidden",
+      title: "Deployments of all namespaces need the namespace list, which you are not allowed to read.",
+      hint: "Choose a namespace you can use in the top bar.",
+    });
   });
 
   it("a kind the cluster does not serve wins over everything", () => {

@@ -23,6 +23,7 @@ import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
 import { namespaceAccess } from "#lib/stores/namespace-access.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
+import { toasts } from "#lib/stores/toasts.svelte.ts";
 import ListStateBlock from "./ListStateBlock.svelte";
 import NamespaceDropdown from "./NamespaceDropdown.svelte";
 
@@ -103,6 +104,73 @@ describe("the namespace menu without the namespace list", () => {
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
     expect(await field()).toBeInTheDocument();
+  });
+
+  it("does not offer a context's namespace that cannot be one", async () => {
+    clusters.contexts = [{ name: "prod", cluster_server: "https://prod:6443", namespace: "Team_A", is_active: true }];
+    app.selectNamespace(null);
+    await open();
+    expect(options()).toEqual(["all namespaces"]);
+  });
+
+  it("a press on its text leaves the focus in the field", async () => {
+    const input = await open();
+    // fireEvent is false when the press was prevented, and with it the move of the focus.
+    expect(await fireEvent.mouseDown(screen.getByText(/You are not allowed to list namespaces/))).toBe(false);
+    expect(await fireEvent.mouseDown(screen.getByRole("option", { name: /team-a/ }))).toBe(false);
+    // The field's own press places the caret.
+    expect(await fireEvent.mouseDown(input)).toBe(true);
+  });
+
+  it("a choice takes away the toast of the fallback", async () => {
+    vi.mocked(listPods).mockRejectedValueOnce("pods is forbidden");
+    app.selectNamespace(null);
+    app.openingNamespace = "team-a";
+    await resources.load();
+    expect(toasts.items.map((t) => t.message)).toEqual([expect.stringContaining("Showing team-a")]);
+    await open();
+    await fireEvent.click(screen.getByRole("option", { name: /all namespaces/ }));
+    expect(toasts.items).toEqual([]);
+  });
+
+  it.each([
+    ["the cluster changes", () => (app.activeCluster = "other")],
+    ["a switch starts", () => (app.connecting = "other")],
+  ])("the plain menu closes as %s, and the next one has the field", async (_when, change) => {
+    resources.namespacesForbidden = false;
+    render(NamespaceDropdown);
+    await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
+    await screen.findByRole("menu");
+    change();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(app.namespaceMenuOpen).toBe(false);
+    app.connecting = null;
+    resources.namespacesForbidden = true;
+    await Promise.resolve();
+    await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
+    expect(await field()).toBeInTheDocument();
+  });
+
+  it("the focus on the chip stays on it when the refusal changes the menu", async () => {
+    resources.namespacesForbidden = false;
+    render(NamespaceDropdown);
+    screen.getByRole("button", { name: /^Namespace/ }).focus();
+    resources.namespacesForbidden = true;
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Namespace/ })).toHaveAttribute("aria-haspopup", "dialog"));
+    expect(screen.getByRole("button", { name: /^Namespace/ })).toHaveFocus();
+  });
+
+  it("refused while the plain menu is open: closing it gives the focus to the new chip", async () => {
+    resources.namespacesForbidden = false;
+    render(NamespaceDropdown);
+    await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
+    const menu = await screen.findByRole("menu");
+    menu.focus();
+    resources.namespacesForbidden = true;
+    app.namespaceMenuOpen = false;
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Namespace/ })).toHaveFocus());
+    expect(screen.getByRole("button", { name: /^Namespace/ })).toHaveAttribute("aria-haspopup", "dialog");
   });
 
   it("closeMenus closes it at once, whatever is typed, and its chip has the focus", async () => {

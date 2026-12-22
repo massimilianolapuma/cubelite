@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { Popover } from 'bits-ui';
-	import { untrack } from 'svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import Plus from '@lucide/svelte/icons/plus';
 	import StatusGlyph from './StatusGlyph.svelte';
@@ -111,11 +110,6 @@
 		act();
 	}
 
-	// What was typed and what is listed are this cluster's: a switch closes the menu.
-	const opened = untrack(() => app.activeCluster);
-	$effect(() => {
-		if (app.activeCluster !== opened || app.connecting !== null) close();
-	});
 </script>
 
 <Popover.Portal>
@@ -124,7 +118,12 @@
 		sideOffset={6}
 		trapFocus={false}
 		aria-label="Namespace"
+		data-namespace-menu
 		class="{MENU_CONTENT} flex max-h-[min(28rem,var(--bits-popover-content-available-height))] w-80 max-w-[90vw] flex-col gap-1.5"
+		onmousedown={(e) => {
+			// The focus stays in the field, wherever else in the menu the press is.
+			if (e.target !== field) e.preventDefault();
+		}}
 		onOpenAutoFocus={(e) => {
 			e.preventDefault();
 			text = '';
@@ -171,7 +170,6 @@
 		{#if match.invalid}
 			<p id={ruleId} class="type-body-sm shrink-0 px-3 py-1 text-text">{NAMESPACE_NAME_RULE}</p>
 		{/if}
-		<!-- The press stays the field's: the rows never take the focus. -->
 		<!-- svelte-ignore a11y_interactive_supports_focus -->
 		<div
 			bind:this={list}
@@ -179,24 +177,22 @@
 			role="listbox"
 			aria-label="Namespaces on {cluster}"
 			class="min-h-9 overflow-y-auto overscroll-contain {rows.length === 0 ? 'hidden' : ''}"
-			onmousedown={(e) => e.preventDefault()}
 		>
 			{#each rows as row, i (row.kind === 'all' ? '*' : `${row.kind}/${row.name}`)}
-				{@const current = isCurrent(row)}
 				<!-- The keys are the field's: it is where the focus is. -->
 				<!-- svelte-ignore a11y_click_events_have_key_events -->
 				<!-- svelte-ignore a11y_interactive_supports_focus -->
 				<div
 					id={rowId(i)}
 					role="option"
-					aria-selected={current}
+					aria-selected={isCurrent(row)}
 					class={MENU_ITEM}
 					data-highlighted={i === active ? '' : undefined}
 					onpointermove={() => highlight(i)}
 					onclick={() => choose(row)}
 				>
 					{#if row.kind === 'all'}
-						<span class="flex-1 {current ? 'font-semibold text-text' : ''}">all namespaces</span>
+						<span class="flex-1 {isCurrent(row) ? 'font-semibold text-text' : ''}">all namespaces</span>
 						{#if namespaceAccess.allRefused(cluster)}
 							<span class="type-body-sm shrink-0 text-text-subtle">not allowed</span>
 						{/if}
@@ -204,7 +200,7 @@
 						<Plus class="h-4 w-4 shrink-0" aria-hidden="true" />
 						<span class="min-w-0 flex-1 truncate" title={row.name}>Add <span class="type-data">{row.name}</span></span>
 					{:else}
-						<span class="type-data min-w-0 flex-1 truncate {current ? 'font-semibold text-text' : ''}" title={row.name}
+						<span class="type-data min-w-0 flex-1 truncate {isCurrent(row) ? 'font-semibold text-text' : ''}" title={row.name}
 							>{row.name}</span
 						>
 						{#if row.name === own}
@@ -215,7 +211,7 @@
 						{/if}
 					{/if}
 					{#if row.kind !== 'add'}
-						<Check class="h-4 w-4 shrink-0 text-primary {current ? '' : 'invisible'}" aria-hidden="true" />
+						<Check class="h-4 w-4 shrink-0 text-primary {isCurrent(row) ? '' : 'invisible'}" aria-hidden="true" />
 					{/if}
 				</div>
 			{/each}

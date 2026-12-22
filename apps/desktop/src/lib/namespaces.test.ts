@@ -19,6 +19,9 @@ describe("offeredNamespaces", () => {
       "team-z",
     ]);
   });
+  it("does not offer a context's namespace that cannot be one", () => {
+    expect(offeredNamespaces({ context: "Team_A", selected: null, typed: ["team-b"] })).toEqual(["team-b"]);
+  });
   it("offers the context's alone when nothing else is known", () => {
     expect(offeredNamespaces({ context: "default", selected: null, typed: [] })).toEqual(["default"]);
   });

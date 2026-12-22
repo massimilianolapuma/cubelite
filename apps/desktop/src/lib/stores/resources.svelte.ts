@@ -43,7 +43,8 @@ import {
   type ServiceInfo,
 } from "#lib/tauri.ts";
 import { errorMessage } from "#lib/errors.ts";
-import { fallbackText } from "#lib/namespaces.ts";
+import { NEEDS_NAMESPACE_LIST } from "#lib/list-state.ts";
+import { fallbackText, isNamespaceName } from "#lib/namespaces.ts";
 import { isForbiddenError, isRefusal } from "#lib/overview-summary.ts";
 import { isKindView } from "#lib/resource-kinds.ts";
 import { needsAttention } from "#lib/status.ts";
@@ -277,7 +278,7 @@ class ResourcesStore {
         this.namespacesForbidden = true;
       }
       if (deps.rows) this.deployments = deps.rows;
-      else if (refused(deps.error)) this.deployments = [];
+      else if (refused(deps.error) || deps.error === NEEDS_NAMESPACE_LIST) this.deployments = [];
       if (eventsR.status === "fulfilled") this.events = eventsR.value;
       else if (refused(failure(eventsR))) this.events = [];
       this.#listErrors = { ns, pods: failure(podsR), deployments: deps.error, events: failure(eventsR) };
@@ -290,7 +291,8 @@ class ResourcesStore {
       // The cluster's first answer settles where it opens (#764).
       const opening = app.openingNamespace;
       app.openingNamespace = null;
-      if (opening !== null && ns === null && podsRefused) return await this.#fallBack(cluster, opening);
+      // A context may name anything: what cannot be a namespace is not asked for.
+      if (opening !== null && isNamespaceName(opening) && ns === null && podsRefused) return await this.#fallBack(cluster, opening);
       void this.#loadMetrics(kc, ns ?? undefined, cluster, seq);
       // Keep the currently open extra view in sync with refresh/watch cycles.
       if (isExtraKind(app.view)) void this.loadKind(app.view);
@@ -345,7 +347,10 @@ class ResourcesStore {
         return { rows: null, error: errorMessage(e) };
       }
     }
-    if (namespaces.status === "rejected") return { rows: null, error: errorMessage(namespaces.reason) };
+    if (namespaces.status === "rejected") {
+      const error = errorMessage(namespaces.reason);
+      return { rows: null, error: isRefusal(error) ? NEEDS_NAMESPACE_LIST : error };
+    }
     const settled = await Promise.allSettled(namespaces.value.map((n) => listDeployments(kc, n.name, cluster)));
     const refused = settled.find((r) => r.status === "rejected");
     if (refused && settled.every((r) => r.status === "rejected")) {
@@ -436,10 +441,13 @@ class ResourcesStore {
     return this.#listErrors.ns === app.namespace ? this.#listErrors[list] : null;
   }
 
-  /** The cluster refused this main list to the user, for the current namespace. */
+  /**
+   * The user may not see this main list, for the current namespace: the
+   * cluster refused it, or the list of namespaces it needs.
+   */
   listRefused(list: MainList): boolean {
     const error = this.listError(list);
-    return error !== null && isForbiddenError(error);
+    return error !== null && (error === NEEDS_NAMESPACE_LIST || isForbiddenError(error));
   }
 
   /** The app fell back to a namespace (#764) whose pods are refused too: another one is to be chosen. */

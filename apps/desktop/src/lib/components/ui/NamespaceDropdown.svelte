@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { DropdownMenu, Popover } from 'bits-ui';
+	import { tick, untrack } from 'svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import NamespaceTypedMenu from './NamespaceTypedMenu.svelte';
@@ -19,7 +20,21 @@
 	// changed under the user: a menu that is open stays the one it is.
 	let typed = $state(false);
 	$effect.pre(() => {
-		if (!app.namespaceMenuOpen) typed = resources.namespacesForbidden;
+		const next = resources.namespacesForbidden;
+		if (app.namespaceMenuOpen || next === untrack(() => typed)) return;
+		// The other menu has a chip of its own: the focus on this one, or in the
+		// menu it is closing, goes to the new one instead of being lost.
+		const focused = document.activeElement?.closest('[data-namespace-chip], [data-namespace-menu]');
+		typed = next;
+		if (focused) void tick().then(() => document.querySelector<HTMLElement>('[data-namespace-chip]')?.focus());
+	});
+
+	// What the menu lists is the cluster's it was opened on: a switch closes it.
+	let openedOn: string | null = null;
+	$effect.pre(() => {
+		const cluster = app.activeCluster;
+		if (!app.namespaceMenuOpen) openedOn = cluster;
+		else if (app.connecting !== null || cluster !== openedOn) app.namespaceMenuOpen = false;
 	});
 
 	async function select(ns: string | null) {
@@ -76,7 +91,12 @@
 		<DropdownMenu.Portal>
 			<!-- A radio group, like the profile menu: the current namespace is checked and
 			     carries a check mark; the highlight is only where the pointer or keyboard is. -->
-			<DropdownMenu.Content align="start" sideOffset={6} class="{MENU_CONTENT} max-h-80 min-w-60 overflow-y-auto">
+			<DropdownMenu.Content
+				align="start"
+				sideOffset={6}
+				class="{MENU_CONTENT} max-h-80 min-w-60 overflow-y-auto"
+				data-namespace-menu
+			>
 				<DropdownMenu.RadioGroup
 					value={app.namespace ?? ALL}
 					onValueChange={(value) => void select(value === ALL ? null : value)}

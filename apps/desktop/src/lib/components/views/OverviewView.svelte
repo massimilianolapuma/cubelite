@@ -23,7 +23,7 @@
 	import ResourceSummaryCard from '#lib/components/ui/ResourceSummaryCard.svelte';
 	import StatCard from '#lib/components/ui/StatCard.svelte';
 	import { firingBadge } from '#lib/host-metrics.ts';
-	import { forbiddenTitle } from '#lib/list-state.ts';
+	import { forbiddenTitle, NEEDS_NAMESPACE_LIST } from '#lib/list-state.ts';
 	import { coresDetail, memoryDetail, summarize } from '#lib/overview-summary.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { promOverview } from '#lib/stores/promOverview.svelte.ts';
@@ -208,7 +208,9 @@
 		<ResourceSummaryCard
 			title="Deployments"
 			icon={Layers}
-			forbidden={resources.listRefused('deployments')}
+			forbidden={resources.listError('deployments') === NEEDS_NAMESPACE_LIST
+				? NEEDS_NAMESPACE_LIST
+				: resources.listRefused('deployments')}
 			rows={[
 				{ label: 'Total', value: summary.deployments.total },
 				{ label: 'Healthy', value: summary.deployments.healthy, tone: 'ok' },

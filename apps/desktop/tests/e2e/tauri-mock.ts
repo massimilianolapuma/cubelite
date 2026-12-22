@@ -834,9 +834,10 @@ export const FIXTURES = {
   /**
    * Contexts whose user may list only some namespaces (#764): every other list,
    * the cluster-wide ones included, answers 403 as the API server does; so does
-   * the namespace list unless `namespaces` is true. A context not here allows all.
+   * the namespace list unless `namespaces` is true, and the pods of all unless
+   * `allPods` is. A context not here allows all.
    */
-  rbac: {} as Record<string, { allowed: string[]; namespaces?: boolean }>,
+  rbac: {} as Record<string, { allowed: string[]; namespaces?: boolean; allPods?: boolean }>,
   podContainers: [
     {
       name: "worker",
@@ -1230,6 +1231,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     if (cmd === "list_namespaces" && !rule.namespaces) refuse("namespaces", "at the cluster scope");
     if (CLUSTER_LISTS.includes(cmd)) refuse("nodes", "at the cluster scope");
     if (!NAMESPACED_LISTS.includes(cmd) || rule.allowed.includes(args.namespace)) return;
+    if (cmd === "list_pods" && rule.allPods && !args.namespace) return;
     refuse(cmd.slice(5).replace("_", ""), args.namespace ? 'in the namespace "' + args.namespace + '"' : "at the cluster scope");
   };
 
@@ -1361,7 +1363,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         return null;
       }
       case "list_pods":
-        if (fixtures.rbac[args.context]) return fixtures.pods.filter((p) => p.namespace === args.namespace);
+        if (fixtures.rbac[args.context]) return fixtures.pods.filter((p) => !args.namespace || p.namespace === args.namespace);
         return args.namespace && args.namespace !== "default" ? [] : fixtures.pods;
       case "list_namespaces": return fixtures.namespaces;
       case "list_deployments": return args.namespace === "default" ? fixtures.deployments : [];

@@ -13,7 +13,7 @@ export function isNamespaceName(text: string): boolean {
 export const NAMESPACE_NAME_RULE =
   "A namespace name has lowercase letters, digits and '-' (not first or last), up to 63 characters.";
 
-/** The rows without a namespace list: the context's own first, the others A to Z. */
+/** The rows without a namespace list: the context's own first, if it is a name at all, the others A to Z. */
 export function offeredNamespaces(from: {
   /** The namespace of the kubeconfig context. */
   context: string;
@@ -24,7 +24,7 @@ export function offeredNamespaces(from: {
 }): string[] {
   const others = new Set(from.selected === null ? from.typed : [...from.typed, from.selected]);
   others.delete(from.context);
-  return [from.context, ...[...others].sort()];
+  return [...(isNamespaceName(from.context) ? [from.context] : []), ...[...others].sort()];
 }
 
 export interface NamespaceMatch {

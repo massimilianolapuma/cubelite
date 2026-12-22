@@ -22,8 +22,8 @@
 		title: string;
 		icon: typeof LucideIcon;
 		rows: SummaryRow[];
-		/** RBAC denied this kind: say so instead of showing zeros. */
-		forbidden?: boolean;
+		/** RBAC denied this kind: say so instead of showing zeros. A text says it in other words. */
+		forbidden?: boolean | string;
 	} = $props();
 
 	const attention = (row: SummaryRow): 'warn' | 'err' | null =>
@@ -38,7 +38,9 @@
 	{#if forbidden}
 		<div class="flex items-center gap-2 text-text-muted" data-testid="forbidden-badge">
 			<StatusGlyph state="unknown" />
-			<span class="type-body-sm">forbidden: RBAC does not let you list these</span>
+			<span class="type-body-sm"
+				>{typeof forbidden === 'string' ? forbidden : 'forbidden: RBAC does not let you list these'}</span
+			>
 		</div>
 	{:else}
 		<dl class="flex flex-col gap-1.5">
