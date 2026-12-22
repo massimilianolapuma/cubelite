@@ -120,8 +120,12 @@ test("Preferences takes the focus, keeps Tab inside both ways and gives the focu
 for (const key of ["Tab", "Shift+Tab", "Alt+Tab", "Alt+Shift+Tab"]) {
   const back = key.includes("Shift");
   const plain = !key.includes("Alt");
+  // Alt+Tab moves the focus in WebKit, and in Chromium on macOS only (Option+Tab):
+  // elsewhere Chromium leaves it where it is, and the system takes the key anyway.
+  const noSuchKey = (browserName: string) => !plain && browserName === "chromium" && process.platform !== "darwin";
 
-  test(`${key} in the Delete Pod confirmation never loses the focus`, async ({ page }) => {
+  test(`${key} in the Delete Pod confirmation never loses the focus`, async ({ page, browserName }) => {
+    test.skip(noSuchKey(browserName), "Chromium moves the focus with Alt+Tab on macOS only");
     await boot(page);
     await page.getByRole("complementary").getByText("Pods", { exact: true }).click();
     await page.getByText("api-0", { exact: true }).click();
@@ -137,7 +141,8 @@ for (const key of ["Tab", "Shift+Tab", "Alt+Tab", "Alt+Shift+Tab"]) {
     expect(await walk(page, dialog, key, 9)).toEqual(rounds(round, 9));
   });
 
-  test(`${key} in Preferences never loses the focus`, async ({ page }) => {
+  test(`${key} in Preferences never loses the focus`, async ({ page, browserName }) => {
+    test.skip(noSuchKey(browserName), "Chromium moves the focus with Alt+Tab on macOS only");
     // Two rounds of every control are some 300 presses.
     test.slow();
     await boot(page);
