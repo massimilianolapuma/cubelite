@@ -16,7 +16,8 @@ const components = readdirSync(SRC, { recursive: true, encoding: "utf8" })
 function classes(opens: RegExp): string[] {
   return components.flatMap(({ file, text }) =>
     [...text.matchAll(opens)].map((m) => {
-      const tag = text.slice(m.index, m.index + 600);
+      // To the next tag: a neighbour's class is not this one's.
+      const tag = text.slice(m.index).split("<", 2)[1];
       return `${file}: ${/\bclass=("[^"]*"|\{[^}]*\})/.exec(tag)?.[1] ?? "none"}`;
     }),
   );

@@ -611,8 +611,8 @@
 /* Native selects (#782). WebKit draws a select that keeps its theme its own way:
    on macOS without the box-shadow, the radius and the padding it is given, on
    Linux with a box of the system theme under the field's. So the theme is taken
-   away and the arrow drawn here, where Chromium draws its own and of the same
-   size: two 45° strokes of the text colour, which follows the theme and the
+   away and the arrow drawn here, where Chromium draws its own and of about the
+   same size: two 45° strokes of the text colour, which follows the theme and the
    tint. The end padding keeps a long value clear of it. The popup stays native. */
 @layer utilities {
   .select-arrow {

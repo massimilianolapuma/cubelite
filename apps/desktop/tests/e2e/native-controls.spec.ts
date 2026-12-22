@@ -75,10 +75,13 @@ async function checkSelect(page: Page, el: Locator, name: string) {
     expect(pixelContrast(px.at(x, y), ground), `${name}: corner ${x},${y} is rounded off`).toBeLessThan(1.1);
   // The strongest pixel against `on` in a band of columns of the middle rows.
   const strongest = (from: number, to: number, on: number[]) => {
-    let max = 1;
+    let [contrast, pixel] = [1, on];
     for (let x = from; x <= to; x++)
-      for (let y = mid - 6 * k; y < mid + 6 * k; y++) max = Math.max(max, pixelContrast(px.at(x, y), on));
-    return max;
+      for (let y = mid - 6 * k; y < mid + 6 * k; y++) {
+        const c = pixelContrast(px.at(x, y), on);
+        if (c > contrast) [contrast, pixel] = [c, px.at(x, y)];
+      }
+    return { contrast, pixel };
   };
   const edge = (from: number, to: number) => {
     let max = 1;
@@ -89,12 +92,23 @@ async function checkSelect(page: Page, el: Locator, name: string) {
   expect(edge(right - k, right + 1), `${name}: right edge`).toBeGreaterThanOrEqual(3);
 
   const fill = px.at(m + 6 * k, mid);
-  expect(strongest(right - 11 * k, right - 4 * k, fill), `${name}: arrow`).toBeGreaterThanOrEqual(3);
-  expect(strongest(right - 17 * k, right - 14 * k, fill), `${name}: a gap between the value and the arrow`).toBeLessThan(1.1);
+  const arrow = strongest(right - 11 * k, right - 4 * k, fill);
+  expect(arrow.contrast, `${name}: arrow`).toBeGreaterThanOrEqual(3);
+  expect(strongest(right - 17 * k, right - 14 * k, fill).contrast, `${name}: a gap between the value and the arrow`).toBeLessThan(1.1);
+  return arrow.pixel;
 }
 
+/** The computed text colour of `el` as `[r, g, b]`, whatever colour space it is written in. */
+const textColour = (el: Locator) =>
+  el.evaluate((node) => {
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.fillStyle = getComputedStyle(node).color;
+    ctx.fillRect(0, 0, 1, 1);
+    return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  });
+
 /** Every select of the log toolbars, each on screen when `check` is called. */
-async function eachToolbarSelect(page: Page, check: (el: Locator, name: string) => Promise<void>) {
+async function eachToolbarSelect(page: Page, check: (el: Locator, name: string) => Promise<unknown>) {
   const aside = page.getByRole("complementary");
   await aside.getByText("Pods", { exact: true }).click();
   await page.getByText("api-0", { exact: true }).click();
@@ -119,7 +133,7 @@ async function eachToolbarSelect(page: Page, check: (el: Locator, name: string) 
 }
 
 /** Every select of Preferences. */
-async function eachFormSelect(page: Page, check: (el: Locator, name: string) => Promise<void>) {
+async function eachFormSelect(page: Page, check: (el: Locator, name: string) => Promise<unknown>) {
   await page.getByLabel("Preferences").click();
   const prefs = page.getByRole("dialog", { name: "Preferences" });
   await expect(prefs).toBeVisible();
@@ -155,7 +169,9 @@ for (const theme of ["dark", "light"]) {
     for (const tint of TINTS) {
       await boot(page, theme, tint);
       await page.getByRole("complementary").getByText("Logs", { exact: true }).click();
-      await checkSelect(page, page.getByRole("combobox", { name: "Workload" }), tint);
+      const workload = page.getByRole("combobox", { name: "Workload" });
+      const arrow = await checkSelect(page, workload, tint);
+      expect(pixelContrast(arrow, await textColour(workload)), `${tint}: arrow against text`).toBeLessThan(1.1);
     }
   });
 

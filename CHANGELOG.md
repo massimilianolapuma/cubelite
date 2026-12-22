@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The drop-down fields have the same outline and shape on every system (#782). In the log toolbars (lines, history range, log view, workload) they had square corners and, on macOS, no outline, a pale fill alone telling them from the toolbar at 1.2:1; on Linux, a grey box with a faint one. They are now the pill the search field beside them is, with a 3:1 outline in both themes. Those in Preferences lost their round corners on macOS, and on Linux showed a second, grey box behind the field. The arrow is now drawn by CubeLite, in the colour of the text, and a long value stops before it; the list that opens is still the system's, and a contrast theme keeps the system's arrow. On Windows they look as before.
+- The drop-down fields have the same outline and shape on every system (#782). In the log toolbars (lines, history range, log view, workload) they had square corners and, on macOS, no outline, a pale fill alone telling them from the toolbar at 1.2:1; on Linux, a grey box with a faint one. They are now the pill the search field beside them is, with a 3:1 outline in both themes. Those in Preferences lost their round corners on macOS, and on Linux showed a second, grey box behind the field. The arrow is now drawn by CubeLite, in the colour of the text, and a long value stops before it; the list that opens is still the system's, and a contrast theme keeps the system's arrow. On Windows only the arrow changes: it is slightly heavier.
 
 ## [0.13.0] - 2026-12-10
 
