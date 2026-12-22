@@ -259,7 +259,8 @@ is one too).
   outline drawn inside, and list rows and the sidebar's rows a `Highlight` one on hover, in the utilities layer
   so a focus ring wins over them. A native select's arrow is a gradient (`.select-arrow`, in
   `FIELD_SELECT` and `TOOLBAR_SELECT`), which the browser drops: there the select takes its own
-  arrow back. The edges of a list's sideways scroll (`.list-fade-start`,
+  arrow back. The checkbox (`.checkbox`, in `CHECKBOX`) is drawn by the app: its edge is
+  `CanvasText`, checked it takes `Highlight` with a `HighlightText` tick, disabled `GrayText`. The edges of a list's sideways scroll (`.list-fade-start`,
   `.list-fade-end`) lose their fade, which the browser drops, and keep their 1 px line in `CanvasText`. A focus ring on an item that opted out of the forcing takes a
   system colour.
 - **Reduced motion**: one rule near the end of `app.css` turns every transition and animation
