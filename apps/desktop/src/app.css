@@ -448,9 +448,10 @@
     border-start-start-radius: 0;
     border-end-start-radius: 0;
   }
-  /* Where you are (#645). The selected list row, the current sidebar row and
-     the active log tab have a fill only 1.2–2.2:1 from the ground; a 3 px
-     primary bar says it at 3:1 or more, on the fill and on the ground. It is
+  /* Where you are (#645). The selected list row, the current sidebar row, the
+     active log tab and, as `data-here` (#769), the All Clusters disc and the
+     profile shown in Preferences have a fill only 1.2–2.2:1 from the ground; a
+     3 px primary bar says it at 3:1 or more, on the fill and on the ground. It is
      drawn over the item's own room: no text moves, nothing changes size. A
      row's bar is drawn by its first cell, so it stays in view while the
      columns scroll sideways (a row with no cell that stays draws its own).
@@ -458,7 +459,8 @@
   .list-row[data-selected="true"] > .list-sticky:first-child::before,
   .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
   [data-nav][data-active="true"]::before,
-  [data-log-tab][data-active="true"]::before {
+  [data-log-tab][data-active="true"]::before,
+  [data-here="true"]::before {
     content: "";
     position: absolute;
     border-radius: 9999px;
@@ -468,7 +470,8 @@
   .list-row[data-selected="true"] > .list-sticky:first-child::before,
   .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
   [data-nav][data-active="true"]::before,
-  [data-log-tab][data-active="true"]::before {
+  [data-log-tab][data-active="true"]::before,
+  [data-here="true"]::before {
     inset-block: 25%;
     inset-inline-start: 4px;
     width: 3px;
@@ -481,7 +484,8 @@
     inset-inline-start: 3px;
   }
   [data-nav],
-  [data-log-tab] {
+  [data-log-tab],
+  [data-here] {
     position: relative;
   }
 }
@@ -818,6 +822,7 @@
   [data-nav][data-active="true"],
   [data-avatar][data-active="true"],
   [data-log-tab][data-active="true"],
+  [data-here="true"],
   [data-step-dot][data-current="true"],
   [aria-pressed="true"],
   [role="radio"][aria-checked="true"],
@@ -834,6 +839,7 @@
       .menu-item[data-highlighted],
       [data-nav][data-active="true"],
       [data-log-tab][data-active="true"],
+      [data-here="true"],
       [aria-pressed="true"],
       [role="radio"][aria-checked="true"]
     )
@@ -871,6 +877,7 @@
      highlighted row sits on Highlight. */
   :is(
       .menu-item[data-highlighted],
+      [data-here="true"],
       [aria-pressed="true"],
       [role="radio"][aria-checked="true"],
       [role="switch"][aria-checked="true"]
@@ -885,7 +892,8 @@
   .list-row[data-selected="true"] > .list-sticky:first-child::before,
   .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
   [data-nav][data-active="true"]::before,
-  [data-log-tab][data-active="true"]::before {
+  [data-log-tab][data-active="true"]::before,
+  [data-here="true"]::before {
     background-color: HighlightText;
   }
   /* The edges of a list's sideways scroll (#679): the browser drops the fade's

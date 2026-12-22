@@ -117,6 +117,12 @@ const CONTROLS: { control: string; fg: string; on: string[] }[] = [
   { control: "current sidebar row: bar on the sidebar", fg: "primary", on: ["surface-window"] },
   { control: "active log tab: bar on its fill", fg: "primary", on: ["surface-container-high"] },
   { control: "active log tab: bar on the tab strip", fg: "primary", on: ["surface-container"] },
+  // The same bar (#769) on the All Clusters disc of the rail (the window) and on
+  // the profile whose pins Preferences shows (the dialog).
+  { control: "All Clusters disc: bar on its fill", fg: "primary", on: ["primary-container"] },
+  { control: "All Clusters disc: bar on the rail", fg: "primary", on: ["surface-window"] },
+  { control: "selected profile: bar on its fill", fg: "primary", on: ["primary-container"] },
+  { control: "selected profile: bar on the dialog", fg: "primary", on: ["surface-overlay"] },
   // Focus ring: outside a control it sits on the surface; inside a row it sits
   // on the row: hovered, selected (tonal), or a current nav row.
   { control: "focus ring", fg: "primary", on: [...SURFACES, "surface-container-high", "primary-container"] },
