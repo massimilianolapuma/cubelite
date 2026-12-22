@@ -1,5 +1,5 @@
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressMod } from "./fixtures";
 import { FIXTURES, tauriMockScript } from "./tauri-mock";
 
 // The log toolbar's two menus from the keyboard alone (#748), as the app's other
@@ -162,7 +162,7 @@ async function searchOverOpenMenu(page: Page) {
   for (const toggle of [bar.getByRole("button", { name: "More log options" }), bar.getByRole("button", { name: /^worker/ })]) {
     await toggle.click();
     await expect(page.getByRole("menu")).toBeVisible();
-    await page.keyboard.press("Control+F");
+    await pressMod(page, "F");
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(search).toBeFocused();
     await page.keyboard.type("seeded");
@@ -192,11 +192,11 @@ test("Ctrl+L with a log toolbar menu open collapses the log panel and leaves no 
   const bar = page.getByTestId("log-toolbar");
   await bar.getByRole("button", { name: "More log options" }).click();
   await expect(page.getByRole("menu")).toBeVisible();
-  await page.keyboard.press("Control+L");
+  await pressMod(page, "L");
   await expect(bar).toHaveCount(0);
   await expect(page.getByRole("menu")).toHaveCount(0);
   expect(await page.evaluate(() => getComputedStyle(document.body).pointerEvents)).not.toBe("none");
-  await page.keyboard.press("Control+L");
+  await pressMod(page, "L");
   await expect(bar).toBeVisible();
   await bar.getByRole("button", { name: "More log options" }).click();
   await expect(page.getByRole("menuitem", { name: "Export visible…" })).toBeVisible();

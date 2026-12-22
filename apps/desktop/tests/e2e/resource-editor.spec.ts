@@ -2,7 +2,7 @@
 // it answers resource_facts, evaluate_resources, apply_resources and
 // clear_resources_override for default/api from fixtures (tauri-mock.ts).
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, focusScrolled, pressTab } from "./fixtures";
 import { API_0_METRICS, FIXTURES, tauriMockScript } from "./tauri-mock";
 
 type Overrides = Parameters<typeof tauriMockScript>[0];
@@ -195,6 +195,9 @@ test("each step opens at the top of its body, however far step 1 was scrolled", 
   await boot(page, {}, { width: 800, height: 600 });
   const { editor } = await openEditor(page);
   await editor.getByLabel("worker memory limit").fill("768Mi");
+  // Focused first, as a user would: that scrolls the field into view.
+  await editor.getByLabel("envoy CPU request").focus();
+  await focusScrolled(page);
   await editor.getByLabel("envoy CPU request").fill("150m");
   await expect(editor.getByRole("button", { name: "Review" })).toBeEnabled();
   expect(await scrollBody(editor).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
@@ -335,7 +338,7 @@ const focusedName = (page: Page) =>
 async function tabTo(page: Page, name: string, max = 40): Promise<string[]> {
   const seen: string[] = [];
   for (let i = 0; i < max; i++) {
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     const now = await focusedName(page);
     seen.push(now);
     if (now === name) return seen;

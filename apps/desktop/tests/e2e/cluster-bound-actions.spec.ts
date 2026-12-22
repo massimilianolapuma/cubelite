@@ -1,5 +1,5 @@
 import { type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressMod } from "./fixtures";
 import { tauriMockScript } from "./tauri-mock";
 
 // A cluster switch closes the Delete pod dialog of the cluster being left
@@ -33,8 +33,8 @@ test("a switch by shortcut closes the Delete pod dialog and deletes nothing", as
   const dialog = page.getByRole("dialog", { name: "Delete Pod" });
   await expect(dialog.getByRole("list", { name: "Pod to delete" })).toContainText("prod-aks");
 
-  // The shortcut for the second cluster of the rail (the e2e user agent is Windows).
-  await page.keyboard.press("Control+Digit2");
+  // The shortcut for the second cluster of the rail.
+  await pressMod(page, "Digit2");
   await expect(page.locator("header").first().getByRole("button", { name: /^staging/ })).toBeVisible();
 
   await expect(dialog).toHaveCount(0);

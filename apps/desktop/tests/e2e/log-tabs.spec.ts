@@ -5,7 +5,7 @@
 // list's sideways scroll (#679): a fade and a line at the end, a line at the
 // start. jsdom has no layout, so all of it is measured here.
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressTab, needsForcedColours } from "./fixtures";
 import { tauriMockScript, FIXTURES } from "./tauri-mock";
 
 /** The issue's case: two fixture pods and two with long names, 800 x 600. */
@@ -224,7 +224,7 @@ test("a tab wider than the strip: its start is in view, from either side", async
   await openLogs(page, LONG[1]!);
   await expectWhole(page, activeTab(page));
   await panel(page).getByRole("button", { name: "Collapse log panel" }).focus();
-  for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+Tab");
+  for (let i = 0; i < 3; i++) await pressTab(page, { back: true });
   const focused = page.locator(":focus");
   await expect(focused).toHaveAccessibleName(`Close ${huge} logs`);
   await expectWhole(page, focused);
@@ -289,7 +289,7 @@ test("keyboard: a focused tab stays in view when the window resizes", async ({ p
   for (const pod of FOUR) await openLogs(page, pod);
   await expectWhole(page, activeTab(page));
   await panel(page).getByRole("button", { name: "Collapse log panel" }).focus();
-  for (let i = 0; i < FOUR.length * 2; i++) await page.keyboard.press("Shift+Tab");
+  for (let i = 0; i < FOUR.length * 2; i++) await pressTab(page, { back: true });
   const focused = page.locator(":focus");
   await expect(focused).toHaveAccessibleName(/api-0/);
   await expectWhole(page, focused);
@@ -347,7 +347,7 @@ test("keyboard: a tab whose control takes focus is brought whole into view, clea
   // From Collapse back through every tab: its close button, then its name.
   await panel(page).getByRole("button", { name: "Collapse log panel" }).focus();
   for (let i = 0; i < FOUR.length * 2; i++) {
-    await page.keyboard.press("Shift+Tab");
+    await pressTab(page, { back: true });
     const focused = page.locator(":focus");
     expect(await focused.evaluate((el) => el.closest('[data-testid="log-tabs"]') !== null)).toBe(true);
     await expectWhole(page, focused);
@@ -404,6 +404,7 @@ test("more contrast: each edge's line is the strong outline", async ({ page }) =
 });
 
 test("forced colours: each edge is a line in the text colour; Collapse and Close keep their edge", async ({ page }) => {
+  await needsForcedColours(page);
   await page.emulateMedia({ forcedColors: "active" });
   await boot(page);
   for (const pod of FOUR) await openLogs(page, pod);

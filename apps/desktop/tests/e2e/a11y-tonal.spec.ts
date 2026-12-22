@@ -2,7 +2,7 @@
 // Media features (more contrast, forced colours, reduced motion) and focus
 // rings only exist in a real browser: jsdom can emulate none of them.
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressTab, focusVisible, focusScrolled, needsForcedColours, inWebKit, webkitOnLinux } from "./fixtures";
 import { CONFIGMAPS, FIXTURES, SECRETS, tauriMockScript } from "./tauri-mock";
 
 type Theme = "dark" | "light";
@@ -333,13 +333,6 @@ async function border(el: Locator) {
   });
 }
 
-/** Focuses `el` as the keyboard would, so that it matches :focus-visible. */
-async function focusVisible(page: Page, el: Locator) {
-  await page.keyboard.press("Shift");
-  await el.focus();
-  expect(await el.evaluate((n) => n.matches(":focus-visible"))).toBe(true);
-}
-
 /**
  * An edge drawn in a system colour: a border or an outline, at least 1 px, of
  * the element or (`pseudo`) of its ::after.
@@ -362,6 +355,7 @@ test.describe("forced colours (forced-colors: active)", () => {
     test(`${theme} app on a ${scheme} system palette: selection, current items and pressed controls are system colours`, async ({
       page,
     }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme);
       const panel = await podsWithPanel(page);
@@ -457,6 +451,7 @@ test.describe("forced colours (forced-colors: active)", () => {
     });
 
     test(`${theme} app on a ${scheme} system palette: Preferences, menus, palette and meters`, async ({ page }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme);
       const highlight = await sys(page, "Highlight");
@@ -558,6 +553,7 @@ test.describe("forced colours (forced-colors: active)", () => {
     test(`${theme} app on a ${scheme} system palette: a Secret's key rows keep their block, buttons and words (#661)`, async ({
       page,
     }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme, [], { secrets: SECRETS });
       const { block, hide, reveal, copy, base64, env } = await secretKeyRows(page);
@@ -587,6 +583,7 @@ test.describe("forced colours (forced-colors: active)", () => {
     test(`${theme} app on a ${scheme} system palette: a ConfigMap's key rows keep their block, buttons and words (#668)`, async ({
       page,
     }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme, [], { configmaps: CONFIGMAPS });
       const { block, hide, show, copy, base64 } = await configMapKeyRows(page);
@@ -612,6 +609,7 @@ test.describe("forced colours (forced-colors: active)", () => {
     test(`${theme} app on a ${scheme} system palette: the .env warning keeps its edge, glyph and words (#661)`, async ({
       page,
     }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme, [], { secrets: SECRETS });
       await secretKeyRows(page);
@@ -1168,7 +1166,8 @@ test.describe("non-text contrast (WCAG 1.4.11) of the controls the token matrix 
       });
     });
 
-    test(`${theme}: toolbar text fields and selects have a 3:1 edge`, async ({ page }) => {
+    test(`${theme}: toolbar text fields and selects have a 3:1 edge`, async ({ page, browserName }) => {
+      test.fixme(browserName === "webkit", "#782: a toolbar select is drawn without its edge");
       await boot(page, theme);
       const fields: Locator[] = [];
       const check = async (el: Locator, name: string) => {
@@ -1258,7 +1257,8 @@ async function tabWalk(
   const clipped: string[] = [];
   let visited = 0;
   for (let i = 0; i < max; i++) {
-    await page.keyboard.press("Tab");
+    await pressTab(page);
+    if (inWebKit(page)) await focusScrolled(page);
     const r = await page.evaluate((sel) => {
       const el = document.activeElement as HTMLElement | null;
       const root = document.querySelector(sel);
@@ -1305,7 +1305,8 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     await ringsIn(page, "body", "pods", 41, 200);
   });
 
-  test("a detail panel that scrolls keeps every ring whole", async ({ page }) => {
+  test("a detail panel that scrolls keeps every ring whole", async ({ page, browserName }) => {
+    test.fixme(webkitOnLinux(browserName), "#784: Tab to a text field at a scroller's edge cuts its focus ring");
     await withPrometheus(page);
     await boot(page);
     await page.setViewportSize({ width: 1440, height: 560 });
@@ -1330,12 +1331,13 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
       const half = s.getBoundingClientRect();
       b.scrollTop += half.bottom - b.getBoundingClientRect().bottom - half.height / 2;
     }, await split.elementHandle());
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     await expect(split.getByRole("radio").first()).toBeFocused();
     expect(await activeRingCut(page)).toBe("");
   });
 
-  test("Preferences, the palette and a dialog", async ({ page }) => {
+  test("Preferences, the palette and a dialog", async ({ page, browserName }) => {
+    test.fixme(webkitOnLinux(browserName), "#784: Tab to a text field at a scroller's edge cuts its focus ring");
     await boot(page);
     await page.getByLabel("Preferences").click();
     // Each control scrolls into view as it takes the focus: its ring must not
@@ -1363,7 +1365,8 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     await ringsIn(page, '[role="dialog"][aria-label="Delete Pod"]', "delete", 1, 80);
   });
 
-  test("the resources editor, at 800 × 600 where its body scrolls", async ({ page }) => {
+  test("the resources editor, at 800 × 600 where its body scrolls", async ({ page, browserName }) => {
+    test.fixme(webkitOnLinux(browserName), "#784: Tab to a text field at a scroller's edge cuts its focus ring");
     await boot(page);
     await page.setViewportSize({ width: 800, height: 600 });
     await page.getByRole("complementary").getByText("Deployments", { exact: true }).click();
@@ -1392,7 +1395,8 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     await ringsIn(page, "main", "all clusters", 2);
   });
 
-  test("onboarding", async ({ page }) => {
+  test("onboarding", async ({ page, browserName }) => {
+    test.fixme(browserName === "webkit", "#781: Tab in a dialog drops the focus on the page body");
     await page.setViewportSize({ width: 1440, height: 700 });
     await page.addInitScript(tauriMockScript());
     await page.addInitScript(() => window.localStorage.setItem("cubelite.theme", '"dark"'));
@@ -1476,6 +1480,7 @@ test.describe("the resources editor and the override banner", () => {
     test(`${theme} app on a ${scheme} system palette: marks, glyphs and both node bars are system colours, buttons have an edge`, async ({
       page,
     }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme);
       const canvasText = await sys(page, "CanvasText");
@@ -1565,6 +1570,7 @@ test.describe("the resources editor and the override banner", () => {
       // The body scrolls (the check sits under it): bring the field into view first,
       // so only a move of the layout shows below, not the scroll the typing makes.
       await dialog.getByLabel("worker memory limit").focus();
+      await focusScrolled(page);
       const fields = await boxes();
       const node = await nodeBox();
       await page.evaluate(() => ((window as unknown as HangWindow).__hang = ["evaluate_resources"]));

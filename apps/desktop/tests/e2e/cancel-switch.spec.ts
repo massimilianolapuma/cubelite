@@ -1,5 +1,5 @@
 import { type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressMod } from "./fixtures";
 import { tauriMockScript } from "./tauri-mock";
 
 // Cancel on the connecting overlay goes back to the cluster you came from
@@ -39,8 +39,8 @@ test("Cancel while a cluster does not answer goes back to the cluster you were o
   await expect(page.getByText("api-0", { exact: true })).toBeVisible();
   const chip = (name: RegExp) => page.locator("header").first().getByRole("button", { name });
 
-  // The shortcut for the second cluster of the rail (the e2e user agent is Windows).
-  await page.keyboard.press("Control+Digit2");
+  // The shortcut for the second cluster of the rail.
+  await pressMod(page, "Digit2");
   const overlay = page.getByRole("status").filter({ hasText: "Connecting to staging" });
   await expect(overlay).toBeVisible();
   // The switch has made staging active and cleared prod-aks's lists.

@@ -200,7 +200,8 @@ for the correct commands per stack.
 ## Quality Gates (All Agents)
 
 `scripts/gates.sh` runs every desktop gate below plus the design token tests, the design lint
-and the Playwright suite, and prints one line per gate (`--no-e2e` skips Playwright, `--rust`
+and the Playwright suite, and prints one line per gate (`--no-e2e` skips Playwright, `--webkit`
+runs the Playwright suite in WebKit as well, as a gate of its own named `e2e-webkit`, `--rust`
 adds the Rust gates, `--only a,b` runs the named ones, `--port N` serves the Playwright suite on
 another port: a second checkout running the gates at the same time needs its own). It exits non-zero
 when any gate fails.
