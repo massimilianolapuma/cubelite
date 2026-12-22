@@ -2,7 +2,7 @@
 // focus into it, Tab and Shift+Tab cycle inside it while the page behind is
 // inert, and closing it gives the focus back to the control that opened it.
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect, pressMod } from "./fixtures";
+import { test, expect, inWebKit, pressMod } from "./fixtures";
 import { FIXTURES, tauriMockScript } from "./tauri-mock";
 
 type Overrides = Parameters<typeof tauriMockScript>[0];
@@ -52,10 +52,39 @@ async function cycle(page: Page, dialog: Locator, back = false): Promise<number>
   throw new Error("the focus never came back round");
 }
 
+/** This engine's plain Tab passes over buttons, as in every Mac app (see pressTab). */
+const skipsButtons = (page: Page) => inWebKit(page) && process.platform === "darwin";
+
+/**
+ * Press `key` `times` times and return the name of what has the focus after each
+ * press. Every time it is in `dialog`, and is drawn as focused from the keyboard.
+ */
+async function walk(page: Page, dialog: Locator, key: string, times: number): Promise<string[]> {
+  const names: string[] = [];
+  for (let i = 1; i <= times; i++) {
+    await page.keyboard.press(key);
+    const at = await dialog.evaluate((el) => {
+      const active = document.activeElement;
+      return {
+        inside: active !== null && el.contains(active),
+        ring: active?.matches(":focus-visible") ?? false,
+        name: active?.getAttribute("aria-label") ?? active?.textContent?.trim() ?? "",
+        html: active?.outerHTML.slice(0, 160),
+      };
+    });
+    expect(at.inside, `${key} ${i} left the dialog for ${at.html}`).toBe(true);
+    expect(at.ring, `${key} ${i}: no ring on ${at.html}`).toBe(true);
+    names.push(at.name);
+  }
+  return names;
+}
+
+/** `round` over and over, `times` names long. */
+const rounds = (round: string[], times: number) => Array.from({ length: times }, (_, i) => round[i % round.length]);
+
 const inert = (locator: Locator) => locator.evaluate((el) => el.closest("[inert]") !== null);
 
-test("Preferences takes the focus, keeps Tab inside both ways and gives the focus back on Esc and on Close", async ({ page, browserName }) => {
-  test.fixme(browserName === "webkit", "#781: Tab in a dialog drops the focus on the page body");
+test("Preferences takes the focus, keeps Tab inside both ways and gives the focus back on Esc and on Close", async ({ page }) => {
   await boot(page);
   const button = page.getByRole("button", { name: "Preferences" });
   await openWith(page, button);
@@ -67,7 +96,10 @@ test("Preferences takes the focus, keeps Tab inside both ways and gives the focu
   expect(await inert(prefs)).toBe(false);
 
   const forward = await cycle(page, prefs);
-  expect(forward).toBeGreaterThan(5);
+  // WebKit's plain Tab on macOS passes over buttons and checkboxes: it stops at
+  // the four fields, and the wrap at Close.
+  if (skipsButtons(page)) expect(forward).toBe(5);
+  else expect(forward).toBeGreaterThan(5);
   await cycle(page, prefs, true);
 
   await page.keyboard.press("Escape");
@@ -83,8 +115,62 @@ test("Preferences takes the focus, keeps Tab inside both ways and gives the focu
   await expect(button).toBeFocused();
 });
 
-test("the YAML window of a Deployment panel takes the focus on its title and gives it back to YAML (#723)", async ({ page, browserName }) => {
-  test.fixme(browserName === "webkit", "#781: Tab in a dialog drops the focus on the page body");
+// #781: where WebKit's Tab finds no further stop in the dialog it drops the focus
+// on the page body; Option+Tab did so at the end of a round in Chromium too.
+for (const key of ["Tab", "Shift+Tab", "Alt+Tab", "Alt+Shift+Tab"]) {
+  const back = key.includes("Shift");
+  const plain = !key.includes("Alt");
+  // Alt+Tab moves the focus in WebKit, and in Chromium on macOS only (Option+Tab):
+  // elsewhere Chromium leaves it where it is, and the system takes the key anyway.
+  const noSuchKey = (browserName: string) => !plain && browserName === "chromium" && process.platform !== "darwin";
+
+  test(`${key} in the Delete Pod confirmation never loses the focus`, async ({ page, browserName }) => {
+    test.skip(noSuchKey(browserName), "Chromium moves the focus with Alt+Tab on macOS only");
+    await boot(page);
+    await page.getByRole("complementary").getByText("Pods", { exact: true }).click();
+    await page.getByText("api-0", { exact: true }).click();
+    await page.getByRole("dialog", { name: "api-0" }).getByRole("button", { name: "Delete" }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete Pod" });
+    await expect(dialog.getByRole("heading", { name: "Delete Pod" })).toBeFocused();
+
+    let round = ["Close", "Cancel", "Delete Pod"];
+    // It has buttons only, none of which this Tab stops at: the wrap's own stop
+    // keeps the focus.
+    if (plain && skipsButtons(page)) round = [back ? "Delete Pod" : "Close"];
+    else if (back) round.reverse();
+    expect(await walk(page, dialog, key, 9)).toEqual(rounds(round, 9));
+  });
+
+  test(`${key} in Preferences never loses the focus`, async ({ page, browserName }) => {
+    test.skip(noSuchKey(browserName), "Chromium moves the focus with Alt+Tab on macOS only");
+    // Two rounds of every control are some 300 presses.
+    test.slow();
+    await boot(page);
+    await openWith(page, page.getByRole("button", { name: "Preferences" }));
+    const prefs = page.getByRole("dialog", { name: "Preferences" });
+    await expect(prefs.getByRole("heading", { name: "Preferences" })).toBeFocused();
+
+    if (plain && skipsButtons(page)) {
+      const fields = ["Environment of prod-aks", "Environment of staging", "Profile name", "Default sort field"];
+      // The wrap's own stop, a button, then the fields; forward, the walk
+      // starts from the title, past Close.
+      const round = back
+        ? ["Show first-launch onboarding again", ...fields.reverse()]
+        : [...fields, "Close"];
+      expect(await walk(page, prefs, key, 15)).toEqual(rounds(round, 15));
+      return;
+    }
+    const names = await walk(page, prefs, key, 400);
+    const edge = back ? "Show first-launch onboarding again" : "Close";
+    expect(names[0]).toBe(edge);
+    const starts = names.flatMap((name, i) => (name === edge ? [i] : []));
+    expect(starts.length, "rounds begun").toBeGreaterThanOrEqual(3);
+    // The second round is the first one again.
+    expect(names.slice(starts[1], starts[2])).toEqual(names.slice(0, starts[1]));
+  });
+}
+
+test("the YAML window of a Deployment panel takes the focus on its title and gives it back to YAML (#723)", async ({ page }) => {
   await boot(page);
   await page.getByRole("complementary").getByText("Deployments", { exact: true }).click();
   await page.getByRole("button", { name: /^api/ }).first().click();
@@ -107,8 +193,7 @@ test("the YAML window of a Deployment panel takes the focus on its title and giv
   await expect(yamlButton).toBeFocused();
 });
 
-test("a confirmation opened from Preferences owns the focus, then hands it back to Preferences", async ({ page, browserName }) => {
-  test.fixme(browserName === "webkit", "#781: Tab in a dialog drops the focus on the page body");
+test("a confirmation opened from Preferences owns the focus, then hands it back to Preferences", async ({ page }) => {
   const contexts = [
     { ...FIXTURES.contexts[0], name: "aks-prod-01-emm", is_active: true },
     { ...FIXTURES.contexts[1], name: "minikube", is_active: false },
@@ -142,8 +227,7 @@ test("a confirmation opened from Preferences owns the focus, then hands it back 
   await expect(button).toBeFocused();
 });
 
-test("the Shell window of a pod panel holds the focus and gives it back to Shell", async ({ page, browserName }) => {
-  test.fixme(browserName === "webkit", "#781: Tab in a dialog drops the focus on the page body");
+test("the Shell window of a pod panel holds the focus and gives it back to Shell", async ({ page }) => {
   await boot(page);
   await page.getByRole("complementary").getByText("Pods", { exact: true }).click();
   await page.getByText("api-0", { exact: true }).click();

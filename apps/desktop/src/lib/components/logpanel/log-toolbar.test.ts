@@ -42,12 +42,25 @@ function container(overrides: Partial<ContainerDetail> = {}): ContainerDetail {
 }
 
 /**
- * Fake timeouts only, for the search debounce. Not the animation frames: jsdom's
- * frame loop would stay on the fake clock after `useRealTimers`, and a bits-ui
- * menu waits for a frame to go away once closed (#748).
+ * Fake timeouts only, for the search debounce. End with `realTimeouts`, not
+ * `vi.useRealTimers` alone (#779).
  */
 function fakeTimeouts() {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+
+/**
+ * Back to real timers, with no animation frame left on the fake clock (#779).
+ * jsdom runs its frames on `setTimeout` (31.1 and later), one timer a frame,
+ * and sets no other while one is pending: a frame asked for under the fake
+ * clock would wait for a timer that `useRealTimers` drops, and no frame would
+ * run again in this window. A bits-ui menu waits for a frame to finish opening
+ * and closing (#748), so every menu test after that would fail. A frame may ask
+ * for the next one, hence the loop; it is bounded in case something asks forever.
+ */
+function realTimeouts() {
+  for (let i = 0; i < 20 && vi.getTimerCount() > 0; i++) vi.runOnlyPendingTimers();
+  vi.useRealTimers();
 }
 
 /**
@@ -195,7 +208,7 @@ describe("LogToolbar search", () => {
       await fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
       expect(screen.getByText("1/2")).toBeInTheDocument();
     } finally {
-      vi.useRealTimers();
+      realTimeouts();
     }
   });
 
@@ -208,7 +221,7 @@ describe("LogToolbar search", () => {
     fakeTimeouts();
     await fireEvent.input(input, { target: { value: "alpha" } });
     await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
-    vi.useRealTimers();
+    realTimeouts();
     expect(screen.getByText("1/1")).toBeInTheDocument();
 
     // New matching lines arrive from the live tail — no further setQuery call.
@@ -248,7 +261,7 @@ describe("LogToolbar search", () => {
       vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS + 10);
       expect(screen.getByText("0 results")).toBeInTheDocument();
     } finally {
-      vi.useRealTimers();
+      realTimeouts();
     }
   });
 
@@ -267,7 +280,7 @@ describe("LogToolbar search", () => {
       await fireEvent.click(screen.getByText("filter"));
       expect(logPanel.search.filterMode).toBe(true);
     } finally {
-      vi.useRealTimers();
+      realTimeouts();
     }
   });
 
@@ -295,7 +308,7 @@ describe("LogToolbar search", () => {
       expect(document.activeElement).not.toBe(input);
       expect(outerHandler).not.toHaveBeenCalled();
     } finally {
-      vi.useRealTimers();
+      realTimeouts();
       document.removeEventListener("keydown", outerHandler);
     }
   });
