@@ -34,4 +34,28 @@ describe("focusOrigin", () => {
     item.focus();
     expect(focusOrigin()).toBe(item);
   });
+
+  // WebKit does not focus a button on click, and a menu takes the focus a frame
+  // after it is drawn: until then the focus is on nothing, or where it was (#786).
+  it("is the button of an open menu that has not taken the focus yet", () => {
+    document.body.innerHTML = `
+      <input id="before" />
+      <button id="more" aria-controls="root">more</button>
+      <div role="menu" id="root" data-state="open"><div role="menuitem" tabindex="-1">Wrap lines</div></div>`;
+    const more = document.getElementById("more");
+    expect(document.activeElement).toBe(document.body);
+    expect(focusOrigin()).toBe(more);
+    document.getElementById("before")!.focus();
+    expect(focusOrigin()).toBe(more);
+  });
+
+  it("does not take a menu that is closing for an open one", () => {
+    document.body.innerHTML = `
+      <button id="b">Go</button>
+      <button aria-controls="root">more</button>
+      <div role="menu" id="root" data-state="closed"></div>`;
+    const b = document.getElementById("b")!;
+    b.focus();
+    expect(focusOrigin()).toBe(b);
+  });
 });
