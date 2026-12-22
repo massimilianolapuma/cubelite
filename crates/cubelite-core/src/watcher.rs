@@ -30,7 +30,10 @@ use k8s_openapi::api::{
     networking::v1::Ingress,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
-use kube::{runtime::watcher, Api, Client};
+use kube::{
+    runtime::{watcher, WatchStreamExt},
+    Api, Client,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::limits::{active_override, detect_manager, OVERRIDE_ANNOTATION};
@@ -122,6 +125,10 @@ impl ResourceWatcher {
     /// the initial list phase), [`WatchEvent::Deleted`] for deletions, and
     /// [`WatchEvent::Error`] when the underlying `kube` watcher encounters an
     /// error.  Internal lifecycle events (`Init`, `InitDone`) are suppressed.
+    ///
+    /// After an error the watch is tried again following a growing pause (0.8 s
+    /// to 30 s): the `kube` watcher alone asks again at once, without end when
+    /// the user may not list or watch the resource (#764).
     pub fn watch_resources(
         &self,
         namespace: Option<&str>,
@@ -145,66 +152,70 @@ impl ResourceWatcher {
                     None => Api::all(client),
                 };
                 Box::pin(
-                    watcher::watcher(api, config).filter_map(|ev| async move {
-                        map_event(ev, pod_to_info, ResourceInfo::Pod)
-                    }),
+                    watcher::watcher(api, config)
+                        .default_backoff()
+                        .filter_map(
+                            |ev| async move { map_event(ev, pod_to_info, ResourceInfo::Pod) },
+                        ),
                 )
             }
             ResourceType::Namespace => {
                 // Namespaces are cluster-scoped; the namespace argument is ignored.
                 let api: Api<Namespace> = Api::all(client);
-                Box::pin(watcher::watcher(api, config).filter_map(|ev| async move {
-                    map_event(ev, namespace_to_info, ResourceInfo::Namespace)
-                }))
+                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
+                    |ev| async move { map_event(ev, namespace_to_info, ResourceInfo::Namespace) },
+                ))
             }
             ResourceType::Deployment => {
                 let api: Api<Deployment> = match ns.as_deref() {
                     Some(n) => Api::namespaced(client, n),
                     None => Api::all(client),
                 };
-                Box::pin(watcher::watcher(api, config).filter_map(|ev| async move {
-                    map_event(ev, deployment_to_info, ResourceInfo::Deployment)
-                }))
+                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
+                    |ev| async move { map_event(ev, deployment_to_info, ResourceInfo::Deployment) },
+                ))
             }
             ResourceType::Service => {
                 let api: Api<Service> = match ns.as_deref() {
                     Some(n) => Api::namespaced(client, n),
                     None => Api::all(client),
                 };
-                Box::pin(watcher::watcher(api, config).filter_map(|ev| async move {
-                    map_event(ev, service_to_info, ResourceInfo::Service)
-                }))
+                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
+                    |ev| async move { map_event(ev, service_to_info, ResourceInfo::Service) },
+                ))
             }
             ResourceType::Ingress => {
                 let api: Api<Ingress> = match ns.as_deref() {
                     Some(n) => Api::namespaced(client, n),
                     None => Api::all(client),
                 };
-                Box::pin(watcher::watcher(api, config).filter_map(|ev| async move {
-                    map_event(ev, ingress_to_info, ResourceInfo::Ingress)
-                }))
+                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
+                    |ev| async move { map_event(ev, ingress_to_info, ResourceInfo::Ingress) },
+                ))
             }
             ResourceType::ConfigMap => {
                 let api: Api<ConfigMap> = match ns.as_deref() {
                     Some(n) => Api::namespaced(client, n),
                     None => Api::all(client),
                 };
-                Box::pin(watcher::watcher(api, config).filter_map(|ev| async move {
-                    map_event(ev, configmap_to_info, ResourceInfo::ConfigMap)
-                }))
+                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
+                    |ev| async move { map_event(ev, configmap_to_info, ResourceInfo::ConfigMap) },
+                ))
             }
             ResourceType::Secret => {
                 let api: Api<Secret> = match ns.as_deref() {
                     Some(n) => Api::namespaced(client, n),
                     None => Api::all(client),
                 };
-                Box::pin(watcher::watcher(api, config).filter_map(|ev| async move {
-                    map_event(
-                        ev.map_err(secret_watch_error),
-                        secret_to_info,
-                        ResourceInfo::Secret,
-                    )
-                }))
+                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
+                    |ev| async move {
+                        map_event(
+                            ev.map_err(secret_watch_error),
+                            secret_to_info,
+                            ResourceInfo::Secret,
+                        )
+                    },
+                ))
             }
         }
     }
@@ -898,6 +909,54 @@ pub(crate) fn pvc_to_info(pvc: PersistentVolumeClaim) -> Option<PvcInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ------------------------------------------------------------------
+    // Refused watches
+    // ------------------------------------------------------------------
+
+    /// A user who may not list or watch (#764) is refused at every try: the
+    /// watch waits between them instead of asking again at once.
+    #[tokio::test]
+    async fn a_refused_watch_waits_before_it_asks_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::test_support::mock_client;
+        use http::StatusCode;
+
+        for kind in [
+            ResourceType::Pod,
+            ResourceType::Namespace,
+            ResourceType::Deployment,
+            ResourceType::Service,
+            ResourceType::Ingress,
+            ResourceType::ConfigMap,
+            ResourceType::Secret,
+        ] {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let seen = Arc::clone(&asked);
+            let (client, _server) = mock_client(move |_, _| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::FORBIDDEN,
+                    serde_json::json!({
+                        "kind": "Status", "apiVersion": "v1", "status": "Failure",
+                        "message": "pods is forbidden", "reason": "Forbidden", "code": 403,
+                    }),
+                )
+            });
+            let watcher = ResourceWatcher::new(client.client());
+            let mut stream = watcher.watch_resources(Some("team-a"), kind.clone());
+
+            let first = stream.next().await;
+            assert!(matches!(first, Some(WatchEvent::Error(_))), "{kind:?}");
+            // The shortest first pause is 800 ms: nothing more is asked meanwhile.
+            let more = tokio::time::timeout(Duration::from_millis(300), stream.next()).await;
+            assert!(more.is_err(), "{kind:?} asked again without a pause");
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "{kind:?}");
+        }
+    }
 
     // ------------------------------------------------------------------
     // ResourceType serialization
