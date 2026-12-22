@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   coresDetail,
   isForbiddenError,
+  isRefusal,
   memoryDetail,
   summarize,
   type OverviewInput,
@@ -174,5 +175,26 @@ describe("isForbiddenError", () => {
   it("ignores other failures", () => {
     expect(isForbiddenError("connection refused")).toBe(false);
     expect(isForbiddenError("timeout after 4030ms")).toBe(false);
+  });
+});
+
+describe("isRefusal: the API server answered 403 (#764)", () => {
+  it("is a refusal by the API server", () => {
+    expect(
+      isRefusal(
+        'kubernetes client error: ApiError: pods is forbidden: User "dev" cannot list resource "pods" (Status { status: Some(Failure), code: 403, reason: "Forbidden" })',
+      ),
+    ).toBe(true);
+    expect(isRefusal('pods is forbidden: User "dev" cannot list resource "pods"')).toBe(true);
+  });
+
+  it.each([
+    ["a 401", 'ApiError: Unauthorized (Status { code: 401, reason: "Unauthorized" })'],
+    ["another status that quotes a 403", 'ApiError: webhook answered 403 Forbidden (Status { code: 500, reason: "InternalError" })'],
+    ["a dead host with 403 in its name", "ServiceError: client error (Connect): https://aks-403.example:6443"],
+    ["a credential plugin refused by its own server", "auth error: auth exec command 'kubelogin' failed: 403 Forbidden"],
+    ["a timeout", "deadline has elapsed"],
+  ])("%s is not", (_name, message) => {
+    expect(isRefusal(message)).toBe(false);
   });
 });

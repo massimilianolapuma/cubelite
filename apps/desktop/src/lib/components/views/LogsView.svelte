@@ -3,6 +3,7 @@
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import { onDestroy, untrack } from 'svelte';
 	import { listDaemonSets, type WorkloadRef } from '#lib/tauri.ts';
+	import { forbiddenTitle } from '#lib/list-state.ts';
 	import { logs, type LevelFilter } from '#lib/stores/logs.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
@@ -259,6 +260,8 @@
 							: logs.sourceLines.length === 0
 								? 'No lines in Elasticsearch for this filter and range.'
 								: 'No lines match the filter.'}
+					{:else if resources.listRefused('pods')}
+						{forbiddenTitle('pods', app.namespace)}
 					{:else}
 						{logs.lines.length === 0 ? 'Waiting for log lines…' : 'No lines match the filter.'}
 					{/if}

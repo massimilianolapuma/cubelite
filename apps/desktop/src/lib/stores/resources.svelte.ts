@@ -43,12 +43,16 @@ import {
   type ServiceInfo,
 } from "#lib/tauri.ts";
 import { errorMessage } from "#lib/errors.ts";
-import { isForbiddenError } from "#lib/overview-summary.ts";
+import { fallbackText } from "#lib/namespaces.ts";
+import { isForbiddenError, isRefusal } from "#lib/overview-summary.ts";
 import { isKindView } from "#lib/resource-kinds.ts";
 import { needsAttention } from "#lib/status.ts";
 import { app } from "./app.svelte";
+import { onScreen } from "./cluster-ref";
 import { dynamic } from "./dynamic.svelte";
+import { namespaceAccess } from "./namespace-access.svelte";
 import { settings } from "./settings.svelte";
+import { toasts } from "./toasts.svelte";
 
 /** Quiet time after a watch event before the lists reload. */
 const RELOAD_DEBOUNCE_MS = 300;
@@ -148,7 +152,9 @@ class ResourcesStore {
   /** metrics-server has answered or failed once for the active cluster. */
   metricsKnown = $state(false);
   loading = $state(false);
-  /** Message of the last failed `load()`; kept until a load succeeds. */
+  /** The cluster refuses to list its namespaces to this user (#764): the menu lets them type one. */
+  namespacesForbidden = $state(false);
+  /** Why the cluster did not answer the last `load()`; kept until it does. A refusal (403) is an answer. */
   error = $state<string | null>(null);
   extraLoading = $state(false);
   extraError = $state<string | null>(null);
@@ -189,6 +195,9 @@ class ResourcesStore {
   #unlisteners: UnlistenFn[] = [];
   /** Bumped by stopWatching(): a start it overtook drops what it opens (#693). */
   #watchGen = 0;
+  /** The lists are watched, or their watches are starting. */
+  #watching = false;
+  #fallbackToast: number | null = null;
   #reloadTimer: ReturnType<typeof setTimeout> | null = null;
   /** Ends the wait the first event of a burst started, however many follow. */
   #reloadDeadline: ReturnType<typeof setTimeout> | null = null;
@@ -222,7 +231,8 @@ class ResourcesStore {
   /**
    * Load pods + namespaces + deployments for the active cluster/namespace.
    * Late resolutions from an older cluster/namespace are dropped (seq guard).
-   * Returns true when the cluster answered (drives connected/unreachable).
+   * Returns true when the cluster answered (drives connected/unreachable); a
+   * refusal (403) is an answer (#764), told by the list it refused.
    */
   async load(): Promise<boolean> {
     const seq = ++this.#loadSeq;
@@ -243,20 +253,44 @@ class ResourcesStore {
       ]);
       const deps = await this.#loadDeployments(kc, ns, cluster, nsR);
 
-      if (seq !== this.#loadSeq) return true;
+      // A switch changes the active cluster before it loads its lists: an
+      // answer of the old cluster must not land under the new one's name.
+      if (seq !== this.#loadSeq || cluster !== app.activeCluster) return true;
+      const refused = (error: string | null) => error !== null && isRefusal(error);
+      const podsRefused = refused(failure(podsR));
+      // A refused list keeps no rows: they would be another namespace's, or no
+      // longer the user's to see, and everything that counts them would show them.
       if (podsR.status === "fulfilled") {
         this.pods = podsR.value;
         if (ns === null) this.#allNsPodCounts = countByNamespace(podsR.value);
+      } else if (podsRefused) {
+        this.pods = [];
       }
-      if (nsR.status === "fulfilled") this.namespaces = nsR.value;
+      if (ns === null && (podsRefused || podsR.status === "fulfilled")) {
+        namespaceAccess.setAllRefused(cluster, podsRefused);
+      }
+      if (nsR.status === "fulfilled") {
+        this.namespaces = nsR.value;
+        this.namespacesForbidden = false;
+      } else if (refused(failure(nsR))) {
+        this.namespaces = [];
+        this.namespacesForbidden = true;
+      }
       if (deps.rows) this.deployments = deps.rows;
+      else if (refused(deps.error)) this.deployments = [];
       if (eventsR.status === "fulfilled") this.events = eventsR.value;
+      else if (refused(failure(eventsR))) this.events = [];
       this.#listErrors = { ns, pods: failure(podsR), deployments: deps.error, events: failure(eventsR) };
       // Every list now has an answer for `ns`: its rows or its error.
       this.#mainLoadedFor = ns;
-      // Pods and namespaces are what "the cluster answered" means.
-      this.error = failure(podsR) ?? failure(nsR);
+      // Pods and namespaces are what "the cluster answered" means; a refusal
+      // of one does not hide that the other got no answer.
+      this.error = [failure(podsR), failure(nsR)].find((e) => e !== null && !refused(e)) ?? null;
       if (this.error !== null) return false;
+      // The cluster's first answer settles where it opens (#764).
+      const opening = app.openingNamespace;
+      app.openingNamespace = null;
+      if (opening !== null && ns === null && podsRefused) return await this.#fallBack(cluster, opening);
       void this.#loadMetrics(kc, ns ?? undefined, cluster, seq);
       // Keep the currently open extra view in sync with refresh/watch cycles.
       if (isExtraKind(app.view)) void this.loadKind(app.view);
@@ -266,6 +300,30 @@ class ResourcesStore {
     } finally {
       if (seq === this.#loadSeq) this.loading = false;
     }
+  }
+
+  /**
+   * The cluster refused the pods of all namespaces at connect and the user has
+   * chosen none: show the context's namespace instead, and say so (#764).
+   */
+  async #fallBack(cluster: string, namespace: string): Promise<boolean> {
+    app.namespace = namespace;
+    app.fellBackTo = namespace;
+    const loading = this.load();
+    // Watches a connect has already started are on all namespaces: move them.
+    if (this.#watching) void this.startWatching();
+    const answered = await loading;
+    // Not once the user has chosen, or left (a cancelled switch included).
+    if (answered && app.fellBackTo === namespace && onScreen({ kubeconfig: app.kubeconfigPath, cluster })) {
+      this.#fallbackToast = toasts.push(fallbackText(cluster, namespace, this.listRefused("pods")), "warn");
+    }
+    return answered;
+  }
+
+  /** The toast of a fallback goes when what it says is over: a choice, or a switch. */
+  dismissFallbackToast(): void {
+    if (this.#fallbackToast !== null) toasts.dismiss(this.#fallbackToast);
+    this.#fallbackToast = null;
   }
 
   /**
@@ -355,7 +413,8 @@ class ResourcesStore {
     const counts: Record<string, number> = {};
     // With a full picture, namespaces without pods count as 0.
     if (base) for (const ns of this.namespaces) counts[ns.name] = base[ns.name] ?? 0;
-    if (app.namespace !== null) counts[app.namespace] = live[app.namespace] ?? 0;
+    // Refused is not empty: no number then.
+    if (app.namespace !== null && !this.listRefused("pods")) counts[app.namespace] = live[app.namespace] ?? 0;
     return counts;
   }
 
@@ -375,6 +434,17 @@ class ResourcesStore {
    */
   listError(list: MainList): string | null {
     return this.#listErrors.ns === app.namespace ? this.#listErrors[list] : null;
+  }
+
+  /** The cluster refused this main list to the user, for the current namespace. */
+  listRefused(list: MainList): boolean {
+    const error = this.listError(list);
+    return error !== null && isForbiddenError(error);
+  }
+
+  /** The app fell back to a namespace (#764) whose pods are refused too: another one is to be chosen. */
+  get landedRefused(): boolean {
+    return app.fellBackTo !== null && this.listRefused("pods");
   }
 
   /** An on-demand kind is loaded for the current cluster and namespace. */
@@ -557,10 +627,12 @@ class ResourcesStore {
     this.#loadSeq++;
     this.#extraSeq++;
     this.#overviewSeq++;
+    this.dismissFallbackToast();
     // A reload due now would fill the lists again with what was just cleared.
     this.#cancelReload();
     this.pods = [];
     this.namespaces = [];
+    this.namespacesForbidden = false;
     this.deployments = [];
     this.events = [];
     this.services = [];
@@ -657,6 +729,7 @@ class ResourcesStore {
     const kc = app.kubeconfigPath;
     const cluster = app.activeCluster;
     if (!kc || !cluster) return;
+    if (gen === this.#watchGen) this.#watching = true;
 
     const onEvent = (): void => this.#scheduleReload();
     const unlisteners = await Promise.all([
@@ -688,6 +761,7 @@ class ResourcesStore {
   /** Tear down watches + listeners (must run before set_context). */
   async stopWatching(): Promise<void> {
     this.#watchGen++;
+    this.#watching = false;
     // Their events' reload is not the next cluster's or namespace's (#765).
     this.#cancelReload();
     this.#endReloadHold();

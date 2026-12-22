@@ -2,6 +2,7 @@
 	import Button from './Button.svelte';
 	import StatusGlyph from './StatusGlyph.svelte';
 	import type { ListState } from '#lib/list-state.ts';
+	import { app } from '#lib/stores/app.svelte.ts';
 
 	// What a list shows instead of rows (Tonal §8.2). Every state has its own
 	// words, and the ones that are not plain text also a shape, so none of them
@@ -53,9 +54,16 @@
 		{/if}
 	</div>
 {:else if state.kind === 'forbidden' || state.kind === 'unavailable'}
-	<div class="flex items-center justify-center gap-2.5 px-4 py-12 text-text-muted" role="status" data-list-state={state.kind}>
-		<StatusGlyph state="unknown" size={12} />
-		<p class="type-body">{state.kind === 'forbidden' ? state.title : 'Not available on this cluster'}</p>
+	<div class="flex flex-col items-center gap-3 px-4 py-12 text-text-muted" data-list-state={state.kind}>
+		<div class="flex items-center justify-center gap-2.5" role="status">
+			<StatusGlyph state="unknown" size={12} />
+			<p class="type-body">{state.kind === 'forbidden' ? state.title : 'Not available on this cluster'}</p>
+		</div>
+		<!-- The user may be allowed elsewhere (#764): say where to choose, and go there. -->
+		{#if state.kind === 'forbidden' && state.hint}
+			<p class="type-body-sm text-center">{state.hint}</p>
+			<Button variant="tonal" onclick={() => (app.namespaceMenuOpen = true)}>Choose namespace</Button>
+		{/if}
 	</div>
 {:else}
 	<div class="flex flex-col items-center gap-2 px-4 py-12 text-center" data-list-state={state.kind}>

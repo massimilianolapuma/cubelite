@@ -19,7 +19,7 @@ Prefer the keyboard? **⌘K** opens the command palette — type a context or vi
 
 ## 3. Browse resources
 
-Select a namespace in the sidebar, then move through the resource tabs: Pods, Deployments, Services, Secrets, ConfigMaps, Ingresses, Nodes, Jobs, StatefulSets, CronJobs, PVCs, Helm releases. Pod lists update live via the Kubernetes watch API — no manual refresh.
+Select a namespace in the top bar, then move through the resource tabs: Pods, Deployments, Services, Secrets, ConfigMaps, Ingresses, Nodes, Jobs, StatefulSets, CronJobs, PVCs, Helm releases. Pod lists update live via the Kubernetes watch API — no manual refresh.
 
 The **All Clusters** dashboard aggregates health across every context: online, offline, or RBAC-limited, at a glance.
 

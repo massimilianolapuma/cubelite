@@ -2,6 +2,7 @@
 	import { EMPTY } from '#lib/empty.ts';
 	import type { Snippet } from 'svelte';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+	import NamespaceNotice from '#lib/components/ui/NamespaceNotice.svelte';
 	import ResourceList from '#lib/components/ui/ResourceList.svelte';
 	import SortHeader from '#lib/components/ui/SortHeader.svelte';
 	import StatusBadge from '#lib/components/ui/StatusBadge.svelte';
@@ -109,6 +110,7 @@
 	{tools}
 >
 	{#snippet notice()}
+		<NamespaceNotice />
 		{#if noMetrics}
 			<p class="type-body-sm text-text-muted" data-testid="metrics-notice">
 				CPU and memory are unavailable: the cluster's metrics-server did not answer.

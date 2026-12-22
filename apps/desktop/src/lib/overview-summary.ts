@@ -103,3 +103,16 @@ export function memoryDetail(usedBytes: number, allocatableBytes: number): strin
 export function isForbiddenError(message: string): boolean {
   return /\bforbidden\b|\b403\b/i.test(message);
 }
+
+/**
+ * True when the API server answered with a 403: the cluster is there and
+ * refused the request (#764). Stricter than `isForbiddenError`, as it tells a
+ * reachable cluster from one that is not: the text of a transport failure may
+ * hold a host name, and a credential plugin its own server's 403.
+ */
+export function isRefusal(message: string): boolean {
+  if (/\b(ServiceError|HyperError|auth error)\b/i.test(message)) return false;
+  // The Status kube prints after the message, when it does.
+  const code = /\bcode: (\d{3})\b/.exec(message);
+  return code ? code[1] === "403" : isForbiddenError(message);
+}

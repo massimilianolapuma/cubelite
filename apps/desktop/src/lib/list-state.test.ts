@@ -98,6 +98,16 @@ describe("listState", () => {
     });
   });
 
+  it("all namespaces refused says where to choose one; a cluster-scoped kind has none to choose (#764)", () => {
+    const hint = "Choose a namespace you can use in the top bar.";
+    const error = "pods is forbidden";
+    expect(listState({ ...base, namespace: null, error })).toMatchObject({ kind: "forbidden", hint });
+    // One the app fell back to, refused as well: the user did not choose it.
+    expect(listState({ ...base, error, landed: true })).toMatchObject({ kind: "forbidden", hint });
+    expect(listState({ ...base, error })).not.toHaveProperty("hint");
+    expect(listState({ ...base, namespace: null, namespaced: false, error })).not.toHaveProperty("hint");
+  });
+
   it("a kind the cluster does not serve wins over everything", () => {
     expect(listState({ ...base, unavailable: true, error: "boom", loaded: false })).toEqual({ kind: "unavailable" });
   });

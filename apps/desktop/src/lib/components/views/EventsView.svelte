@@ -23,6 +23,7 @@
 		listState({
 			nouns: NOUNS,
 			namespace: app.namespace,
+			landed: resources.landedRefused,
 			loaded: resources.mainLoaded,
 			error: resources.listError('events'),
 			total: resources.events.length,

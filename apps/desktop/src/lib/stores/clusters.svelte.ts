@@ -18,6 +18,7 @@ import {
 import { assignIdentityColors, type IdentityColor } from "#lib/cluster-identity.ts";
 import { errorMessage } from "#lib/errors.ts";
 import { isKubeconfigLoadError } from "#lib/kubeconfig-list.ts";
+import { isRefusal } from "#lib/overview-summary.ts";
 import { app, type ClusterSession } from "./app.svelte";
 import { clusterSettings } from "./cluster-settings.svelte";
 import { integrations } from "./integrations.svelte";
@@ -223,7 +224,7 @@ class ClustersStore {
       // Before any Table load (the open view reloads on this change): loads
       // wait for it to pick the served version (resource-kinds §5.4).
       void dynamic.discover(name);
-      app.resetForClusterSwitch();
+      app.resetForClusterSwitch(this.contextNamespace(name));
       origin.reset = true;
       landed = true;
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === name }));
@@ -232,7 +233,8 @@ class ClustersStore {
       // (3s connect / 5s read) instead of blocking on a full resource load.
       const health = await probeCluster(app.kubeconfigPath, name).catch(() => null);
       if (epoch !== this.#switchEpoch) return;
-      if (health && !health.reachable) {
+      // A probe refused with a 403 was answered: the lists say what is allowed (#764).
+      if (health && !health.reachable && !isRefusal(health.error ?? "")) {
         this.connectionState = "unreachable";
         this.unreachableReason = health.error;
         return;
@@ -441,7 +443,7 @@ class ClustersStore {
     if (app.activeCluster !== stay) {
       app.activeCluster = stay;
       void dynamic.discover(stay);
-      app.resetForClusterSwitch();
+      app.resetForClusterSwitch(this.contextNamespace(stay));
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === stay }));
     }
     resources.stopAutoRefresh();
@@ -450,11 +452,26 @@ class ClustersStore {
     await resources.stopWatching();
   }
 
+  /** The namespace the kubeconfig gives the context; "default" when it gives none, as kubectl does. */
+  contextNamespace(name: string): string {
+    return this.contexts.find((c) => c.name === name)?.namespace || "default";
+  }
+
+  /** The app's first connect: the kubeconfig's current context, already in use. */
+  async connectFirst(name: string): Promise<void> {
+    app.activeCluster = name;
+    app.openingNamespace = this.contextNamespace(name);
+    await this.retry();
+  }
+
   /** Re-probe the active cluster (Retry on the unreachable screen). */
   async retry(): Promise<void> {
     // Fresh discovery first: the loads below wait for it.
     if (app.activeCluster) void dynamic.discover(app.activeCluster, true);
+    const epoch = this.#switchEpoch;
     const ok = await resources.load();
+    // A switch started meanwhile: the state and the watches are its own.
+    if (epoch !== this.#switchEpoch) return;
     this.connectionState = ok ? "connected" : "unreachable";
     this.unreachableReason = ok ? null : resources.error;
     if (ok) {

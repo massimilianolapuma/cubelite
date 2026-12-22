@@ -96,7 +96,7 @@
 				app.activeCluster = active;
 				if (active) {
 					app.view = 'overview';
-					await clusters.retry();
+					await clusters.connectFirst(active);
 				}
 				if (!settings.onboardingSeen.value) {
 					app.onboardingOpen = true;

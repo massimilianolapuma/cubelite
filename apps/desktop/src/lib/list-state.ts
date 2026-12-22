@@ -10,7 +10,8 @@ export type ListState =
   | { kind: "ready" }
   | { kind: "loading" }
   | { kind: "unavailable" }
-  | { kind: "forbidden"; title: string }
+  /** `hint`: another namespace may be allowed; the list offers to choose one. */
+  | { kind: "forbidden"; title: string; hint?: string }
   | { kind: "error"; title: string; message: string }
   | { kind: "empty"; title: string; hint: string }
   | { kind: "filtered"; title: string };
@@ -22,6 +23,8 @@ export type ListInput = {
   namespace: string | null;
   /** false for cluster-scoped kinds: the namespace does not apply. */
   namespaced?: boolean;
+  /** The app fell back to `namespace` and its pods are refused too (#764). */
+  landed?: boolean;
   /** A load for the current cluster and namespace has finished. */
   loaded: boolean;
   /** Message of the last failed load, if the last load failed. */
@@ -38,7 +41,15 @@ export type ListInput = {
   chips?: boolean;
 };
 
-function scope(input: ListInput): string {
+/** Beside a refusal another namespace may not have. */
+export const CHOOSE_NAMESPACE = "Choose a namespace you can use in the top bar.";
+
+/** "You are not allowed to list pods in payments." */
+export function forbiddenTitle(plural: string, namespace: string | null, namespaced = true): string {
+  return `You are not allowed to list ${plural} ${scope({ namespace, namespaced })}.`;
+}
+
+function scope(input: Pick<ListInput, "namespace" | "namespaced">): string {
   if (input.namespaced === false) return "in this cluster";
   return input.namespace === null ? "in any namespace" : `in ${input.namespace}`;
 }
@@ -47,9 +58,12 @@ export function listState(input: ListInput): ListState {
   const plural = input.nouns[1];
   if (input.unavailable) return { kind: "unavailable" };
   if (input.error !== null) {
-    return isForbiddenError(input.error)
-      ? { kind: "forbidden", title: `You are not allowed to list ${plural} ${scope(input)}.` }
-      : { kind: "error", title: `Could not load ${plural}`, message: input.error };
+    if (!isForbiddenError(input.error)) {
+      return { kind: "error", title: `Could not load ${plural}`, message: input.error };
+    }
+    const title = forbiddenTitle(plural, input.namespace, input.namespaced);
+    const elsewhere = input.namespaced !== false && (input.namespace === null || input.landed === true);
+    return elsewhere ? { kind: "forbidden", title, hint: CHOOSE_NAMESPACE } : { kind: "forbidden", title };
   }
   if (!input.loaded) return { kind: "loading" };
   if (input.total === 0) {
