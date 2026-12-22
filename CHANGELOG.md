@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS and Linux, the command palette opened with ⌘K in the instant after a click on a menu's button gives the focus back to that button when it closes (#786). The menu had not taken the focus yet and those systems do not focus a clicked button, so Esc left the focus nowhere.
+
 ## [0.13.0] - 2026-12-10
 
 ### Added
