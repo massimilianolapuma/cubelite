@@ -1,8 +1,9 @@
 # Several namespaces at once: design (#704)
 
-Status: Draft, waiting for the user's approval. Written while the user was away: every call below
-that is the user's is proposed, with its alternative, and listed first. Nothing is built before the
-user reads it. Desktop only (the macOS app is not part of this issue).
+Status: Approved by the user on 2026-12-22, with one change: the fix for users who cannot list
+everything goes first, on its own issue (#764; decision 12, §15). On the other eleven decisions the
+proposal stands; the alternatives are kept for the record. Desktop only (the macOS app is not part
+of this issue).
 
 Mockup (not committed): a self-contained page with the top bar in each state and the Preferences
 entry, dark and light, in the Tonal tokens, shared with the user next to this spec.
@@ -68,10 +69,9 @@ Each one: the question, what this spec proposes, the alternative, and why.
     its current rule and asks for one namespace or one workload, as it does with "All namespaces".
     Alternative: a `terms` query over the set (a small core change). Why: it is not a resource list
     and not in the acceptance criteria; it can follow on its own.
-12. **Where the RBAC fix goes.** Proposal: delivery 4 of this issue (§15), since the issue asks for
-    it explicitly. Alternative: its own bug issue first, per the Bug Discovery Workflow, because it
-    is broken today independently of multi-select. Why: same files, same tests. The bug is now
-    tracked as #764, which waits for this decision.
+12. **Where the RBAC fix goes.** Decided: its own bug issue first, #764, because it is broken today
+    independently of multi-select: these users cannot use the app at all. The proposal was
+    delivery 4 of this issue (same files, same tests).
 
 ## 1. Intent
 
@@ -746,14 +746,16 @@ Each is its own pull request and leaves the app working.
    the 20-namespace line, the views of §6 (column, grouping, empty words, node tile, Logs labels,
    sparklines with the regex matcher), the partial-failure line in every list (delivery 2 brought
    it to Deployments). Closes nothing.
-4. **Users who cannot list everything** (desktop). §9 and §5.7: 403 is not unreachable, the
-   typed-name menu, the context's namespace, the "All" fallback at connect. Could be its own bug
-   issue (decision 12). Closes nothing.
+4. **Users who cannot list everything** (desktop). Built first (decision 12). §9 and §5.7: 403 is
+   not unreachable, the typed-name menu, the context's namespace, the "All" fallback at connect. On
+   today's single-choice menu: a row or a typed name shows only that namespace; delivery 3 brings
+   the boxes. Closes #764.
 5. **Remember namespaces** (desktop). Preferences entry, `persisted()` keys, restore on start and
    switch, vanished notice and toast, "Forget all". Closes #704.
 
-Order: 1 and 2 can be built in parallel (2 touches the stores only where 1 is done, so 2 is
-rebased on 1); 3 needs both; 4 needs 3 (its menu); 5 needs 3 and can come before 4.
+Order: 4 first, alone. Then 1 and 2, which can be built in parallel (2 touches the stores only
+where 1 is done, so 2 is brought up to date with 1); 3 needs both and carries the typed-name menu
+of 4 over to the new selector; 5 needs 3.
 
 ## 16. Left to the builder
 
