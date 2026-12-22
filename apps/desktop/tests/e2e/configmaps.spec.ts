@@ -3,7 +3,7 @@
 // it; Copy goes through the backend and never puts the value in the page. No
 // timer, nothing masked.
 import { type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressTab, focusVisible } from "./fixtures";
 import { wholeShown } from "./key-rows";
 import { CONFIGMAPS, CONFIGMAP_VALUES, FIXTURES, tauriMockScript } from "./tauri-mock";
 import type { ConfigMapInfo } from "../../src/lib/tauri.ts";
@@ -103,8 +103,7 @@ test("a binary key offers Copy base64 only; an empty key no action", async ({ pa
 test("keyboard: per key Show then Copy, each with its ring; Enter keeps the focus on the button", async ({ page }) => {
   const keys = await boot(page);
   const first = keys.getByRole("button", { name: "Show LOG_LEVEL" });
-  await page.keyboard.press("Shift");
-  await first.focus();
+  await focusVisible(page, first);
   const order: string[] = [];
   for (let i = 0; i < 7; i++) {
     const focused = await page.evaluate(() => {
@@ -117,7 +116,7 @@ test("keyboard: per key Show then Copy, each with its ring; Enter keeps the focu
     });
     expect(focused.ring, focused.name).toBe(true);
     order.push(focused.name);
-    await page.keyboard.press("Tab");
+    await pressTab(page);
   }
   // logo.png has Copy only, unused nothing; then the next ConfigMap's key.
   expect(order).toEqual([

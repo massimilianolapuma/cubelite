@@ -26,7 +26,7 @@
 	import { clock } from '#lib/stores/clock.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import type { Environment, EnvironmentVariants } from '#lib/tauri.ts';
-	import { CHECKBOX, FIELD, FIELD_BASE, MENU_CONTENT } from '#lib/ui-classes.ts';
+	import { CHECKBOX, FIELD, FIELD_SELECT, MENU_CONTENT } from '#lib/ui-classes.ts';
 
 	// Preferences → Clusters (#662, spec §6): each context's environment and
 	// access, the access preferences, and the words that name each environment.
@@ -241,7 +241,7 @@
 					<td class="w-1 py-2 whitespace-nowrap">
 						<select
 							aria-label="Environment of {ctx.name}"
-							class="{FIELD_BASE} w-48 max-w-full pr-2"
+							class="{FIELD_SELECT} w-48 max-w-full"
 							value={choiceOf(clusterSettings.byName[ctx.name])}
 							onchange={(e) => void choose(ctx.name, e.currentTarget)}
 						>

@@ -1,5 +1,5 @@
 import { type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressTab } from "./fixtures";
 import { FIXTURES, tauriMockScript } from "./tauri-mock";
 
 // The Tonal shell (#611): top bar, rail, sidebar.
@@ -250,7 +250,7 @@ test("the gutter above the top bar drags the window, as the title bar did", asyn
 test("keyboard focus shows a solid ring on the borderless shell controls", async ({ page }) => {
   await boot(page);
   await expect(page.getByLabel("All Clusters")).toBeVisible();
-  await page.keyboard.press("Tab");
+  await pressTab(page);
   const ring = await page.evaluate(() => {
     const style = getComputedStyle(document.activeElement!);
     return { label: document.activeElement!.getAttribute("aria-label"), style: style.outlineStyle, width: style.outlineWidth };

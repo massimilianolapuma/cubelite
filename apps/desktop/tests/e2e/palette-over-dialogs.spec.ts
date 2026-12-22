@@ -4,7 +4,7 @@
 // stays in it, and Esc closes it alone, giving the focus back to where it was
 // in the dialog underneath.
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressMod, pressTab } from "./fixtures";
 import { tauriMockScript } from "./tauri-mock";
 
 async function boot(page: Page, { onboarding = false, stagingHangs = false } = {}) {
@@ -29,9 +29,9 @@ async function boot(page: Page, { onboarding = false, stagingHangs = false } = {
 
 const input = (page: Page) => page.getByPlaceholder("Search clusters, resources, actions…");
 
-/** Mod+K from wherever the focus is now. The e2e user agent is Windows. */
+/** Mod+K from wherever the focus is now. */
 async function openPalette(page: Page) {
-  await page.keyboard.press("Control+KeyK");
+  await pressMod(page, "KeyK");
   await expect(input(page)).toBeVisible();
   await expect(input(page)).toBeFocused();
 }
@@ -89,8 +89,8 @@ test("over Preferences: the palette is on top, filters, keeps Tab, and Esc leave
   await page.keyboard.press("Enter");
   const prefs = page.getByRole("dialog", { name: "Preferences" });
   await expect(prefs.getByRole("heading", { name: "Preferences" })).toBeFocused();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
+  await pressTab(page);
+  await pressTab(page);
   const focused = await markFocus(page);
   expect(await prefs.evaluate((el, f) => el.contains(f), await focused.elementHandle())).toBe(true);
 
@@ -154,7 +154,7 @@ test("Mod+2 with the palette open over Preferences: the connecting overlay is on
   await expect(prefs).toBeVisible();
   await openPalette(page);
 
-  await page.keyboard.press("Control+Digit2");
+  await pressMod(page, "Digit2");
   const overlay = page.getByRole("status").filter({ hasText: "Connecting to staging" });
   await expect(overlay).toBeVisible();
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
@@ -175,7 +175,7 @@ test("Mod+2 with the palette open over Preferences: the connecting overlay is on
 test("Mod+, with the palette open closes the palette and opens Preferences on top", async ({ page }) => {
   await boot(page);
   await openPalette(page);
-  await page.keyboard.press("Control+Comma");
+  await pressMod(page, "Comma");
   const prefs = page.getByRole("dialog", { name: "Preferences" });
   await expect(prefs).toBeVisible();
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
@@ -211,7 +211,7 @@ test("Enter during a switch started from Preferences does not reach Preferences;
   const close = prefs.getByRole("button", { name: "Close" });
   await close.focus();
 
-  await page.keyboard.press("Control+Digit2");
+  await pressMod(page, "Digit2");
   const overlay = page.getByRole("status").filter({ hasText: "Connecting to staging" });
   await expect(overlay).toBeVisible();
   await expect.poll(() => overlay.evaluate((el) => el.contains(document.activeElement))).toBe(true);
@@ -220,7 +220,7 @@ test("Enter during a switch started from Preferences does not reach Preferences;
   await expect(prefs).toBeVisible();
   await expect(overlay).toBeVisible();
 
-  await page.keyboard.press("Tab");
+  await pressTab(page);
   await expect(overlay.getByRole("button", { name: "Cancel" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(overlay).toHaveCount(0);
@@ -240,6 +240,42 @@ test("Mod+K with More log options open closes that menu too", async ({ page }) =
   await openPalette(page);
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(more).toHaveAttribute("aria-expanded", "false");
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("command-palette")).toHaveCount(0);
+  await expect(more).toBeFocused();
+});
+
+// WebKit does not focus a button on click, and the menu takes the focus a frame
+// after it is drawn. Mod+K in between once left Esc with nowhere to put it (#786).
+test("Mod+K before More log options has taken the focus still gives it back to its button", async ({ page }) => {
+  await boot(page);
+  await page.getByRole("complementary").getByText("Pods", { exact: true }).first().click();
+  await page.getByText("api-0", { exact: true }).click();
+  await page.getByRole("dialog", { name: "api-0" }).getByRole("button", { name: "Open logs" }).click();
+  const more = page.getByTestId("log-toolbar").getByRole("button", { name: "More log options" });
+  await expect(more).toBeVisible();
+  // Hold the frames back until the palette is open.
+  await page.evaluate(() => {
+    const w = window as unknown as { __releaseFrames: () => void };
+    const real = window.requestAnimationFrame.bind(window);
+    const held: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (frame) => held.push(frame);
+    w.__releaseFrames = () => {
+      window.requestAnimationFrame = real;
+      for (const frame of held) real(frame);
+    };
+  });
+  await more.click();
+  const menu = page.getByRole("menu", { name: "More log options" });
+  await expect(menu).toBeVisible();
+  expect(await menu.evaluate((el) => el.contains(document.activeElement))).toBe(false);
+
+  await pressMod(page, "KeyK");
+  await expect(input(page)).toBeVisible();
+  await page.evaluate(() => (window as unknown as { __releaseFrames: () => void }).__releaseFrames());
+  await expect(input(page)).toBeFocused();
+  await expect(page.getByRole("menu")).toHaveCount(0);
 
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
