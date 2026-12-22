@@ -630,6 +630,37 @@
   }
 }
 
+/* Checkbox (#785): the box and the tick are drawn here, not by the engine, whose
+   outline is too faint in WebKit on Linux. Unchecked, an outline-strong edge, as
+   a field's; checked, the primary fill with a tick in on-primary (two sides of a
+   turned box: a border survives forced colours, a gradient does not). */
+@layer utilities {
+  .checkbox {
+    position: relative;
+    appearance: none;
+    border: 1px solid var(--color-outline-strong);
+    border-radius: 4px;
+  }
+  .checkbox:checked {
+    border-color: var(--color-primary);
+    background-color: var(--color-primary);
+  }
+  .checkbox:checked::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 2px;
+    width: 5px;
+    height: 9px;
+    margin: auto;
+    border: solid var(--color-on-primary);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+  .checkbox:disabled {
+    opacity: 0.45;
+  }
+}
+
 /* Minimum 28×28 hit target (spec) for compact controls: an invisible
    pseudo-element grows the clickable area without changing the layout. */
 @layer utilities {
@@ -711,6 +742,28 @@
     appearance: auto;
     padding-inline-end: 8px;
     background-image: none;
+  }
+  .checkbox {
+    border-color: CanvasText;
+  }
+  .checkbox:checked {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background-color: Highlight;
+  }
+  .checkbox:checked::before {
+    border-color: HighlightText;
+  }
+  .checkbox:checked:focus-visible {
+    outline-color: CanvasText;
+  }
+  .checkbox:disabled {
+    border-color: GrayText;
+    background-color: Canvas;
+    opacity: 1;
+  }
+  .checkbox:disabled::before {
+    border-color: GrayText;
   }
   [role="switch"] {
     border-color: ButtonText;

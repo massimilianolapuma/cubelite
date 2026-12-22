@@ -1,8 +1,9 @@
-// The native controls as each engine paints them (#782): WebKit draws a select
-// that keeps its theme without the shadow, the radius and the padding the
-// stylesheet gives it, so what counts is read from the pixels, not the styles.
+// The native controls as each engine paints them. WebKit draws a select that
+// keeps its theme without the shadow, the radius and the padding the stylesheet
+// gives it (#782), and on Linux a checkbox with too faint an edge (#785): what
+// counts is read from the pixels, not the styles.
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect, needsForcedColours } from "./fixtures";
+import { test, expect, focusVisible, needsForcedColours } from "./fixtures";
 import { painted, pixelContrast } from "./pixels";
 import { FIXTURES, tauriMockScript } from "./tauri-mock";
 
@@ -182,5 +183,115 @@ for (const theme of ["dark", "light"]) {
     await eachToolbarSelect(page, (el, name) => checkSelect(page, el, name));
     await page.keyboard.press("Escape");
     await eachFormSelect(page, (el, name) => checkSelect(page, el, name));
+  });
+}
+
+/** The "Start read-only" checkboxes of Preferences: one on (Production), the others off. */
+async function checkboxes(page: Page) {
+  await page.getByLabel("Preferences").click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await expect(prefs).toBeVisible();
+  await prefs.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)).then(() => null));
+  const [on, off] = [prefs.getByRole("checkbox", { name: "Production" }), prefs.getByRole("checkbox", { name: "Staging" })];
+  await expect(on).toBeChecked();
+  await expect(off).not.toBeChecked();
+  return { prefs, on, off };
+}
+
+/** A checkbox as painted: the contrast of its edge, its middle and the tick, in device pixels. */
+async function box(page: Page, el: Locator) {
+  const px = await painted(page, el, 4);
+  const m = 4 * SCALE;
+  const mid = Math.floor(px.height / 2);
+  const ground = px.at(1, 1);
+  const inner: number[][] = [];
+  for (let y = m + 4 * SCALE; y < px.height - m - 4 * SCALE; y++)
+    for (let x = m + 4 * SCALE; x < px.width - m - 4 * SCALE; x++) inner.push(px.at(x, y));
+  // Beside the tick, inside the edge.
+  const fill = px.at(m + 3 * SCALE, m + 4 * SCALE);
+  const strongest = (pixels: number[][], on: number[]) => Math.max(...pixels.map((p) => pixelContrast(p, on)));
+  const row = Array.from({ length: 2 * SCALE + 1 }, (_, i) => px.at(m - 1 + i, mid));
+  return {
+    size: (px.width - 2 * m) / SCALE,
+    edge: strongest(row, ground),
+    fill: pixelContrast(fill, ground),
+    tick: strongest(inner, fill),
+  };
+}
+
+for (const theme of ["dark", "light"]) {
+  for (const contrast of ["no-preference", "more"] as const) {
+    test(`${theme}, contrast ${contrast}: a checkbox is an outlined box, filled with a tick when checked (#785)`, async ({ page }) => {
+      await page.emulateMedia({ contrast });
+      for (const tint of TINTS) {
+        await boot(page, theme, tint);
+        const { on, off } = await checkboxes(page);
+        const unchecked = await box(page, off);
+        expect(unchecked.size, `${tint}: size`).toBe(16);
+        expect(unchecked.edge, `${tint}: unchecked edge`).toBeGreaterThanOrEqual(3);
+        expect(unchecked.fill, `${tint}: unchecked, nothing inside`).toBeLessThan(1.05);
+        expect(unchecked.tick, `${tint}: unchecked, no tick`).toBeLessThan(1.05);
+        const checked = await box(page, on);
+        expect(checked.size, `${tint}: size, checked`).toBe(16);
+        expect(checked.fill, `${tint}: checked fill`).toBeGreaterThanOrEqual(3);
+        expect(checked.tick, `${tint}: tick on its fill`).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+  }
+
+  test(`${theme}: a checkbox toggles from its label and the keyboard, shows its focus and dims when disabled (#785)`, async ({
+    page,
+  }) => {
+    await boot(page, theme);
+    const { prefs, on, off } = await checkboxes(page);
+    // On the word, past the box.
+    await prefs.locator("label").filter({ hasText: /^\s*Staging\s*$/ }).click({ position: { x: 40, y: 8 } });
+    await expect(off).toBeChecked();
+    expect((await box(page, off)).tick).toBeGreaterThanOrEqual(4.5);
+    await focusVisible(page, off);
+    await expect(off).toHaveCSS("outline-width", "2px");
+    await expect(off).toHaveCSS("outline-style", "solid");
+    await page.keyboard.press("Space");
+    await expect(off).not.toBeChecked();
+
+    const [before, faint] = [await box(page, on), await box(page, off)];
+    for (const el of [on, off]) await el.evaluate((n) => ((n as HTMLInputElement).disabled = true));
+    await page.mouse.move(0, 0);
+    const [after, dimmed] = [await box(page, on), await box(page, off)];
+    expect(after.fill, "disabled, checked: dimmer").toBeLessThan(before.fill * 0.8);
+    expect(after.tick, "disabled, checked: the tick still shows").toBeGreaterThan(1.5);
+    expect(dimmed.edge, "disabled, unchecked: dimmer").toBeLessThan(faint.edge * 0.8);
+  });
+
+  test(`forced colours, ${theme} palette: a checkbox is drawn in system colours (#785)`, async ({ page }) => {
+    await needsForcedColours(page);
+    await page.emulateMedia({ forcedColors: "active", colorScheme: theme as "dark" | "light" });
+    await boot(page, theme === "dark" ? "light" : "dark");
+    const { on, off } = await checkboxes(page);
+    const unchecked = await box(page, off);
+    expect(unchecked.edge, "unchecked edge").toBeGreaterThanOrEqual(3);
+    expect(unchecked.tick, "unchecked, no tick").toBeLessThan(1.05);
+    const checked = await box(page, on);
+    expect(checked.fill, "checked fill").toBeGreaterThanOrEqual(3);
+    expect(checked.tick, "tick on its fill").toBeGreaterThanOrEqual(3);
+    // The colours are the palette's own.
+    const sys = (keyword: string) =>
+      page.evaluate((v) => {
+        const probe = document.createElement("span");
+        probe.style.color = v;
+        document.body.append(probe);
+        const out = getComputedStyle(probe).color;
+        probe.remove();
+        return out;
+      }, keyword);
+    await expect(off).toHaveCSS("border-top-color", await sys("CanvasText"));
+    await expect(on).toHaveCSS("background-color", await sys("Highlight"));
+    expect(await on.evaluate((n) => getComputedStyle(n, "::before").borderRightColor)).toBe(await sys("HighlightText"));
+    await focusVisible(page, on);
+    await expect(on).toHaveCSS("outline-color", await sys("CanvasText"));
+    for (const el of [on, off]) {
+      await el.evaluate((n) => ((n as HTMLInputElement).disabled = true));
+      await expect(el).toHaveCSS("border-top-color", await sys("GrayText"));
+    }
   });
 }

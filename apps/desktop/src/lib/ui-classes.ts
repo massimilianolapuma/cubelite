@@ -35,10 +35,11 @@ export const FIELD = `${FIELD_BASE} w-full`;
 export const FIELD_SELECT = `${FIELD_BASE} select-arrow pl-4`;
 
 /**
- * Native checkbox in a form: its box keeps the browser's outline (3:1 on the
- * overlay in both themes), the tick takes the primary colour.
+ * Native checkbox in a form. `.checkbox` (app.css) draws the box and the tick:
+ * the browser's own outline is 3:1 on the overlay in Chromium and in WebKit on
+ * macOS, but 1.6 to 1.9:1 in WebKit on Linux (#785). It has no mixed state.
  */
-export const CHECKBOX = "focus-ring h-4 w-4 shrink-0 accent-primary";
+export const CHECKBOX = "checkbox focus-ring h-4 w-4 shrink-0";
 
 /**
  * Round icon toggle (pin, group by namespace). Pressed is the full primary fill:
