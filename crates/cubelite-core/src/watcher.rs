@@ -19,6 +19,7 @@
 //! ```
 
 use std::pin::Pin;
+use std::time::Duration;
 
 use futures::{Stream, StreamExt};
 use k8s_openapi::api::{
@@ -31,7 +32,10 @@ use k8s_openapi::api::{
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use kube::{
-    runtime::{watcher, WatchStreamExt},
+    runtime::{
+        utils::Backoff,
+        watcher::{self, DefaultBackoff},
+    },
     Api, Client,
 };
 use serde::{Deserialize, Serialize};
@@ -126,9 +130,11 @@ impl ResourceWatcher {
     /// [`WatchEvent::Error`] when the underlying `kube` watcher encounters an
     /// error.  Internal lifecycle events (`Init`, `InitDone`) are suppressed.
     ///
-    /// After an error the watch is tried again following a growing pause (0.8 s
-    /// to 30 s): the `kube` watcher alone asks again at once, without end when
-    /// the user may not list or watch the resource (#764).
+    /// After an error the watch is tried again following a pause: 0.8 to 1.6 s,
+    /// then twice as long at each error in a row, up to 30 to 60 s; back to the
+    /// start once a list completes or a change arrives. The `kube` watcher
+    /// alone asks again at once, without end when the user may not list or
+    /// watch the resource (#764).
     pub fn watch_resources(
         &self,
         namespace: Option<&str>,
@@ -152,70 +158,78 @@ impl ResourceWatcher {
                     None => Api::all(client),
                 };
                 Box::pin(
-                    watcher::watcher(api, config)
-                        .default_backoff()
-                        .filter_map(
-                            |ev| async move { map_event(ev, pod_to_info, ResourceInfo::Pod) },
-                        ),
+                    paced(watcher::watcher(api, config)).filter_map(|ev| async move {
+                        map_event(ev, pod_to_info, ResourceInfo::Pod)
+                    }),
                 )
             }
             ResourceType::Namespace => {
                 // Namespaces are cluster-scoped; the namespace argument is ignored.
                 let api: Api<Namespace> = Api::all(client);
-                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
-                    |ev| async move { map_event(ev, namespace_to_info, ResourceInfo::Namespace) },
-                ))
+                Box::pin(
+                    paced(watcher::watcher(api, config)).filter_map(|ev| async move {
+                        map_event(ev, namespace_to_info, ResourceInfo::Namespace)
+                    }),
+                )
             }
             ResourceType::Deployment => {
                 let api: Api<Deployment> = match ns.as_deref() {
                     Some(n) => Api::namespaced(client, n),
                     None => Api::all(client),
                 };
-                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
-                    |ev| async move { map_event(ev, deployment_to_info, ResourceInfo::Deployment) },
-                ))
+                Box::pin(
+                    paced(watcher::watcher(api, config)).filter_map(|ev| async move {
+                        map_event(ev, deployment_to_info, ResourceInfo::Deployment)
+                    }),
+                )
             }
             ResourceType::Service => {
                 let api: Api<Service> = match ns.as_deref() {
                     Some(n) => Api::namespaced(client, n),
                     None => Api::all(client),
                 };
-                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
-                    |ev| async move { map_event(ev, service_to_info, ResourceInfo::Service) },
-                ))
+                Box::pin(
+                    paced(watcher::watcher(api, config)).filter_map(|ev| async move {
+                        map_event(ev, service_to_info, ResourceInfo::Service)
+                    }),
+                )
             }
             ResourceType::Ingress => {
                 let api: Api<Ingress> = match ns.as_deref() {
                     Some(n) => Api::namespaced(client, n),
                     None => Api::all(client),
                 };
-                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
-                    |ev| async move { map_event(ev, ingress_to_info, ResourceInfo::Ingress) },
-                ))
+                Box::pin(
+                    paced(watcher::watcher(api, config)).filter_map(|ev| async move {
+                        map_event(ev, ingress_to_info, ResourceInfo::Ingress)
+                    }),
+                )
             }
             ResourceType::ConfigMap => {
                 let api: Api<ConfigMap> = match ns.as_deref() {
                     Some(n) => Api::namespaced(client, n),
                     None => Api::all(client),
                 };
-                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
-                    |ev| async move { map_event(ev, configmap_to_info, ResourceInfo::ConfigMap) },
-                ))
+                Box::pin(
+                    paced(watcher::watcher(api, config)).filter_map(|ev| async move {
+                        map_event(ev, configmap_to_info, ResourceInfo::ConfigMap)
+                    }),
+                )
             }
             ResourceType::Secret => {
                 let api: Api<Secret> = match ns.as_deref() {
                     Some(n) => Api::namespaced(client, n),
                     None => Api::all(client),
                 };
-                Box::pin(watcher::watcher(api, config).default_backoff().filter_map(
-                    |ev| async move {
+                Box::pin(
+                    paced(watcher::watcher(api, config)).filter_map(|ev| async move {
                         map_event(
                             ev.map_err(secret_watch_error),
                             secret_to_info,
                             ResourceInfo::Secret,
                         )
-                    },
-                ))
+                    }),
+                )
             }
         }
     }
@@ -224,6 +238,37 @@ impl ResourceWatcher {
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/// The longest pause between two tries, should the backoff ever run out.
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+
+/// `events` with a pause after each error, kube's default one, which grows
+/// while they follow each other.
+///
+/// Not kube's own `default_backoff()`: that starts over at any event, and the
+/// watcher sends an `Init` before each try of a list, so the pause after a
+/// refused list never grew. Here only progress starts it over: a list that
+/// completed, or a change. The rows of a list still coming in are not.
+fn paced<K: Send + 'static>(
+    events: impl Stream<Item = Result<watcher::Event<K>, watcher::Error>> + Send + 'static,
+) -> impl Stream<Item = Result<watcher::Event<K>, watcher::Error>> + Send {
+    let start = (Box::pin(events), DefaultBackoff::default(), None);
+    futures::stream::unfold(start, |(mut events, mut backoff, pause)| async move {
+        if let Some(pause) = pause {
+            tokio::time::sleep(pause).await;
+        }
+        let event = events.next().await?;
+        let pause = match &event {
+            Err(_) => Some(backoff.next().unwrap_or(LONGEST_PAUSE)),
+            Ok(watcher::Event::Init | watcher::Event::InitApply(_)) => None,
+            Ok(watcher::Event::InitDone | watcher::Event::Apply(_) | watcher::Event::Delete(_)) => {
+                backoff.reset();
+                None
+            }
+        };
+        Some((event, (events, backoff, pause)))
+    })
+}
 
 /// Map a raw watcher event to a [`WatchEvent`], returning `None` for internal
 /// lifecycle bookkeeping events (`Init`, `InitDone`).
@@ -914,48 +959,193 @@ mod tests {
     // Refused watches
     // ------------------------------------------------------------------
 
-    /// A user who may not list or watch (#764) is refused at every try: the
-    /// watch waits between them instead of asking again at once.
-    #[tokio::test]
-    async fn a_refused_watch_waits_before_it_asks_again() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-        use std::time::Duration;
+    use std::sync::{Arc, Mutex};
 
-        use crate::test_support::mock_client;
-        use http::StatusCode;
+    use http::StatusCode;
+    use tokio::time::Instant;
 
-        for kind in [
-            ResourceType::Pod,
-            ResourceType::Namespace,
-            ResourceType::Deployment,
-            ResourceType::Service,
-            ResourceType::Ingress,
-            ResourceType::ConfigMap,
-            ResourceType::Secret,
-        ] {
-            let asked = Arc::new(AtomicUsize::new(0));
-            let seen = Arc::clone(&asked);
-            let (client, _server) = mock_client(move |_, _| {
-                seen.fetch_add(1, Ordering::SeqCst);
-                (
-                    StatusCode::FORBIDDEN,
-                    serde_json::json!({
-                        "kind": "Status", "apiVersion": "v1", "status": "Failure",
-                        "message": "pods is forbidden", "reason": "Forbidden", "code": 403,
-                    }),
-                )
-            });
-            let watcher = ResourceWatcher::new(client.client());
-            let mut stream = watcher.watch_resources(Some("team-a"), kind.clone());
+    const KINDS: [ResourceType; 7] = [
+        ResourceType::Pod,
+        ResourceType::Namespace,
+        ResourceType::Deployment,
+        ResourceType::Service,
+        ResourceType::Ingress,
+        ResourceType::ConfigMap,
+        ResourceType::Secret,
+    ];
 
-            let first = stream.next().await;
-            assert!(matches!(first, Some(WatchEvent::Error(_))), "{kind:?}");
-            // The shortest first pause is 800 ms: nothing more is asked meanwhile.
-            let more = tokio::time::timeout(Duration::from_millis(300), stream.next()).await;
-            assert!(more.is_err(), "{kind:?} asked again without a pause");
-            assert_eq!(asked.load(Ordering::SeqCst), 1, "{kind:?}");
+    fn refusal() -> (StatusCode, serde_json::Value) {
+        (
+            StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "kind": "Status", "apiVersion": "v1", "status": "Failure",
+                "message": "it is forbidden", "reason": "Forbidden", "code": 403,
+            }),
+        )
+    }
+
+    fn listed(
+        items: serde_json::Value,
+        next_page: Option<&str>,
+    ) -> (StatusCode, serde_json::Value) {
+        (
+            StatusCode::OK,
+            serde_json::json!({
+                "metadata": { "resourceVersion": "7", "continue": next_page }, "items": items,
+            }),
+        )
+    }
+
+    /// When each of the first `n` requests of a watch came, on tokio's clock.
+    /// `respond` gets how many came before it, and its URI.
+    async fn asked_at(
+        kind: &ResourceType,
+        n: usize,
+        respond: impl Fn(usize, &str) -> (StatusCode, serde_json::Value) + Send + 'static,
+    ) -> Vec<Instant> {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        let (client, _server) = crate::test_support::mock_client(move |_, uri| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(Instant::now());
+            respond(seen.len() - 1, uri)
+        });
+        let mut stream =
+            ResourceWatcher::new(client.client()).watch_resources(Some("team-a"), kind.clone());
+        while asked.lock().unwrap().len() < n {
+            stream.next().await.expect("a watch never ends by itself");
         }
+        let asked = asked.lock().unwrap().clone();
+        asked
+    }
+
+    fn gaps(asked: &[Instant]) -> Vec<f64> {
+        asked
+            .windows(2)
+            .map(|w| (w[1] - w[0]).as_secs_f64())
+            .collect()
+    }
+
+    /// The n-th pause in a row: 0.8 s doubled each time, 30 s at most, and up
+    /// to as much again at random.
+    fn assert_growing(gaps: &[f64], what: &str) {
+        for (i, gap) in gaps.iter().enumerate() {
+            let least = (0.8 * f64::powi(2.0, i as i32)).min(30.0);
+            assert!(
+                *gap >= least - 0.01 && *gap <= 2.0 * least + 0.01,
+                "{what}: pause {i} is {gap:.2} s, not {least} to {} s: {gaps:.2?}",
+                2.0 * least,
+            );
+        }
+    }
+
+    /// A user who may not list (#764) is refused at every try. The watcher
+    /// starts each one over with an `Init`, which is not progress.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_list_is_asked_again_after_a_growing_pause() {
+        for kind in KINDS {
+            let asked = asked_at(&kind, 9, |_, _| refusal()).await;
+            assert_growing(&gaps(&asked), &format!("{kind:?}"));
+        }
+    }
+
+    /// The list allowed, the `watch` verb not.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_watch_verb_is_asked_again_after_a_growing_pause() {
+        for kind in KINDS {
+            let asked = asked_at(&kind, 9, |_, uri| {
+                if uri.contains("watch=true") {
+                    refusal()
+                } else {
+                    listed(serde_json::json!([]), None)
+                }
+            })
+            .await;
+            let gaps = gaps(&asked);
+            assert!(gaps[0] < 0.01, "{kind:?}: a listed kind is watched at once");
+            assert_growing(&gaps[1..], &format!("{kind:?}"));
+        }
+    }
+
+    /// The first page lands and the second is refused, over and over: rows of
+    /// a list that never completes are not progress either.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_that_never_completes_is_asked_again_after_a_growing_pause() {
+        let asked = asked_at(&ResourceType::Pod, 14, |_, uri| {
+            if uri.contains("continue=") {
+                refusal()
+            } else {
+                listed(
+                    serde_json::json!([{ "metadata": { "name": "a" } }]),
+                    Some("p2"),
+                )
+            }
+        })
+        .await;
+        let pauses: Vec<f64> = gaps(&asked).into_iter().skip(1).step_by(2).collect();
+        assert_growing(&pauses, "Pod");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn progress_takes_the_pause_back_to_its_start() {
+        for kind in KINDS {
+            // Refused five times, listed, then the watch is refused.
+            let asked = asked_at(&kind, 10, |before, _| {
+                if before == 5 {
+                    listed(serde_json::json!([]), None)
+                } else {
+                    refusal()
+                }
+            })
+            .await;
+            let gaps = gaps(&asked);
+            assert_growing(&gaps[..5], &format!("{kind:?} before"));
+            assert_growing(&gaps[6..], &format!("{kind:?} after"));
+        }
+    }
+
+    /// Nothing is lost around a pause, and a watch stopped in one stops there.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_loses_no_event_and_ends_with_the_watch() {
+        let asked = Arc::new(Mutex::new(0));
+        let seen = Arc::clone(&asked);
+        let (client, _server) = crate::test_support::mock_client(move |_, _| {
+            let mut seen = seen.lock().unwrap();
+            *seen += 1;
+            if *seen == 2 {
+                listed(
+                    serde_json::json!([{ "metadata": { "name": "a" } }, { "metadata": { "name": "b" } }]),
+                    None,
+                )
+            } else {
+                refusal()
+            }
+        });
+        let mut stream =
+            ResourceWatcher::new(client.client()).watch_resources(None, ResourceType::Pod);
+        let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+        // As the app runs it, stopped by an abort.
+        let task = tokio::spawn(async move {
+            while let Some(event) = stream.next().await {
+                send.send(event).expect("the test listens");
+            }
+        });
+        let mut said = Vec::new();
+        for _ in 0..4 {
+            said.push(match events.recv().await {
+                Some(WatchEvent::Applied(ResourceInfo::Pod(pod))) => pod.name,
+                Some(WatchEvent::Error(_)) => "error".to_string(),
+                other => panic!("unexpected {other:?}"),
+            });
+        }
+        assert_eq!(said, ["error", "a", "b", "error"]);
+
+        let stopped_at = Instant::now();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(stopped_at.elapsed() < Duration::from_millis(10));
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert_eq!(*asked.lock().unwrap(), 3);
     }
 
     // ------------------------------------------------------------------
