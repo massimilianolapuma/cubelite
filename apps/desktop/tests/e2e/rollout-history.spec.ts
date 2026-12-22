@@ -3,7 +3,7 @@
 // deployment_history and compare_revisions for default/api from API_HISTORY and
 // API_COMPARISONS, and rollback_deployment as the core would (tauri-mock.ts).
 import { type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressMod } from "./fixtures";
 import { LONG_ENV, tauriMockScript } from "./tauri-mock";
 
 type Overrides = Parameters<typeof tauriMockScript>[0];
@@ -193,7 +193,7 @@ test("a switch whose context write fails while the history loads: the history re
   await page.getByRole("button", { name: /^api/ }).first().click();
   const section = page.getByRole("dialog", { name: "api" }).getByRole("region", { name: "History" });
   // The first read is in flight: switch now (the second cluster of the rail).
-  await page.keyboard.press("Control+Digit2");
+  await pressMod(page, "Digit2");
   await expect(page.getByText("Failed to switch context")).toBeVisible();
   // Back on prod-aks, the panel open: its history is read again and shown.
   await expect(row(section, 7)).toBeVisible();

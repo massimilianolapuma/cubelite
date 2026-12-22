@@ -612,6 +612,59 @@
   }
 }
 
+/* Native selects (#782). WebKit draws a select that keeps its theme its own way:
+   on macOS without the box-shadow, the radius and the padding it is given, on
+   Linux with a box of the system theme under the field's. So the theme is taken
+   away and the arrow drawn here, where Chromium draws its own and of about the
+   same size: two 45° strokes of the text colour, which follows the theme and the
+   tint. The end padding keeps a long value clear of it. The popup stays native. */
+@layer utilities {
+  .select-arrow {
+    appearance: none;
+    padding-inline-end: 20px;
+    background-image:
+      linear-gradient(225deg, transparent calc(50% - 1.8px), currentColor calc(50% - 1.2px) calc(50% + 0.5px), transparent calc(50% + 1.1px)),
+      linear-gradient(135deg, transparent calc(50% - 1.8px), currentColor calc(50% - 1.2px) calc(50% + 0.5px), transparent calc(50% + 1.1px));
+    background-origin: border-box;
+    background-position:
+      right 7px center,
+      right 2px center;
+    background-repeat: no-repeat;
+    background-size: 5px 6px;
+  }
+}
+
+/* Checkbox (#785): the box and the tick are drawn here, not by the engine, whose
+   outline is too faint in WebKit on Linux. Unchecked, an outline-strong edge, as
+   a field's; checked, the primary fill with a tick in on-primary (two sides of a
+   turned box: a border survives forced colours, a gradient does not). */
+@layer utilities {
+  .checkbox {
+    position: relative;
+    appearance: none;
+    border: 1px solid var(--color-outline-strong);
+    border-radius: 4px;
+  }
+  .checkbox:checked {
+    border-color: var(--color-primary);
+    background-color: var(--color-primary);
+  }
+  .checkbox:checked::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 2px;
+    width: 5px;
+    height: 9px;
+    margin: auto;
+    border: solid var(--color-on-primary);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+  .checkbox:disabled {
+    opacity: 0.45;
+  }
+}
+
 /* Minimum 28×28 hit target (spec) for compact controls: an invisible
    pseudo-element grows the clickable area without changing the layout. */
 @layer utilities {
@@ -686,6 +739,35 @@
   [data-badge],
   [data-state]:is([data-fill="warning"], [data-fill="error"]) {
     border: 1px solid CanvasText;
+  }
+  /* A gradient is dropped here, and the drawn arrow with it: the browser's own
+     arrow takes its place, in the system's text colour. */
+  .select-arrow {
+    appearance: auto;
+    padding-inline-end: 8px;
+    background-image: none;
+  }
+  .checkbox {
+    border-color: CanvasText;
+  }
+  .checkbox:checked {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background-color: Highlight;
+  }
+  .checkbox:checked::before {
+    border-color: HighlightText;
+  }
+  .checkbox:checked:focus-visible {
+    outline-color: CanvasText;
+  }
+  .checkbox:disabled {
+    border-color: GrayText;
+    background-color: Canvas;
+    opacity: 1;
+  }
+  .checkbox:disabled::before {
+    border-color: GrayText;
   }
   [role="switch"] {
     border-color: ButtonText;

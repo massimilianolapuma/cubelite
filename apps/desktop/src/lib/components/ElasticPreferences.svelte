@@ -43,6 +43,7 @@
 		type FieldPreset,
 		type KibanaService
 	} from '#lib/tauri.ts';
+	import { FIELD_SELECT } from '#lib/ui-classes.ts';
 
 	// Preferences → Integrations → Elasticsearch for the active context
 	// (#501, spec §5.2), or the default endpoint shared by every context
@@ -416,7 +417,7 @@
 				{#if form.mode !== 'off'}
 					<div class="grid grid-cols-[1fr_9rem] gap-2">
 						<input class={INPUT_CLASS} aria-label="Index pattern" placeholder={DEFAULT_INDEX_PATTERN} bind:value={indexPattern} />
-						<select class={INPUT_CLASS} aria-label="Log shipper" bind:value={preset}>
+						<select class="{FIELD_SELECT} w-full" aria-label="Log shipper" bind:value={preset}>
 							<option value="ecs" title="Elastic Agent, Filebeat: kubernetes.pod.name, message">ECS fields</option>
 							<option value="fluent-bit" title="Fluent Bit, Fluentd: kubernetes.pod_name, log">Fluent Bit fields</option>
 						</select>

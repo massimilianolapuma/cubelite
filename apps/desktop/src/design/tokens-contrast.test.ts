@@ -72,9 +72,11 @@ const CONTROLS: { control: string; fg: string; on: string[] }[] = [
   // Switch on: the primary track on its surface, the knob on the track.
   { control: "switch on: track", fg: "primary", on: SURFACES },
   { control: "switch on: knob", fg: "on-primary", on: ["primary"] },
-  // Checked checkbox: the primary fill on the dialog (its unchecked box is the
-  // browser's own, checked by pixels in overlays-tonal.spec.ts).
+  // Checkbox (`.checkbox`, app.css): the outline-strong edge when unchecked, the
+  // primary fill and the tick on it when checked.
+  { control: "checkbox unchecked: edge", fg: "outline-strong", on: ["surface-overlay", "surface-container"] },
   { control: "checkbox checked", fg: "primary", on: ["surface-overlay", "surface-container"] },
+  { control: "checkbox checked: tick", fg: "on-primary", on: ["primary"] },
   // Selected segment: a primary ring inside the tonal fill, on the group's track.
   { control: "selected segment: ring on its fill", fg: "primary", on: ["primary-container"] },
   { control: "selected segment: ring on the track", fg: "primary", on: ["surface-container-high", "surface-overlay"] },

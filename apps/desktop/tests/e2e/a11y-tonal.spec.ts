@@ -2,7 +2,7 @@
 // Media features (more contrast, forced colours, reduced motion) and focus
 // rings only exist in a real browser: jsdom can emulate none of them.
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressTab, focusVisible, focusScrolled, needsForcedColours, inWebKit } from "./fixtures";
 import { CONFIGMAPS, FIXTURES, SECRETS, tauriMockScript } from "./tauri-mock";
 
 type Theme = "dark" | "light";
@@ -333,13 +333,6 @@ async function border(el: Locator) {
   });
 }
 
-/** Focuses `el` as the keyboard would, so that it matches :focus-visible. */
-async function focusVisible(page: Page, el: Locator) {
-  await page.keyboard.press("Shift");
-  await el.focus();
-  expect(await el.evaluate((n) => n.matches(":focus-visible"))).toBe(true);
-}
-
 /**
  * An edge drawn in a system colour: a border or an outline, at least 1 px, of
  * the element or (`pseudo`) of its ::after.
@@ -362,6 +355,7 @@ test.describe("forced colours (forced-colors: active)", () => {
     test(`${theme} app on a ${scheme} system palette: selection, current items and pressed controls are system colours`, async ({
       page,
     }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme);
       const panel = await podsWithPanel(page);
@@ -457,6 +451,7 @@ test.describe("forced colours (forced-colors: active)", () => {
     });
 
     test(`${theme} app on a ${scheme} system palette: Preferences, menus, palette and meters`, async ({ page }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme);
       const highlight = await sys(page, "Highlight");
@@ -561,6 +556,7 @@ test.describe("forced colours (forced-colors: active)", () => {
     test(`${theme} app on a ${scheme} system palette: a Secret's key rows keep their block, buttons and words (#661)`, async ({
       page,
     }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme, [], { secrets: SECRETS });
       const { block, hide, reveal, copy, base64, env } = await secretKeyRows(page);
@@ -590,6 +586,7 @@ test.describe("forced colours (forced-colors: active)", () => {
     test(`${theme} app on a ${scheme} system palette: a ConfigMap's key rows keep their block, buttons and words (#668)`, async ({
       page,
     }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme, [], { configmaps: CONFIGMAPS });
       const { block, hide, show, copy, base64 } = await configMapKeyRows(page);
@@ -615,6 +612,7 @@ test.describe("forced colours (forced-colors: active)", () => {
     test(`${theme} app on a ${scheme} system palette: the .env warning keeps its edge, glyph and words (#661)`, async ({
       page,
     }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme, [], { secrets: SECRETS });
       await secretKeyRows(page);
@@ -1210,6 +1208,7 @@ test.describe("non-text contrast (WCAG 1.4.11) of the controls the token matrix 
       });
     });
 
+    // By the computed style, one of each kind; every select as painted is in native-controls.spec.ts.
     test(`${theme}: toolbar text fields and selects have a 3:1 edge`, async ({ page }) => {
       await boot(page, theme);
       const fields: Locator[] = [];
@@ -1300,7 +1299,8 @@ async function tabWalk(
   const clipped: string[] = [];
   let visited = 0;
   for (let i = 0; i < max; i++) {
-    await page.keyboard.press("Tab");
+    await pressTab(page);
+    if (inWebKit(page)) await focusScrolled(page);
     const r = await page.evaluate((sel) => {
       const el = document.activeElement as HTMLElement | null;
       const root = document.querySelector(sel);
@@ -1372,7 +1372,7 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
       const half = s.getBoundingClientRect();
       b.scrollTop += half.bottom - b.getBoundingClientRect().bottom - half.height / 2;
     }, await split.elementHandle());
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     await expect(split.getByRole("radio").first()).toBeFocused();
     expect(await activeRingCut(page)).toBe("");
   });
@@ -1518,6 +1518,7 @@ test.describe("the resources editor and the override banner", () => {
     test(`${theme} app on a ${scheme} system palette: marks, glyphs and both node bars are system colours, buttons have an edge`, async ({
       page,
     }) => {
+      await needsForcedColours(page);
       await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
       await boot(page, theme);
       const canvasText = await sys(page, "CanvasText");
@@ -1607,6 +1608,7 @@ test.describe("the resources editor and the override banner", () => {
       // The body scrolls (the check sits under it): bring the field into view first,
       // so only a move of the layout shows below, not the scroll the typing makes.
       await dialog.getByLabel("worker memory limit").focus();
+      await focusScrolled(page);
       const fields = await boxes();
       const node = await nodeBox();
       await page.evaluate(() => ((window as unknown as HangWindow).__hang = ["evaluate_resources"]));

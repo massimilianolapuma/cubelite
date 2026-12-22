@@ -4,6 +4,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { focusOrigin } from '#lib/focus-origin.ts';
+	import { keepRingWhole } from '#lib/keep-ring-whole.ts';
 	import { holdFocus } from '#lib/modal-focus.ts';
 	import { overlayZ } from '#lib/overlay-z.ts';
 
@@ -142,8 +143,10 @@
 	<!-- Without a footer the body owns the bottom gutter. Only the body scrolls: the
 	     title and the actions stay in the window however short it is. Scroll padding
 	     keeps a control the focus scrolls into view clear of the edge, so its 4 px
-	     ring is not cut. `relative`: what is positioned inside (a visually hidden
-	     label) is placed against the body, not the card, so the card never scrolls. -->
+	     ring is not cut; keepRingWhole does it for a text field in WebKit, which
+	     scrolls to one without the padding (#784). `relative`: what is positioned
+	     inside (a visually hidden label) is placed against the body, not the card, so
+	     the card never scrolls. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<div
 		class="relative min-h-0 flex-1 scroll-py-2 overflow-y-auto px-6 pt-2 {footer || pinned ? 'pb-2' : 'pb-6'} {scrollLabel
@@ -152,6 +155,7 @@
 		role={scrollLabel ? 'region' : undefined}
 		aria-label={scrollLabel}
 		tabindex={scrollLabel ? 0 : undefined}
+		{@attach keepRingWhole}
 	>
 		{@render children()}
 	</div>

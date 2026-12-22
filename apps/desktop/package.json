@@ -17,7 +17,8 @@
     "typecheck": "svelte-check --tsconfig ./tsconfig.json",
     "preview": "vite preview",
     "test:e2e": "playwright test",
-    "test:e2e:setup": "playwright install --with-deps chromium"
+    "test:e2e:setup": "playwright install --with-deps chromium",
+    "test:e2e:setup:webkit": "playwright install --with-deps webkit"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
