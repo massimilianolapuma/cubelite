@@ -3,8 +3,8 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // A native control keeps the drawing of its engine unless it takes the shared
-// class that replaces it (ui-classes.ts), and WebKit's own drawing drops the
-// field's edge or shape (#782).
+// class that replaces it (ui-classes.ts), and WebKit's own drawing drops a
+// select's edge or shape (#782) and, on Linux, gives a checkbox too faint an edge (#785).
 
 const SRC = resolve(__dirname, "..");
 
@@ -27,5 +27,16 @@ describe("native controls take their shared class", () => {
     const found = classes(/<select\b/g);
     expect(found.length).toBeGreaterThanOrEqual(9);
     expect(found.filter((c) => !/\{(FIELD|TOOLBAR)_SELECT\}/.test(c))).toEqual([]);
+  });
+
+  it("every checkbox: CHECKBOX", () => {
+    const found = classes(/<input\b(?=[^<]*?type="checkbox")/g);
+    expect(found.length).toBeGreaterThanOrEqual(5);
+    expect(found.filter((c) => !/\{CHECKBOX(_CLASS)?\}/.test(c))).toEqual([]);
+  });
+
+  // `.checkbox` draws no mixed state: one would read as unchecked.
+  it("no checkbox is indeterminate", () => {
+    expect(components.filter(({ text }) => /\bindeterminate\b/.test(text)).map((c) => c.file)).toEqual([]);
   });
 });

@@ -4,11 +4,13 @@ import { type Locator, type Page } from "@playwright/test";
 export interface Painted {
   width: number;
   height: number;
+  /** Device pixels to a CSS pixel: 1 in the suite's Chromium, 2 in its WebKit, unless a test sets it. */
+  scale: number;
   at(x: number, y: number): number[];
 }
 
 /**
- * The pixels of `el` and of `margin` px around it, in device
+ * The pixels of `el` and of `margin` CSS px around it, in device
  * pixels. For a native control: WebKit may draw a theme of its own whatever the
  * computed style says (#782, #785). Not scaled to CSS pixels: with two
  * device pixels to one, a 1 px edge that starts between two CSS pixels would be
@@ -37,6 +39,7 @@ export async function painted(page: Page, el: Locator, margin = 0): Promise<Pain
   return {
     width: img.width,
     height: img.height,
+    scale: await page.evaluate(() => devicePixelRatio),
     at: (x, y) => img.data.slice((y * img.width + x) * 4, (y * img.width + x) * 4 + 3),
   };
 }

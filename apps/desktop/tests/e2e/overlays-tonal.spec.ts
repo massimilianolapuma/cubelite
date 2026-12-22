@@ -2,7 +2,8 @@
 // dialog on the rendered page. jsdom has no layout and no CSS, so sizes,
 // overflow, tints and contrast are read here.
 import { type Page } from "@playwright/test";
-import { test, expect, pressTab, webkitOnLinux } from "./fixtures";
+import { test, expect, pressTab } from "./fixtures";
+import { painted, pixelContrast } from "./pixels";
 import { tauriMockScript, FIXTURES } from "./tauri-mock";
 
 const LONG_POD = "payments-settlement-reconciliation-worker-7f9c8d6b5-x2kqz-with-a-very-long-suffix";
@@ -154,55 +155,34 @@ async function edges(
 }
 
 /**
- * Contrast of each native checkbox against the dialog, read from the pixels the
- * browser painted (its box has no CSS colour to read). Unchecked: the pixel of
- * the box that differs most from the surface, which is its outline. Checked: the
- * box's commonest colour, which is its fill (the tick covers less).
+ * Contrast of each checkbox against the dialog, read from the pixels the browser
+ * painted (#785). Unchecked: the pixel of the box that differs most from the
+ * surface, which is its outline. Checked: the box's commonest colour, which is
+ * its fill (the tick covers less), and the tick's strongest pixel on that fill.
  */
 async function checkboxEdges(page: Page, root: string) {
   const boxes = page.locator(`${root} input[type="checkbox"]`);
   const out: { name: string; ratio: number }[] = [];
   for (let i = 0; i < (await boxes.count()); i++) {
     const box = boxes.nth(i);
-    await box.scrollIntoViewIfNeeded();
-    const r = (await box.boundingBox())!;
-    const m = 4;
-    const png = await page.screenshot({
-      clip: { x: r.x - m, y: r.y - m, width: r.width + 2 * m, height: r.height + 2 * m },
-      animations: "disabled",
-    });
-    const checked = await box.isChecked();
-    const ratio = await page.evaluate(
-      async ([data, margin, on]) => {
-        const img = new Image();
-        img.src = `data:image/png;base64,${data}`;
-        await img.decode();
-        const canvas = document.createElement("canvas");
-        [canvas.width, canvas.height] = [img.width, img.height];
-        const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
-        ctx.drawImage(img, 0, 0);
-        const px = (x: number, y: number) => [...ctx.getImageData(x, y, 1, 1).data];
-        const lum = ([r, g, b]: number[]) => {
-          const f = (v: number) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
-          return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
-        };
-        const contrast = (a: number[], b: number[]) => {
-          const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
-          return (hi + 0.05) / (lo + 0.05);
-        };
-        const surface = px(1, 1);
-        const inside: number[][] = [];
-        for (let y = margin; y < img.height - margin; y++)
-          for (let x = margin; x < img.width - margin; x++) inside.push(px(x, y));
-        if (!on) return Math.max(...inside.map((p) => contrast(p, surface)));
-        const counts = new Map<string, number>();
-        for (const p of inside) counts.set(p.join(), (counts.get(p.join()) ?? 0) + 1);
-        const fill = [...counts].sort((a, b) => b[1] - a[1])[0][0].split(",").map(Number);
-        return contrast(fill, surface);
-      },
-      [png.toString("base64"), m, checked] as const,
-    );
-    out.push({ name: `checkbox ${i} ${checked ? "on" : "off"}`, ratio });
+    const px = await painted(page, box, 4);
+    const m = 4 * px.scale;
+    const surface = px.at(1, 1);
+    const inside: number[][] = [];
+    for (let y = m; y < px.height - m; y++) for (let x = m; x < px.width - m; x++) inside.push(px.at(x, y));
+    const strongest = (on: number[], pixels = inside) => Math.max(...pixels.map((p) => pixelContrast(p, on)));
+    if (!(await box.isChecked())) {
+      out.push({ name: `checkbox ${i} off`, ratio: strongest(surface) });
+      continue;
+    }
+    const counts = new Map<string, number>();
+    for (const p of inside) counts.set(p.join(), (counts.get(p.join()) ?? 0) + 1);
+    const fill = [...counts].sort((a, b) => b[1] - a[1])[0][0].split(",").map(Number);
+    out.push({ name: `checkbox ${i} on`, ratio: pixelContrast(fill, surface) });
+    // Clear of the box's rounded corners, where the surface shows.
+    const middle: number[][] = [];
+    for (let y = 2 * m; y < px.height - 2 * m; y++) for (let x = 2 * m; x < px.width - 2 * m; x++) middle.push(px.at(x, y));
+    out.push({ name: `checkbox ${i} tick`, ratio: strongest(fill, middle) });
   }
   return out;
 }
@@ -587,9 +567,7 @@ for (const theme of ["dark", "light"] as const) {
     const other = TINTS[(t + 2) % TINTS.length];
     test(`${theme}, ${tint}: controls and selections keep a 3:1 edge against their surface, and the chosen swatch its mark`, async ({
       page,
-      browserName,
     }) => {
-      test.fixme(webkitOnLinux(browserName), "#785: an unchecked checkbox has an edge under 3:1");
       await boot(page, { theme, colors: { "prod-aks": tint, staging: other } });
       // The window carries the active cluster's tint.
       expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--cl-tint-h"))).toBe(
@@ -600,7 +578,7 @@ for (const theme of ["dark", "light"] as const) {
       const es = page.locator(root).getByTestId("elastic-prefs");
       await es.getByRole("radio", { name: "In cluster" }).click();
       await expect(es.getByLabel("Namespace")).toBeVisible();
-      // Both states of the native checkbox.
+      // Both states of the checkbox.
       const boxes = page.locator(root).locator('input[type="checkbox"]');
       await expect(boxes).not.toHaveCount(0);
       await boxes.first().check();
@@ -619,7 +597,7 @@ for (const theme of ["dark", "light"] as const) {
       const segments = await edges(page, root, selected, "ring");
       const checkboxes = await checkboxEdges(page, root);
       expect(segments.length).toBeGreaterThanOrEqual(4);
-      expect(checkboxes.map((c) => c.name)).toEqual(expect.arrayContaining([expect.stringMatching(/on$/), expect.stringMatching(/off$/)]));
+      expect(checkboxes.map((c) => c.name)).toEqual(expect.arrayContaining([expect.stringMatching(/on$/), expect.stringMatching(/tick$/), expect.stringMatching(/off$/)]));
       // Fields, both switch states, every segmented group, ten swatches and two marks.
       expect(measured.length).toBeGreaterThan(20);
       for (const m of [...measured, ...segments, ...checkboxes]) expect(m.ratio, m.name).toBeGreaterThanOrEqual(3);

@@ -216,11 +216,11 @@ per retired name. Both run in CI (Design Lint job) and in `scripts/gates.sh` (`l
 A second table, `CONTROLS`, holds the edge, indicator or glyph that identifies each control to
 3:1 against what it sits on (WCAG 1.4.11), on the same hues and themes: a field's
 `outline-strong` edge (forms, and the filled toolbar fields and selects, on their fill and on the
-card or window), the switch, a checked checkbox, the selected segment's and a pressed chip's or
-log toolbar toggle's `primary` ring (on its fill and on the card), icon glyphs, a pressed icon
-toggle, the meter track's edge and fills, the bar that says where you are (below), and the focus
-ring on every surface and row. A control named by its own text (a chip's label) is identified by
-that text, held to 4.5:1 above.
+card or window), the switch, a checkbox (its edge, and its fill and tick when checked), the
+selected segment's and a pressed chip's or log toolbar toggle's `primary` ring (on its fill and on
+the card), icon glyphs, a pressed icon toggle, the meter track's edge and fills, the bar that says
+where you are (below), and the focus ring on every surface and row. A control named by its own
+text (a chip's label) is identified by that text, held to 4.5:1 above.
 
 Every colour role must appear in one of the tables or in the exempt list with a reason. What the
 tables cannot see (a ring drawn on a real fill, a meter on its card, the controls in forced
