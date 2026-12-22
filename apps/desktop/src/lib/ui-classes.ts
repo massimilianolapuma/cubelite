@@ -27,6 +27,14 @@ export const FIELD_BASE =
 export const FIELD = `${FIELD_BASE} w-full`;
 
 /**
+ * Native select inside a form, without a width. `.select-arrow` (app.css) takes
+ * the engine's own drawing away and draws the arrow: with it, WebKit drops the
+ * field's radius and padding on macOS, and on Linux draws a second box behind
+ * the field's (#782). The popup stays native.
+ */
+export const FIELD_SELECT = `${FIELD_BASE} select-arrow pl-4`;
+
+/**
  * Native checkbox in a form: its box keeps the browser's outline (3:1 on the
  * overlay in both themes), the tick takes the primary colour.
  */
@@ -139,8 +147,11 @@ export const TOOLBAR_FIELD = `${TOOLBAR_FILL} w-44 max-w-full min-w-0 px-3.5 pla
  */
 export const TOOLBAR_FIELD_FLEX = `${TOOLBAR_FILL} min-w-24 max-w-60 grow basis-24 px-3.5 placeholder:text-text-subtle`;
 
-/** Native select in a log toolbar (its popup stays native). */
-export const TOOLBAR_SELECT = `${TOOLBAR_FILL} max-w-full min-w-0 pr-2 pl-3.5`;
+/**
+ * Native select in a log toolbar (its popup stays native). `.select-arrow` as in
+ * `FIELD_SELECT`: WebKit draws no box-shadow, so no edge, on a select it themes.
+ */
+export const TOOLBAR_SELECT = `${TOOLBAR_FILL} select-arrow max-w-full min-w-0 pl-4.5`;
 
 /** Icon-only control in a toolbar: a disc with a layer of its own colour on hover. */
 export const TOOLBAR_ICON =

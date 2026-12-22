@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { INPUT_CLASS, type SecretFields } from '#lib/integration-form.svelte.ts';
-	import { FIELD_BASE } from '#lib/ui-classes.ts';
+	import { FIELD_SELECT } from '#lib/ui-classes.ts';
 
 	// Authentication method and the secret fields it needs. `secretMethods`
 	// maps single-secret methods (API key, bearer) to their label and hint;
@@ -23,7 +23,7 @@
 
 <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
 	<!-- As wide as its longest option ("Azure CLI (Azure Monitor)"), never wider than the form. -->
-	<select class="{FIELD_BASE} w-auto max-w-full" aria-label="Authentication" bind:value={fields.method}>
+	<select class="{FIELD_SELECT} w-auto max-w-full" aria-label="Authentication" bind:value={fields.method}>
 		{#each options as option (option.value)}
 			<option value={option.value}>{option.label}</option>
 		{/each}

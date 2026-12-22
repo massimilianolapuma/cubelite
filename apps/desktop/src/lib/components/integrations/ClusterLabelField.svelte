@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { INPUT_CLASS } from '#lib/integration-form.svelte.ts';
+	import { FIELD_SELECT } from '#lib/ui-classes.ts';
 
 	// Prometheus `cluster` label of a context (#528): typed, or picked from
 	// the values Test connection found in a shared workspace.
@@ -19,7 +20,7 @@
 {#if found && found.length > 0}
 	<div class="grid grid-cols-[auto_1fr] items-center gap-2">
 		<span class="type-label text-text-muted">Clusters found</span>
-		<select class={INPUT_CLASS} aria-label="Clusters found" bind:value>
+		<select class="{FIELD_SELECT} w-full" aria-label="Clusters found" bind:value>
 			<option value="">none (every cluster)</option>
 			{#each found as cluster (cluster)}
 				<option value={cluster}>{cluster}</option>

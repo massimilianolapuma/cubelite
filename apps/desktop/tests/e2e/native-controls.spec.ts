@@ -1,0 +1,170 @@
+// The native controls as each engine paints them (#782): WebKit draws a select
+// that keeps its theme without the shadow, the radius and the padding the
+// stylesheet gives it, so what counts is read from the pixels, not the styles.
+import { type Locator, type Page } from "@playwright/test";
+import { test, expect, needsForcedColours } from "./fixtures";
+import { painted, pixelContrast } from "./pixels";
+import { FIXTURES, tauriMockScript } from "./tauri-mock";
+
+const LONG = "payments-settlement-reconciliation-worker-with-a-very-long-name";
+// Two device pixels to a CSS one, as on a Mac's own screen (see `painted`).
+const SCALE = 2;
+test.use({ deviceScaleFactor: SCALE });
+
+const TINTS = ["blue", "magenta", "teal", "violet", "indigo"];
+
+const ELASTIC = {
+  "prod-aks": {
+    target: { kind: "in-cluster", namespace: "logging", service: "es", port: 9200, https: true },
+    indexPattern: "logs-*",
+    preset: "ecs",
+    kibanaUrl: "https://kibana.example",
+    skipTlsVerify: false,
+  },
+};
+
+const PROMETHEUS = {
+  "prod-aks": {
+    target: { kind: "in-cluster", namespace: "monitoring", service: "prometheus-operated", port: 9090, https: false },
+    cluster: null,
+    grafanaDatasource: null,
+    grafanaUrl: null,
+    skipTlsVerify: false,
+  },
+};
+
+async function boot(page: Page, theme: string, tint = "teal") {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(
+    tauriMockScript({ deployments: [...FIXTURES.deployments, { ...FIXTURES.deployments[0], name: LONG }] }),
+  );
+  await page.addInitScript(
+    ([t, tint, elastic, prometheus]) => {
+      // Test connection finds two clusters, which fills "Clusters found".
+      type Internals = { invoke: (cmd: string, ...rest: unknown[]) => unknown };
+      const internals = (window as unknown as { __TAURI_INTERNALS__: Internals }).__TAURI_INTERNALS__;
+      const invoke = internals.invoke.bind(internals);
+      internals.invoke = (cmd, ...rest) =>
+        cmd === "prometheus_test"
+          ? Promise.resolve({ version: "2.54.1", cadvisor: true, kubeStateMetrics: true, clusters: ["one", "two"] })
+          : invoke(cmd, ...rest);
+      localStorage.setItem("cubelite.onboardingSeen", "true");
+      localStorage.setItem("cubelite.theme", JSON.stringify(t));
+      localStorage.setItem("cubelite.identityColors", JSON.stringify({ "prod-aks": tint }));
+      localStorage.setItem("cubelite.elastic.endpoints", elastic);
+      localStorage.setItem("cubelite.prometheus.endpoints", prometheus);
+    },
+    [theme, tint, JSON.stringify(ELASTIC), JSON.stringify(PROMETHEUS)] as const,
+  );
+  await page.goto("/");
+}
+
+/**
+ * One select as painted: rounded (its corners show what is behind it), a 3:1
+ * edge on both sides, no second box inside the edge, an arrow of 3:1 on the
+ * fill, and nothing of the value between the text's end and the arrow.
+ */
+async function checkSelect(page: Page, el: Locator, name: string) {
+  await expect(el, name).toBeVisible();
+  const k = SCALE;
+  const m = 4 * k;
+  const px = await painted(page, el, 4);
+  const [right, bottom, mid] = [px.width - m - 1, px.height - m - 1, Math.floor(px.height / 2)];
+  const ground = px.at(1, mid);
+  for (const [x, y] of [[m, m], [right, m], [m, bottom], [right, bottom]])
+    expect(pixelContrast(px.at(x, y), ground), `${name}: corner ${x},${y} is rounded off`).toBeLessThan(1.1);
+  // The strongest pixel against `on` in a band of columns of the middle rows.
+  const strongest = (from: number, to: number, on: number[]) => {
+    let max = 1;
+    for (let x = from; x <= to; x++)
+      for (let y = mid - 6 * k; y < mid + 6 * k; y++) max = Math.max(max, pixelContrast(px.at(x, y), on));
+    return max;
+  };
+  const edge = (from: number, to: number) => {
+    let max = 1;
+    for (let x = from; x <= to; x++) max = Math.max(max, pixelContrast(px.at(x, mid), ground));
+    return max;
+  };
+  expect(edge(m - 1, m + k), `${name}: left edge`).toBeGreaterThanOrEqual(3);
+  expect(edge(right - k, right + 1), `${name}: right edge`).toBeGreaterThanOrEqual(3);
+
+  const fill = px.at(m + 6 * k, mid);
+  expect(strongest(right - 11 * k, right - 4 * k, fill), `${name}: arrow`).toBeGreaterThanOrEqual(3);
+  expect(strongest(right - 17 * k, right - 14 * k, fill), `${name}: a gap between the value and the arrow`).toBeLessThan(1.1);
+}
+
+/** Every select of the log toolbars, each on screen when `check` is called. */
+async function eachToolbarSelect(page: Page, check: (el: Locator, name: string) => Promise<void>) {
+  const aside = page.getByRole("complementary");
+  await aside.getByText("Pods", { exact: true }).click();
+  await page.getByText("api-0", { exact: true }).click();
+  await page.getByRole("button", { name: "Open logs" }).click();
+  const panel = page.getByLabel("Pod logs panel");
+  await check(panel.getByRole("combobox", { name: "Tail lines" }), "panel, tail lines");
+  await panel.getByTestId("logpanel-source").getByRole("radio", { name: "History" }).click();
+  await check(panel.getByRole("combobox", { name: "History range" }), "panel, history range");
+  // The Log view select takes the place of three segments in a narrow toolbar.
+  await page.setViewportSize({ width: 800, height: 600 });
+  await check(panel.getByRole("combobox", { name: "Log view" }), "panel, log view");
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await page.keyboard.press("Escape");
+  await aside.getByText("Logs", { exact: true }).click();
+  const view = page.getByTestId("log-toolbar").first();
+  const workload = view.getByRole("combobox", { name: "Workload" });
+  await workload.selectOption(`deployment:default/${LONG}`);
+  await check(workload, "view, workload with a long name");
+  await page.getByTestId("logs-source").getByRole("radio", { name: "History" }).click();
+  await check(view.getByRole("combobox", { name: "History range" }), "view, history range");
+}
+
+/** Every select of Preferences. */
+async function eachFormSelect(page: Page, check: (el: Locator, name: string) => Promise<void>) {
+  await page.getByLabel("Preferences").click();
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await expect(prefs).toBeVisible();
+  // Boxes are read once the dialog has landed (it pops in with a 6 px rise).
+  await prefs.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)).then(() => null));
+  await check(prefs.getByRole("combobox", { name: "Environment of prod-aks" }), "environment");
+  await check(prefs.getByRole("combobox", { name: "Default sort field" }), "sort field");
+  await check(prefs.getByRole("combobox", { name: "Log shipper" }), "log shipper");
+  await check(prefs.getByTestId("elastic-prefs").getByRole("combobox", { name: "Authentication" }), "Elasticsearch authentication");
+  const prometheus = prefs.getByTestId("prometheus-prefs");
+  await prometheus.getByRole("button", { name: "Test connection" }).click();
+  await check(prometheus.getByRole("combobox", { name: "Clusters found" }), "clusters found");
+  await prometheus.getByRole("radio", { name: "External" }).click();
+  await check(prometheus.getByRole("combobox", { name: "Authentication" }), "Prometheus authentication");
+  // A select added to the dialog later is checked here too.
+  const labels = await prefs.locator("select:visible").evaluateAll((all) => all.map((n) => n.getAttribute("aria-label")));
+  const known = /^(Environment of .+|Default sort field|Log shipper|Authentication|Clusters found)$/;
+  expect(labels.filter((label) => !known.test(label ?? "")), "selects this test does not check").toEqual([]);
+}
+
+for (const theme of ["dark", "light"]) {
+  test(`${theme}: every toolbar select is a pill with a 3:1 edge and an arrow (#782)`, async ({ page }) => {
+    await boot(page, theme);
+    await eachToolbarSelect(page, (el, name) => checkSelect(page, el, name));
+  });
+
+  test(`${theme}: every form select is one rounded box with a 3:1 edge and an arrow (#782)`, async ({ page }) => {
+    await boot(page, theme);
+    await eachFormSelect(page, (el, name) => checkSelect(page, el, name));
+  });
+
+  test(`${theme}: the arrow of a select takes the colour of its text, in every tint (#782)`, async ({ page }) => {
+    for (const tint of TINTS) {
+      await boot(page, theme, tint);
+      await page.getByRole("complementary").getByText("Logs", { exact: true }).click();
+      await checkSelect(page, page.getByRole("combobox", { name: "Workload" }), tint);
+    }
+  });
+
+  test(`forced colours, ${theme} palette: every select keeps its edge and its arrow (#782)`, async ({ page }) => {
+    await needsForcedColours(page);
+    await page.emulateMedia({ forcedColors: "active", colorScheme: theme as "dark" | "light" });
+    await boot(page, theme);
+    await eachToolbarSelect(page, (el, name) => checkSelect(page, el, name));
+    await page.keyboard.press("Escape");
+    await eachFormSelect(page, (el, name) => checkSelect(page, el, name));
+  });
+}
