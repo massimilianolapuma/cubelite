@@ -2,7 +2,7 @@
 // Media features (more contrast, forced colours, reduced motion) and focus
 // rings only exist in a real browser: jsdom can emulate none of them.
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect, pressTab, focusVisible, focusScrolled, needsForcedColours, inWebKit, webkitOnLinux } from "./fixtures";
+import { test, expect, pressTab, focusVisible, focusScrolled, needsForcedColours, inWebKit } from "./fixtures";
 import { CONFIGMAPS, FIXTURES, SECRETS, tauriMockScript } from "./tauri-mock";
 
 type Theme = "dark" | "light";
@@ -458,7 +458,10 @@ test.describe("forced colours (forced-colors: active)", () => {
 
       // Meters on All Clusters: the fill takes a system colour (the track's edge is
       // its own outline-strong border, there in every mode).
-      await page.getByRole("button", { name: "All Clusters" }).click();
+      const disc = page.getByRole("button", { name: "All Clusters" });
+      await disc.click();
+      expect(await bg(disc), "All Clusters, the page shown").toBe(highlight);
+      expect((await here(disc))?.colour, "its bar").toBe(await sys(page, "HighlightText"));
       const meter = page.locator("[data-level]").first();
       await expect(meter).toBeVisible();
       expect(await bg(meter.getByTestId("meter-fill"))).toBe(await sys(page, "CanvasText"));
@@ -1027,6 +1030,45 @@ test.describe("non-text contrast (WCAG 1.4.11) of the controls the token matrix 
       }
     });
 
+    // #769: the same bar for the dashboard's disc on the rail and for the profile
+    // whose pins Preferences shows. It lies inside their round ends.
+    test(`${theme}: the All Clusters disc and the selected profile carry the bar too, and nothing moves`, async ({ page }) => {
+      await boot(page, theme);
+      const check = async (el: Locator, under: Locator, name: string) => {
+        const before = (await el.boundingBox())!;
+        expect(await here(el), `${name} before`).toBeNull();
+        await el.click();
+        await page.mouse.move(0, 0);
+        expect(await el.boundingBox(), `${name}: box`).toEqual(before);
+        const bar = (await here(el))!;
+        expect(bar, `${name} has a bar`).not.toBeNull();
+        expect(bar.size).toBe(3);
+        expect(await contrast(page, bar.colour, await bg(el)), `${name}: bar on its fill`).toBeGreaterThanOrEqual(3);
+        expect(await contrast(page, bar.colour, await ground(under)), `${name}: bar on the ground`).toBeGreaterThanOrEqual(3);
+        const r = before.height / 2;
+        const corner = Math.hypot(before.x + r - bar.box.left, bar.box.bottom - (before.y + r));
+        expect(corner, `${name}: the bar inside its fill`).toBeLessThanOrEqual(r - 0.5);
+      };
+      const rail = page.getByRole("navigation", { name: "Clusters" });
+      const disc = rail.getByRole("button", { name: "All Clusters" });
+      for (const density of ["comfortable", "compact"]) {
+        // Any page of a cluster: the dashboard is not the one shown.
+        await rail.getByRole("button", { name: /^prod-aks/ }).click();
+        await page.evaluate((d) => (document.documentElement.dataset.density = d), density);
+        await check(disc, rail, `disc, ${density}`);
+        await expect(disc).toHaveAttribute("aria-current", "page");
+      }
+
+      await page.getByLabel("Preferences").click();
+      const prefs = page.getByRole("dialog", { name: "Preferences" });
+      await prefs.evaluate((el) => Promise.allSettled(el.getAnimations({ subtree: true }).map((a) => a.finished)).then(() => null));
+      const id = await prefs.locator('[data-profile][aria-pressed="false"]').first().getAttribute("data-profile");
+      const profile = prefs.locator(`button[data-profile="${id}"]`);
+      await profile.scrollIntoViewIfNeeded();
+      await check(profile, prefs, "profile");
+      await expect(profile).toHaveAttribute("aria-pressed", "true");
+    });
+
     // #645: where you are is a 3 px primary bar, not the fill alone (1.2–2.2:1 from the ground).
     test(`${theme}: the selected row, the current sidebar row and the active log tab carry a primary bar, and nothing moves`, async ({
       page,
@@ -1166,8 +1208,8 @@ test.describe("non-text contrast (WCAG 1.4.11) of the controls the token matrix 
       });
     });
 
-    test(`${theme}: toolbar text fields and selects have a 3:1 edge`, async ({ page, browserName }) => {
-      test.fixme(browserName === "webkit", "#782: a toolbar select is drawn without its edge");
+    // By the computed style, one of each kind; every select as painted is in native-controls.spec.ts.
+    test(`${theme}: toolbar text fields and selects have a 3:1 edge`, async ({ page }) => {
       await boot(page, theme);
       const fields: Locator[] = [];
       const check = async (el: Locator, name: string) => {
@@ -1305,8 +1347,7 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     await ringsIn(page, "body", "pods", 41, 200);
   });
 
-  test("a detail panel that scrolls keeps every ring whole", async ({ page, browserName }) => {
-    test.fixme(webkitOnLinux(browserName), "#784: Tab to a text field at a scroller's edge cuts its focus ring");
+  test("a detail panel that scrolls keeps every ring whole", async ({ page }) => {
     await withPrometheus(page);
     await boot(page);
     await page.setViewportSize({ width: 1440, height: 560 });
@@ -1336,8 +1377,7 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     expect(await activeRingCut(page)).toBe("");
   });
 
-  test("Preferences, the palette and a dialog", async ({ page, browserName }) => {
-    test.fixme(webkitOnLinux(browserName), "#784: Tab to a text field at a scroller's edge cuts its focus ring");
+  test("Preferences, the palette and a dialog", async ({ page }) => {
     await boot(page);
     await page.getByLabel("Preferences").click();
     // Each control scrolls into view as it takes the focus: its ring must not
@@ -1365,8 +1405,7 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     await ringsIn(page, '[role="dialog"][aria-label="Delete Pod"]', "delete", 1, 80);
   });
 
-  test("the resources editor, at 800 × 600 where its body scrolls", async ({ page, browserName }) => {
-    test.fixme(webkitOnLinux(browserName), "#784: Tab to a text field at a scroller's edge cuts its focus ring");
+  test("the resources editor, at 800 × 600 where its body scrolls", async ({ page }) => {
     await boot(page);
     await page.setViewportSize({ width: 800, height: 600 });
     await page.getByRole("complementary").getByText("Deployments", { exact: true }).click();
@@ -1395,8 +1434,7 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     await ringsIn(page, "main", "all clusters", 2);
   });
 
-  test("onboarding", async ({ page, browserName }) => {
-    test.fixme(browserName === "webkit", "#781: Tab in a dialog drops the focus on the page body");
+  test("onboarding", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 700 });
     await page.addInitScript(tauriMockScript());
     await page.addInitScript(() => window.localStorage.setItem("cubelite.theme", '"dark"'));

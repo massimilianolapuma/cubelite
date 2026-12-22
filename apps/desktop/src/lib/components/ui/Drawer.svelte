@@ -3,6 +3,8 @@
 	import { Portal } from 'bits-ui';
 	import X from '@lucide/svelte/icons/x';
 	import Button from './Button.svelte';
+	import { keepInPlace } from '#lib/keep-in-place.ts';
+	import { keepRingWhole } from '#lib/keep-ring-whole.ts';
 	import { layout } from '#lib/stores/layout.svelte.ts';
 
 	// The detail panel of a selected object (Tonal §8.3). It is a card beside
@@ -151,14 +153,24 @@
 		</header>
 
 		<!-- Scroll padding: a control the focus scrolls into view stays clear of the
-		     edge, so its 4 px ring is not cut. -->
-		<div bind:this={body} class="min-h-0 flex-1 scroll-py-2 overflow-y-auto px-4 pb-4" data-panel-body>
-			{@render children()}
-			{#if footer && !pinned}
-				<footer class="mt-4 flex flex-wrap items-center gap-2" data-pinned="false">
-					{@render footer()}
-				</footer>
-			{/if}
+		     edge, so its 4 px ring is not cut. keepRingWhole does it for a text field in
+		     WebKit, which scrolls to one without the padding (#784). -->
+		<div
+			bind:this={body}
+			class="min-h-0 flex-1 scroll-py-2 overflow-y-auto px-4 pb-4"
+			data-panel-body
+			{@attach keepRingWhole}
+		>
+			<!-- One element around it all, for keepInPlace: a section that grows when its
+			     answer arrives does not push what is in view away (#788). -->
+			<div {@attach keepInPlace}>
+				{@render children()}
+				{#if footer && !pinned}
+					<footer class="mt-4 flex flex-wrap items-center gap-2" data-pinned="false">
+						{@render footer()}
+					</footer>
+				{/if}
+			</div>
 		</div>
 
 		{#if footer && pinned}

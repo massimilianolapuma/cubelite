@@ -448,9 +448,10 @@
     border-start-start-radius: 0;
     border-end-start-radius: 0;
   }
-  /* Where you are (#645). The selected list row, the current sidebar row and
-     the active log tab have a fill only 1.2–2.2:1 from the ground; a 3 px
-     primary bar says it at 3:1 or more, on the fill and on the ground. It is
+  /* Where you are (#645). The selected list row, the current sidebar row, the
+     active log tab and, as `data-here` (#769), the All Clusters disc and the
+     profile shown in Preferences have a fill only 1.2–2.2:1 from the ground; a
+     3 px primary bar says it at 3:1 or more, on the fill and on the ground. It is
      drawn over the item's own room: no text moves, nothing changes size. A
      row's bar is drawn by its first cell, so it stays in view while the
      columns scroll sideways (a row with no cell that stays draws its own).
@@ -458,7 +459,8 @@
   .list-row[data-selected="true"] > .list-sticky:first-child::before,
   .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
   [data-nav][data-active="true"]::before,
-  [data-log-tab][data-active="true"]::before {
+  [data-log-tab][data-active="true"]::before,
+  [data-here="true"]::before {
     content: "";
     position: absolute;
     border-radius: 9999px;
@@ -468,7 +470,8 @@
   .list-row[data-selected="true"] > .list-sticky:first-child::before,
   .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
   [data-nav][data-active="true"]::before,
-  [data-log-tab][data-active="true"]::before {
+  [data-log-tab][data-active="true"]::before,
+  [data-here="true"]::before {
     inset-block: 25%;
     inset-inline-start: 4px;
     width: 3px;
@@ -481,7 +484,8 @@
     inset-inline-start: 3px;
   }
   [data-nav],
-  [data-log-tab] {
+  [data-log-tab],
+  [data-here] {
     position: relative;
   }
 }
@@ -608,6 +612,59 @@
   }
 }
 
+/* Native selects (#782). WebKit draws a select that keeps its theme its own way:
+   on macOS without the box-shadow, the radius and the padding it is given, on
+   Linux with a box of the system theme under the field's. So the theme is taken
+   away and the arrow drawn here, where Chromium draws its own and of about the
+   same size: two 45° strokes of the text colour, which follows the theme and the
+   tint. The end padding keeps a long value clear of it. The popup stays native. */
+@layer utilities {
+  .select-arrow {
+    appearance: none;
+    padding-inline-end: 20px;
+    background-image:
+      linear-gradient(225deg, transparent calc(50% - 1.8px), currentColor calc(50% - 1.2px) calc(50% + 0.5px), transparent calc(50% + 1.1px)),
+      linear-gradient(135deg, transparent calc(50% - 1.8px), currentColor calc(50% - 1.2px) calc(50% + 0.5px), transparent calc(50% + 1.1px));
+    background-origin: border-box;
+    background-position:
+      right 7px center,
+      right 2px center;
+    background-repeat: no-repeat;
+    background-size: 5px 6px;
+  }
+}
+
+/* Checkbox (#785): the box and the tick are drawn here, not by the engine, whose
+   outline is too faint in WebKit on Linux. Unchecked, an outline-strong edge, as
+   a field's; checked, the primary fill with a tick in on-primary (two sides of a
+   turned box: a border survives forced colours, a gradient does not). */
+@layer utilities {
+  .checkbox {
+    position: relative;
+    appearance: none;
+    border: 1px solid var(--color-outline-strong);
+    border-radius: 4px;
+  }
+  .checkbox:checked {
+    border-color: var(--color-primary);
+    background-color: var(--color-primary);
+  }
+  .checkbox:checked::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 2px;
+    width: 5px;
+    height: 9px;
+    margin: auto;
+    border: solid var(--color-on-primary);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+  .checkbox:disabled {
+    opacity: 0.45;
+  }
+}
+
 /* Minimum 28×28 hit target (spec) for compact controls: an invisible
    pseudo-element grows the clickable area without changing the layout. */
 @layer utilities {
@@ -683,6 +740,35 @@
   [data-state]:is([data-fill="warning"], [data-fill="error"]) {
     border: 1px solid CanvasText;
   }
+  /* A gradient is dropped here, and the drawn arrow with it: the browser's own
+     arrow takes its place, in the system's text colour. */
+  .select-arrow {
+    appearance: auto;
+    padding-inline-end: 8px;
+    background-image: none;
+  }
+  .checkbox {
+    border-color: CanvasText;
+  }
+  .checkbox:checked {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background-color: Highlight;
+  }
+  .checkbox:checked::before {
+    border-color: HighlightText;
+  }
+  .checkbox:checked:focus-visible {
+    outline-color: CanvasText;
+  }
+  .checkbox:disabled {
+    border-color: GrayText;
+    background-color: Canvas;
+    opacity: 1;
+  }
+  .checkbox:disabled::before {
+    border-color: GrayText;
+  }
   [role="switch"] {
     border-color: ButtonText;
   }
@@ -736,6 +822,7 @@
   [data-nav][data-active="true"],
   [data-avatar][data-active="true"],
   [data-log-tab][data-active="true"],
+  [data-here="true"],
   [data-step-dot][data-current="true"],
   [aria-pressed="true"],
   [role="radio"][aria-checked="true"],
@@ -752,6 +839,7 @@
       .menu-item[data-highlighted],
       [data-nav][data-active="true"],
       [data-log-tab][data-active="true"],
+      [data-here="true"],
       [aria-pressed="true"],
       [role="radio"][aria-checked="true"]
     )
@@ -789,6 +877,7 @@
      highlighted row sits on Highlight. */
   :is(
       .menu-item[data-highlighted],
+      [data-here="true"],
       [aria-pressed="true"],
       [role="radio"][aria-checked="true"],
       [role="switch"][aria-checked="true"]
@@ -803,7 +892,8 @@
   .list-row[data-selected="true"] > .list-sticky:first-child::before,
   .list-row[data-selected="true"]:not(:has(> .list-sticky:first-child))::before,
   [data-nav][data-active="true"]::before,
-  [data-log-tab][data-active="true"]::before {
+  [data-log-tab][data-active="true"]::before,
+  [data-here="true"]::before {
     background-color: HighlightText;
   }
   /* The edges of a list's sideways scroll (#679): the browser drops the fade's
