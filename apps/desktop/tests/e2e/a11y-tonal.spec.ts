@@ -2,7 +2,7 @@
 // Media features (more contrast, forced colours, reduced motion) and focus
 // rings only exist in a real browser: jsdom can emulate none of them.
 import { type Locator, type Page } from "@playwright/test";
-import { test, expect, pressTab, focusVisible, focusScrolled, needsForcedColours, inWebKit, webkitOnLinux } from "./fixtures";
+import { test, expect, pressTab, focusVisible, focusScrolled, needsForcedColours, inWebKit } from "./fixtures";
 import { CONFIGMAPS, FIXTURES, SECRETS, tauriMockScript } from "./tauri-mock";
 
 type Theme = "dark" | "light";
@@ -1305,8 +1305,7 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     await ringsIn(page, "body", "pods", 41, 200);
   });
 
-  test("a detail panel that scrolls keeps every ring whole", async ({ page, browserName }) => {
-    test.fixme(webkitOnLinux(browserName), "#784: Tab to a text field at a scroller's edge cuts its focus ring");
+  test("a detail panel that scrolls keeps every ring whole", async ({ page }) => {
     await withPrometheus(page);
     await boot(page);
     await page.setViewportSize({ width: 1440, height: 560 });
@@ -1336,8 +1335,7 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     expect(await activeRingCut(page)).toBe("");
   });
 
-  test("Preferences, the palette and a dialog", async ({ page, browserName }) => {
-    test.fixme(webkitOnLinux(browserName), "#784: Tab to a text field at a scroller's edge cuts its focus ring");
+  test("Preferences, the palette and a dialog", async ({ page }) => {
     await boot(page);
     await page.getByLabel("Preferences").click();
     // Each control scrolls into view as it takes the focus: its ring must not
@@ -1365,8 +1363,7 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     await ringsIn(page, '[role="dialog"][aria-label="Delete Pod"]', "delete", 1, 80);
   });
 
-  test("the resources editor, at 800 × 600 where its body scrolls", async ({ page, browserName }) => {
-    test.fixme(webkitOnLinux(browserName), "#784: Tab to a text field at a scroller's edge cuts its focus ring");
+  test("the resources editor, at 800 × 600 where its body scrolls", async ({ page }) => {
     await boot(page);
     await page.setViewportSize({ width: 800, height: 600 });
     await page.getByRole("complementary").getByText("Deployments", { exact: true }).click();
