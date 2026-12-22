@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The All Clusters button of the rail, while its dashboard is on screen, and the profile whose pins Preferences → Profiles shows carry the short bar in the cluster's colour that marks where you are elsewhere (#769). A pale fill alone, 1.3:1 to 2.1:1 against what is around it, used to say it. In a contrast theme the All Clusters button is now highlighted as well: nothing showed there that it was the current page.
+
 ## [0.13.0] - 2026-12-10
 
 ### Added

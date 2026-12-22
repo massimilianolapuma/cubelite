@@ -228,11 +228,13 @@ colours) is checked in the browser by `apps/desktop/tests/e2e/a11y-tonal.spec.ts
 
 ### Where you are
 
-Three states are told by a tonal fill only 1.2–2.2:1 from what is around it: the selected list
-row, the current sidebar row and the open log tab. For these three the fill is not the only cue:
-each carries a 3 px `primary` bar (`app.css`, #645), 4.4:1 or more on its fill and on the card,
-the window or the tab strip. The bar sits at the start edge, half the item's height: 4 px in on a
-row and a sidebar row, 3 px in on a log tab, so 2 px of the fill stay between it and the focus ring
+Five states are told by a tonal fill only 1.2–2.2:1 from what is around it: the selected list
+row, the current sidebar row, the open log tab, the All Clusters disc of the rail while its
+dashboard is the page shown, and the profile whose pins Preferences shows (the last two marked
+`data-here`, #769). For these the fill is not the only cue: each carries a 3 px `primary` bar
+(`app.css`, #645), 4.4:1 or more on its fill and on the card, the window, the dialog or the tab
+strip. The bar sits at the start edge, half the item's height: 4 px in on a
+row, a sidebar row, the disc and a profile, 3 px in on a log tab, so 2 px of the fill stay between it and the focus ring
 of the tab's name. It is drawn over the item's own room: no text moves and nothing changes size
 between selected and not. A row's bar is drawn by its first cell, which stays in view while the
 columns scroll sideways (that cell reaches back over the row's start padding, so the name keeps its

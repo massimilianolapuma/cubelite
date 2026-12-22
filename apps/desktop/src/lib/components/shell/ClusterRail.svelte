@@ -59,6 +59,7 @@
 		title="All Clusters"
 		aria-label="All Clusters"
 		aria-current={app.view === 'dashboard' ? 'page' : undefined}
+		data-here={app.view === 'dashboard'}
 		class="{disc} {app.view === 'dashboard'
 			? 'bg-primary-container text-on-primary-container'
 			: 'text-text-muted hover:bg-surface-container'}"

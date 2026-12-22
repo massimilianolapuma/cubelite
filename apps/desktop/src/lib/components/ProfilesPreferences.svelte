@@ -134,7 +134,8 @@
 								onkeydown={(e) => onRenameKeydown(e, profile.id)}
 							/>
 						{:else}
-							<!-- The profile whose pins are shown: the tonal fill and a weight (Tonal §7). -->
+							<!-- The profile whose pins are shown: the tonal fill, a weight (Tonal §7)
+							     and the bar that says where you are (#769). -->
 							<button
 								type="button"
 								class="focus-ring type-body-sm h-8 min-w-0 flex-1 truncate rounded-full px-3 text-left {selected.id === profile.id
@@ -143,6 +144,7 @@
 								data-profile={profile.id}
 								aria-label="Show pins of {profile.name}"
 								aria-pressed={selected.id === profile.id}
+								data-here={selected.id === profile.id}
 								onclick={() => (selectedId = profile.id)}
 							>
 								{profile.name}

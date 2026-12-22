@@ -463,7 +463,10 @@ test.describe("forced colours (forced-colors: active)", () => {
 
       // Meters on All Clusters: the fill takes a system colour (the track's edge is
       // its own outline-strong border, there in every mode).
-      await page.getByRole("button", { name: "All Clusters" }).click();
+      const disc = page.getByRole("button", { name: "All Clusters" });
+      await disc.click();
+      expect(await bg(disc), "All Clusters, the page shown").toBe(highlight);
+      expect((await here(disc))?.colour, "its bar").toBe(await sys(page, "HighlightText"));
       const meter = page.locator("[data-level]").first();
       await expect(meter).toBeVisible();
       expect(await bg(meter.getByTestId("meter-fill"))).toBe(await sys(page, "CanvasText"));
@@ -1027,6 +1030,45 @@ test.describe("non-text contrast (WCAG 1.4.11) of the controls the token matrix 
         await expect(toggle).toHaveAttribute("aria-pressed", "false");
         expect(await ring(toggle), "resting has no ring").toBe("transparent");
       }
+    });
+
+    // #769: the same bar for the dashboard's disc on the rail and for the profile
+    // whose pins Preferences shows. It lies inside their round ends.
+    test(`${theme}: the All Clusters disc and the selected profile carry the bar too, and nothing moves`, async ({ page }) => {
+      await boot(page, theme);
+      const check = async (el: Locator, under: Locator, name: string) => {
+        const before = (await el.boundingBox())!;
+        expect(await here(el), `${name} before`).toBeNull();
+        await el.click();
+        await page.mouse.move(0, 0);
+        expect(await el.boundingBox(), `${name}: box`).toEqual(before);
+        const bar = (await here(el))!;
+        expect(bar, `${name} has a bar`).not.toBeNull();
+        expect(bar.size).toBe(3);
+        expect(await contrast(page, bar.colour, await bg(el)), `${name}: bar on its fill`).toBeGreaterThanOrEqual(3);
+        expect(await contrast(page, bar.colour, await ground(under)), `${name}: bar on the ground`).toBeGreaterThanOrEqual(3);
+        const r = before.height / 2;
+        const corner = Math.hypot(before.x + r - bar.box.left, bar.box.bottom - (before.y + r));
+        expect(corner, `${name}: the bar inside its fill`).toBeLessThanOrEqual(r - 0.5);
+      };
+      const rail = page.getByRole("navigation", { name: "Clusters" });
+      const disc = rail.getByRole("button", { name: "All Clusters" });
+      for (const density of ["comfortable", "compact"]) {
+        // Any page of a cluster: the dashboard is not the one shown.
+        await rail.getByRole("button", { name: /^prod-aks/ }).click();
+        await page.evaluate((d) => (document.documentElement.dataset.density = d), density);
+        await check(disc, rail, `disc, ${density}`);
+        await expect(disc).toHaveAttribute("aria-current", "page");
+      }
+
+      await page.getByLabel("Preferences").click();
+      const prefs = page.getByRole("dialog", { name: "Preferences" });
+      await prefs.evaluate((el) => Promise.allSettled(el.getAnimations({ subtree: true }).map((a) => a.finished)).then(() => null));
+      const id = await prefs.locator('[data-profile][aria-pressed="false"]').first().getAttribute("data-profile");
+      const profile = prefs.locator(`button[data-profile="${id}"]`);
+      await profile.scrollIntoViewIfNeeded();
+      await check(profile, prefs, "profile");
+      await expect(profile).toHaveAttribute("aria-pressed", "true");
     });
 
     // #645: where you are is a 3 px primary bar, not the fill alone (1.2–2.2:1 from the ground).
