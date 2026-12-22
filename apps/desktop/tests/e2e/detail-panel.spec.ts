@@ -195,8 +195,8 @@ async function reachLastAction(page: Page, { view, name, last, done }: (typeof L
   const panel = page.getByRole("dialog", { name, exact: true });
   await expect(panel).toHaveAttribute("data-mode", "overlay");
   // The deployment panel reads its history as it opens, and the section grows when
-  // it arrives. WebKit has no scroll anchoring: a history that came after the focus
-  // had scrolled the action into view pushed it out again (#786).
+  // it arrives. WebKit does not hold the scroll in this panel (#788): a history that
+  // came after the focus had scrolled the action into view pushed it out again (#786).
   if (view === "Deployments") await expect(panel.locator("[data-revision]").first()).toBeVisible();
 
   if (squeeze.dragged) {
