@@ -11,7 +11,7 @@
 	import { navigation } from '#lib/stores/navigation.svelte.ts';
 	import { lists } from '#lib/stores/lists.svelte.ts';
 	import { ACCENT_LINK_CLASS } from '#lib/integration.ts';
-	import { FIELD_BASE } from '#lib/ui-classes.ts';
+	import { FIELD_SELECT } from '#lib/ui-classes.ts';
 
 	// Sidebar order / visibility, the default list sort (#496) and grouping (#547).
 	const arranged = $derived(navigation.arranged);
@@ -126,7 +126,7 @@
 	<div class="flex flex-wrap items-center gap-2">
 		<select
 			aria-label="Default sort field"
-			class="{FIELD_BASE} w-auto pr-2"
+			class="{FIELD_SELECT} w-auto"
 			value={lists.defaultSort.field}
 			onchange={(e) =>
 				(lists.defaultSort = {

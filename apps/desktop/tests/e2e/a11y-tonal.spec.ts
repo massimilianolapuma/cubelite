@@ -1166,8 +1166,8 @@ test.describe("non-text contrast (WCAG 1.4.11) of the controls the token matrix 
       });
     });
 
-    test(`${theme}: toolbar text fields and selects have a 3:1 edge`, async ({ page, browserName }) => {
-      test.fixme(browserName === "webkit", "#782: a toolbar select is drawn without its edge");
+    // By the computed style, one of each kind; every select as painted is in native-controls.spec.ts.
+    test(`${theme}: toolbar text fields and selects have a 3:1 edge`, async ({ page }) => {
       await boot(page, theme);
       const fields: Locator[] = [];
       const check = async (el: Locator, name: string) => {
