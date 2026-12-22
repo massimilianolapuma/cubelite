@@ -159,7 +159,9 @@ jobs:
   e2e-fe-webkit:
     name: E2E Frontend (WebKit)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # WebKit's system packages are about 140 MB from apt: on a slow mirror that
+    # step alone took 14 minutes once, and the suite takes 7.
+    timeout-minutes: 30
     continue-on-error: true
     needs: lint-fe
     steps:
