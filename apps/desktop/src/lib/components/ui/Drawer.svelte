@@ -3,6 +3,7 @@
 	import { Portal } from 'bits-ui';
 	import X from '@lucide/svelte/icons/x';
 	import Button from './Button.svelte';
+	import { keepInPlace } from '#lib/keep-in-place.ts';
 	import { keepRingWhole } from '#lib/keep-ring-whole.ts';
 	import { layout } from '#lib/stores/layout.svelte.ts';
 
@@ -160,12 +161,16 @@
 			data-panel-body
 			{@attach keepRingWhole}
 		>
-			{@render children()}
-			{#if footer && !pinned}
-				<footer class="mt-4 flex flex-wrap items-center gap-2" data-pinned="false">
-					{@render footer()}
-				</footer>
-			{/if}
+			<!-- One element around it all, for keepInPlace: a section that grows when its
+			     answer arrives does not push what is in view away (#788). -->
+			<div {@attach keepInPlace}>
+				{@render children()}
+				{#if footer && !pinned}
+					<footer class="mt-4 flex flex-wrap items-center gap-2" data-pinned="false">
+						{@render footer()}
+					</footer>
+				{/if}
+			</div>
 		</div>
 
 		{#if footer && pinned}

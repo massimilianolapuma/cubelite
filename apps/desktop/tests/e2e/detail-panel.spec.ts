@@ -259,6 +259,49 @@ for (const compact of [false, true]) {
   }
 }
 
+// #788: the history arrives after the panel is on screen, and its section grows.
+// What is in view must not move with it, in any engine.
+for (const focused of [true, false]) {
+  test(`an action in view stays in view when the rollout history arrives after it, ${focused ? "focused" : "scrolled to"}`, async ({
+    page,
+  }) => {
+    await page.addInitScript(tauriMockScript());
+    await page.addInitScript(() => {
+      type Internals = { invoke: (cmd: string, ...rest: unknown[]) => Promise<unknown> };
+      const host = window as unknown as { __TAURI_INTERNALS__: Internals; __answerHistory: () => void };
+      const inner = host.__TAURI_INTERNALS__.invoke;
+      const asked = new Promise<void>((resolve) => (host.__answerHistory = resolve));
+      host.__TAURI_INTERNALS__.invoke = (cmd, ...rest) =>
+        cmd === "deployment_history" ? asked.then(() => inner(cmd, ...rest)) : inner(cmd, ...rest);
+      window.localStorage.setItem("cubelite.onboardingSeen", "true");
+    });
+    await page.setViewportSize({ width: 1440, height: 420 });
+    await page.goto("/");
+    await open(page, "Deployments");
+    await page.locator("main").getByText("api", { exact: true }).click();
+    const panel = page.getByRole("dialog", { name: "api", exact: true });
+    const body = panel.locator("[data-panel-body]");
+    await expect(panel.locator("footer")).toHaveAttribute("data-pinned", "false");
+    await expect(panel.locator("[data-skeleton]").first()).toBeAttached();
+    await expect(panel.locator("[data-revision]")).toHaveCount(0);
+
+    const button = panel.getByRole("button", { name: "Rollout Restart", exact: true });
+    if (focused) await button.focus();
+    else await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    // The scroll is reported in the next frame; the answer comes well after it.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const before = await body.evaluate((el) => ({ height: el.scrollHeight, top: el.scrollTop }));
+    expect(before.top).toBeGreaterThan(0);
+    const y = (await button.boundingBox())!.y;
+
+    await page.evaluate(() => (window as unknown as { __answerHistory: () => void }).__answerHistory());
+    await expect(panel.locator("[data-revision]").first()).toBeVisible();
+    // The section did grow: without that, nothing would be tested.
+    expect(await body.evaluate((el) => el.scrollHeight)).toBeGreaterThan(before.height + 20);
+    expect(Math.abs((await button.boundingBox())!.y - y)).toBeLessThanOrEqual(1);
+  });
+}
+
 test("clicking another row and closing gives focus back to that row", async ({ page }) => {
   await boot(page, 1440, 900);
   await open(page, "Pods");
