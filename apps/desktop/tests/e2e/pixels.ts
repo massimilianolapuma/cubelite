@@ -10,9 +10,9 @@ export interface Painted {
 /**
  * The pixels of `el` and of `margin` px around it, in device
  * pixels. For a native control: WebKit may draw a theme of its own whatever the
- * computed style says (#782, #785). With a device scale factor of 2 a 1 px edge
- * always fills a device pixel: at a fractional position WebKit spreads a
- * rounded border over the two pixels it touches.
+ * computed style says (#782, #785). Not scaled to CSS pixels: with two
+ * device pixels to one, a 1 px edge that starts between two CSS pixels would be
+ * blended with what is beside it, and read fainter than it is painted.
  */
 export async function painted(page: Page, el: Locator, margin = 0): Promise<Painted> {
   await el.scrollIntoViewIfNeeded();
