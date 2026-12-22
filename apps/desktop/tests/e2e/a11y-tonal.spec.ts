@@ -1392,8 +1392,7 @@ test.describe("focus: every control shows the ring from the keyboard", () => {
     await ringsIn(page, "main", "all clusters", 2);
   });
 
-  test("onboarding", async ({ page, browserName }) => {
-    test.fixme(browserName === "webkit", "#781: Tab in a dialog drops the focus on the page body");
+  test("onboarding", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 700 });
     await page.addInitScript(tauriMockScript());
     await page.addInitScript(() => window.localStorage.setItem("cubelite.theme", '"dark"'));

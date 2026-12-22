@@ -245,3 +245,39 @@ test("Mod+K with More log options open closes that menu too", async ({ page }) =
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
   await expect(more).toBeFocused();
 });
+
+// WebKit does not focus a button on click, and the menu takes the focus a frame
+// after it is drawn. Mod+K in between once left Esc with nowhere to put it (#786).
+test("Mod+K before More log options has taken the focus still gives it back to its button", async ({ page }) => {
+  await boot(page);
+  await page.getByRole("complementary").getByText("Pods", { exact: true }).first().click();
+  await page.getByText("api-0", { exact: true }).click();
+  await page.getByRole("dialog", { name: "api-0" }).getByRole("button", { name: "Open logs" }).click();
+  const more = page.getByTestId("log-toolbar").getByRole("button", { name: "More log options" });
+  await expect(more).toBeVisible();
+  // Hold the frames back until the palette is open.
+  await page.evaluate(() => {
+    const w = window as unknown as { __releaseFrames: () => void };
+    const real = window.requestAnimationFrame.bind(window);
+    const held: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (frame) => held.push(frame);
+    w.__releaseFrames = () => {
+      window.requestAnimationFrame = real;
+      for (const frame of held) real(frame);
+    };
+  });
+  await more.click();
+  const menu = page.getByRole("menu", { name: "More log options" });
+  await expect(menu).toBeVisible();
+  expect(await menu.evaluate((el) => el.contains(document.activeElement))).toBe(false);
+
+  await pressMod(page, "KeyK");
+  await expect(input(page)).toBeVisible();
+  await page.evaluate(() => (window as unknown as { __releaseFrames: () => void }).__releaseFrames());
+  await expect(input(page)).toBeFocused();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("command-palette")).toHaveCount(0);
+  await expect(more).toBeFocused();
+});

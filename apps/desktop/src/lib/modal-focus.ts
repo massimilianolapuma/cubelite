@@ -11,6 +11,13 @@
  * closes. Inert alone would let Tab leave the last control for the browser's
  * own UI, so Tab and Shift+Tab also wrap at the dialog's edges.
  *
+ * Between two stops the browser moves the focus, so each engine keeps its own
+ * idea of what Tab stops at. That is not always every control: on macOS WebKit's
+ * Tab passes over buttons and links, unless the system's Keyboard navigation is
+ * on or Option is held. Past the last stop it does accept it drops the focus on
+ * `<body>`, though the dialog has more controls: there the focus is put back
+ * where a wrap would have taken it (#781).
+ *
  * The command palette is a layer of its own (#629): opened over a dialog, it
  * holds the keyboard and the dialog is inert until it closes. What else opened
  * later than the dialog (a select's list portaled to `<body>`) is not made
@@ -90,8 +97,49 @@ function hasLayout(): boolean {
   return document.documentElement.getClientRects().length > 0;
 }
 
+/** Focus is on nothing: on `<body>`, or on something out of reach. */
+function focusLost(): boolean {
+  const active = document.activeElement;
+  return active === null || active === document.body || active.closest("[inert]") !== null;
+}
+
+/**
+ * Tab wraps to `el`. Its ring shows: WebKit draws none for a scripted focus when
+ * the pointer opened the dialog, though the key pressed is Tab.
+ */
+function wrapTo(el: HTMLElement | undefined): void {
+  const visible: FocusOptions & { focusVisible: boolean } = { focusVisible: true };
+  el?.focus(visible);
+}
+
+/** A Tab left to the browser: its direction, and the frame that looks where it went. */
+let leftToBrowser: { back: boolean; frame: number } | null = null;
+
+/**
+ * Leave this Tab to the browser, and put the focus back in the dialog if it ends
+ * on nothing. The browser moves the focus after the keydown and before the keyup;
+ * a held key has no keyup, there the next frame looks, before it is drawn. Not in
+ * `focusout`: WebKit is not done then, and goes on to take the focus off the page.
+ */
+function watchTab(back: boolean): void {
+  if (leftToBrowser !== null) cancelAnimationFrame(leftToBrowser.frame);
+  leftToBrowser = { back, frame: requestAnimationFrame(catchFocus) };
+}
+
+function catchFocus(): void {
+  if (leftToBrowser === null) return;
+  const { back, frame } = leftToBrowser;
+  cancelAnimationFrame(frame);
+  leftToBrowser = null;
+  const top = layers.at(-1);
+  if (top === undefined || !focusLost()) return;
+  const stops = tabbables(top.dialog);
+  wrapTo(back ? stops.at(-1) : stops[0]);
+}
+
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== "Tab" || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  // With Alt too: Option+Tab is how a Mac's Tab reaches every control.
+  if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey) return;
   const top = layers.at(-1);
   if (top === undefined) return;
   const { dialog } = top;
@@ -99,7 +147,7 @@ function onKeydown(event: KeyboardEvent): void {
   const inside = active instanceof HTMLElement && dialog.contains(active);
   // Focus in something that opened over the dialog (a select's list): that
   // keeps its own handling. On nothing at all: back into the dialog.
-  if (!inside && active !== null && active !== document.body && active.closest("[inert]") === null) return;
+  if (!inside && !focusLost()) return;
 
   const stops = tabbables(dialog);
   const first = stops[0];
@@ -110,14 +158,20 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (event.shiftKey) {
     const before = inside && stops.some((el) => active.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING);
-    if (before && active !== first) return;
+    if (before && active !== first) {
+      watchTab(event.shiftKey);
+      return;
+    }
     event.preventDefault();
-    last.focus();
+    wrapTo(last);
   } else {
     const after = inside && stops.some((el) => active.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
-    if (after && active !== last) return;
+    if (after && active !== last) {
+      watchTab(event.shiftKey);
+      return;
+    }
     event.preventDefault();
-    first.focus();
+    wrapTo(first);
   }
 }
 
@@ -138,7 +192,10 @@ export function holdFocus(
 ): () => void {
   const layer: Layer = { dialog, keep: options.keep ?? [], initial: options.initial };
   layers.push(layer);
-  if (layers.length === 1) document.addEventListener("keydown", onKeydown);
+  if (layers.length === 1) {
+    document.addEventListener("keydown", onKeydown);
+    document.addEventListener("keyup", catchFocus);
+  }
   applyInert();
 
   // After the dialog's content has mounted and had its own say.
@@ -155,7 +212,10 @@ export function holdFocus(
     released = true;
     const i = layers.lastIndexOf(layer);
     if (i !== -1) layers.splice(i, 1);
-    if (layers.length === 0) document.removeEventListener("keydown", onKeydown);
+    if (layers.length === 0) {
+      document.removeEventListener("keydown", onKeydown);
+      document.removeEventListener("keyup", catchFocus);
+    }
     applyInert();
     const opener = options.opener;
     // Once the dialog has left the page; its owner may have moved focus by then.
