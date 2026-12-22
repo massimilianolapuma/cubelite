@@ -115,6 +115,23 @@ describe("keepRingWhole", () => {
     expect(scroller.scrollTop).toBe(120);
   });
 
+  it("leaves a control the user scrolled away where it is when the window comes back", async () => {
+    const el = control(300);
+    el.focus();
+    await settled();
+    scroller.scrollTop = 120;
+    // The window gives the focus back to the element that had it.
+    window.dispatchEvent(new Event("blur"));
+    el.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await settled();
+    expect(scroller.scrollTop).toBe(120);
+    // Only that once: the next focus on it is the user's.
+    el.blur();
+    el.focus();
+    await settled();
+    expect(scroller.scrollTop).toBe(136);
+  });
+
   it("looks only at the control that has the focus in the end", async () => {
     const first = control(300);
     const second = control(200);

@@ -41,10 +41,13 @@ async function opened(page: Page, open: (page: Page) => Promise<Place>): Promise
   const place = await open(page);
   await expect(place.field).toBeVisible();
   await place.scroller.evaluate(async (s) => {
+    // In the panel's content, not beside it: the panel holds what is in view when
+    // its content grows (#788), and nothing at the very top, where it is now.
+    const content = s.matches("[data-panel-body]") ? s.firstElementChild! : s;
     for (const add of ["prepend", "append"] as const) {
       const spacer = document.createElement("div");
       spacer.style.height = "600px";
-      s[add](spacer);
+      content[add](spacer);
     }
     // The browser would take the first one back out of the scroll offset.
     s.style.overflowAnchor = "none";

@@ -42,12 +42,15 @@ export function missingRing(scroller: HTMLElement, el: HTMLElement): number {
  * `scroll-margin` alike: on Linux the field ends flush with the edge it came from,
  * its ring under it. So once the browser has scrolled, this adds what is missing.
  *
- * It looks once for each focus, so it never holds the scroller against the user,
- * and never for a focus the pointer gave: what is pressed stays under the pointer.
+ * It looks once for each focus, so it never holds the scroller against the user;
+ * the focus a window gives back when it is active again is not a new one. While
+ * the pointer is down it does not scroll: what is pressed stays under it.
  */
 export function keepRingWhole(scroller: HTMLElement): () => void {
   let frame = 0;
   let pressed = false;
+  /** What had the focus when the window lost it. */
+  let away: Element | null = null;
 
   const cancel = () => cancelAnimationFrame(frame);
   const press = () => {
@@ -55,11 +58,14 @@ export function keepRingWhole(scroller: HTMLElement): () => void {
     cancel();
   };
   const release = () => (pressed = false);
+  const leave = () => (away = document.activeElement);
 
   function onFocusin(event: FocusEvent): void {
     cancel();
     const el = event.target;
-    if (pressed || el === scroller || !(el instanceof HTMLElement)) return;
+    const back = el === away;
+    away = null;
+    if (back || pressed || el === scroller || !(el instanceof HTMLElement)) return;
     // WebKit scrolls to a text field at the end of the next frame, after that
     // frame's callbacks: the one after it is the first to see where it went.
     frame = requestAnimationFrame(() => {
@@ -76,8 +82,10 @@ export function keepRingWhole(scroller: HTMLElement): () => void {
   scroller.addEventListener("pointerdown", press, true);
   const released = ["pointerup", "pointercancel", "keydown"] as const;
   for (const type of released) window.addEventListener(type, release, true);
+  window.addEventListener("blur", leave);
   return () => {
     cancel();
+    window.removeEventListener("blur", leave);
     scroller.removeEventListener("focusin", onFocusin);
     scroller.removeEventListener("wheel", cancel);
     scroller.removeEventListener("pointerdown", press, true);

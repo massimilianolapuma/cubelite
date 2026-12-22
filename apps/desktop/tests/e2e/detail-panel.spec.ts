@@ -261,10 +261,14 @@ for (const compact of [false, true]) {
 
 // #788: the history arrives after the panel is on screen, and its section grows.
 // What is in view must not move with it, in any engine.
-for (const focused of [true, false]) {
-  test(`an action in view stays in view when the rollout history arrives after it, ${focused ? "focused" : "scrolled to"}`, async ({
-    page,
-  }) => {
+for (const { how, height } of [
+  { how: "focused", height: 420 },
+  { how: "scrolled to", height: 420 },
+  // Tall enough for the last of the rows that stand in for the history to show.
+  { how: "scrolled to", height: 560 },
+  { how: "still being scrolled", height: 420 },
+]) {
+  test(`at ${height} px, an action ${how} stays in place when the rollout history arrives`, async ({ page }) => {
     await page.addInitScript(tauriMockScript());
     await page.addInitScript(() => {
       type Internals = { invoke: (cmd: string, ...rest: unknown[]) => Promise<unknown> };
@@ -275,18 +279,17 @@ for (const focused of [true, false]) {
         cmd === "deployment_history" ? asked.then(() => inner(cmd, ...rest)) : inner(cmd, ...rest);
       window.localStorage.setItem("cubelite.onboardingSeen", "true");
     });
-    await page.setViewportSize({ width: 1440, height: 420 });
+    await page.setViewportSize({ width: 1440, height });
     await page.goto("/");
     await open(page, "Deployments");
     await page.locator("main").getByText("api", { exact: true }).click();
     const panel = page.getByRole("dialog", { name: "api", exact: true });
     const body = panel.locator("[data-panel-body]");
-    await expect(panel.locator("footer")).toHaveAttribute("data-pinned", "false");
     await expect(panel.locator("[data-skeleton]").first()).toBeAttached();
     await expect(panel.locator("[data-revision]")).toHaveCount(0);
 
-    const button = panel.getByRole("button", { name: "Rollout Restart", exact: true });
-    if (focused) await button.focus();
+    const button = body.getByRole("button").last();
+    if (how === "focused") await button.focus();
     else await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
     // The scroll is reported in the next frame; the answer comes well after it.
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
@@ -294,11 +297,23 @@ for (const focused of [true, false]) {
     expect(before.top).toBeGreaterThan(0);
     const y = (await button.boundingBox())!.y;
 
+    // A scroll of the user's lands in the frame that shows the history.
+    const scrolled = how === "still being scrolled" ? 20 : 0;
+    if (scrolled > 0)
+      await body.evaluate((el, by) => {
+        const shown = new MutationObserver(() => {
+          if (el.querySelector("[data-revision]") === null) return;
+          shown.disconnect();
+          el.scrollTop -= by;
+        });
+        shown.observe(el, { childList: true, subtree: true });
+      }, scrolled);
     await page.evaluate(() => (window as unknown as { __answerHistory: () => void }).__answerHistory());
-    await expect(panel.locator("[data-revision]").first()).toBeVisible();
+    await expect(panel.locator("[data-revision]").first()).toBeAttached();
     // The section did grow: without that, nothing would be tested.
-    expect(await body.evaluate((el) => el.scrollHeight)).toBeGreaterThan(before.height + 20);
-    expect(Math.abs((await button.boundingBox())!.y - y)).toBeLessThanOrEqual(1);
+    await expect.poll(() => body.evaluate((el) => el.scrollHeight)).toBeGreaterThan(before.height + 20);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    expect(Math.abs((await button.boundingBox())!.y - y - scrolled)).toBeLessThanOrEqual(1);
   });
 }
 
