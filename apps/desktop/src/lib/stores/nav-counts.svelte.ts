@@ -2,7 +2,7 @@
  * The count a sidebar row (and the ⌘K palette) shows for a type (#574):
  * a neutral total plus, for pods and events, a separate attention badge.
  * Null while the kind is not loaded for the current cluster + namespace, and
- * for a list the cluster refuses to the user (#764): nobody counted it.
+ * for a list whose load failed, by a refusal (#764) or not: nobody counted it.
  */
 import { app, type View } from "./app.svelte";
 import { dynamic } from "./dynamic.svelte";
@@ -32,7 +32,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /** One right-aligned count per row; null when the kind is not loaded. */
 export function countFor(v: View): Count | null {
-  if ((v === "pods" || v === "deployments" || v === "events") && resources.listRefused(v)) return null;
+  if ((v === "pods" || v === "deployments" || v === "events") && resources.listUncounted(v)) return null;
   switch (v) {
     case "pods": {
       const issues = resources.issuePods.length;

@@ -22,10 +22,11 @@
 	const shows = $derived(
 		listState({
 			nouns: NOUNS,
-			namespace: app.namespace,
+			namespaces: app.namespaces,
 			landed: resources.landedRefused,
 			loaded: resources.mainLoaded,
-			error: resources.listError('events'),
+			error: resources.listFailure('events'),
+			missing: resources.listMissing('events'),
 			total: resources.events.length,
 			shown: shown.length,
 			chips: pressed.length > 0
@@ -42,6 +43,7 @@
 	state={shows}
 	shown={shown.length}
 	total={resources.events.length}
+	missing={resources.listMissing('events')}
 	groupable={false}
 	{chips}
 	busy={resources.loading}

@@ -25,11 +25,11 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => {
     listDrains: vi.fn(async () => []),
     setNodeSchedulable: vi.fn(async () => undefined),
     listNodes: vi.fn(async () => []),
-    listPods: vi.fn(async () => []),
+    listPods: vi.fn(async () => ({ items: [], failed: [] })),
     listNamespaces: vi.fn(async () => []),
-    listDeployments: vi.fn(async () => []),
-    listEvents: vi.fn(async () => []),
-    listPodMetrics: vi.fn(async () => []),
+    listDeployments: vi.fn(async () => ({ items: [], failed: [] })),
+    listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+    listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
     clusterCapacity: vi.fn(async () => []),
     watchResources: vi.fn(),
     unwatchResources: vi.fn(),
@@ -120,7 +120,7 @@ beforeEach(() => {
   app.kubeconfigPath = KC;
   app.activeCluster = "prod-aks";
   app.connecting = null;
-  app.namespace = null;
+  app.namespaces = null;
   app.view = "nodes";
 });
 

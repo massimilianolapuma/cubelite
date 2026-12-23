@@ -8,18 +8,18 @@ vi.mock("#lib/tauri.ts", () => ({
   listPods: vi.fn(),
   listNamespaces: vi.fn(),
   listDeployments: vi.fn(),
-  listEvents: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
-  listServices: vi.fn(async () => []),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
-  listHelmReleases: vi.fn(async () => []),
-  listJobs: vi.fn(async () => []),
-  listCronJobs: vi.fn(async () => []),
-  listStatefulSets: vi.fn(async () => []),
-  listPvcs: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
+  listJobs: vi.fn(async () => ({ items: [], failed: [] })),
+  listCronJobs: vi.fn(async () => ({ items: [], failed: [] })),
+  listStatefulSets: vi.fn(async () => ({ items: [], failed: [] })),
+  listPvcs: vi.fn(async () => ({ items: [], failed: [] })),
   listNodes: vi.fn(async () => []),
   readConfigMapValue: vi.fn(),
   copyConfigMapValue: vi.fn(),
@@ -38,6 +38,7 @@ import { toasts } from "#lib/stores/toasts.svelte.ts";
 import { installLocalStorageMock } from "#lib/stores/storage-mock.ts";
 import * as tauri from "#lib/tauri.ts";
 import type { ConfigMapInfo, CopyFormat, RevealedSecretValue } from "#lib/tauri.ts";
+import { scoped } from "#lib/stores/scoped-mock.ts";
 
 /** Values the backend holds; only the one asked for may reach the DOM. */
 const VALUES: Record<string, string> = {
@@ -83,7 +84,7 @@ function deferred<T>() {
 
 const read = () => vi.mocked(tauri.readConfigMapValue);
 const copy = () => vi.mocked(tauri.copyConfigMapValue);
-const serve = (rows: ConfigMapInfo[]) => vi.mocked(tauri.listConfigMaps).mockResolvedValueOnce(rows);
+const serve = (rows: ConfigMapInfo[]) => vi.mocked(tauri.listConfigMaps).mockResolvedValueOnce(scoped(rows));
 
 async function renderView(rows: ConfigMapInfo[] = [appConfig(), caBundle, empty]) {
   serve(rows);
@@ -125,7 +126,7 @@ async function switchTo(cluster: string, rows: ConfigMapInfo[]) {
 
 beforeEach(() => {
   installLocalStorageMock();
-  vi.mocked(tauri.listConfigMaps).mockReset().mockResolvedValue([]);
+  vi.mocked(tauri.listConfigMaps).mockReset().mockResolvedValue(scoped([]));
   read().mockReset();
   read().mockImplementation(async (_kc, _ns, _name, key) => ({ value: VALUES[key], resource_version: "77" }));
   copy().mockReset();
@@ -135,7 +136,7 @@ beforeEach(() => {
   app.kubeconfigPath = "/home/u/.kube/config";
   app.connecting = null;
   toasts.items = [];
-  app.namespace = null;
+  app.namespaces = null;
   resources.clear();
   lists.resetSession();
   lists.groupByNamespace = false;
@@ -263,7 +264,7 @@ describe("ConfigMapsView (#668)", () => {
     await fireEvent.click(show("FEATURE_FLAGS"));
 
     serve([appConfig()]);
-    app.namespace = "shop";
+    app.namespaces = ["shop"];
     await vi.waitFor(() => expect(vi.mocked(tauri.listConfigMaps)).toHaveBeenCalledTimes(2));
     late.resolve({ value: VALUES.FEATURE_FLAGS, resource_version: "77" });
     await new Promise((r) => setTimeout(r, 0));

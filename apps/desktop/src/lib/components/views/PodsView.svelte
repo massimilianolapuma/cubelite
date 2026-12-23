@@ -55,7 +55,7 @@
 	// it loads or fails, the pod may still be there.
 	$effect(() => {
 		const sel = app.selectedPod;
-		if (!sel || !resources.mainLoaded || resources.listError('pods') !== null) return;
+		if (!sel || !resources.listCovers('pods', sel.namespace)) return;
 		if (!resources.pods.some((p) => p.namespace === sel.namespace && p.name === sel.name)) app.selectedPod = null;
 	});
 
@@ -73,7 +73,8 @@
 	onRowClick={(pod) => (app.selectedPod = pod)}
 	onLogs={(pod) => void logPanel.openFor({ namespace: pod.namespace, name: pod.name })}
 	loaded={resources.mainLoaded}
-	error={resources.listError('pods')}
+	error={resources.listFailure('pods')}
+	missing={resources.listMissing('pods')}
 	busy={resources.loading}
 	onRetry={() => void resources.load()}
 	onClearFilter={() => (app.podFilter = '')}

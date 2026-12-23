@@ -4,7 +4,9 @@
  * decision for every list, so a load in flight never reads as "nothing here"
  * and a failed load never reads as an empty list.
  */
+import { joined, single, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import { isForbiddenError } from "#lib/overview-summary.ts";
+import type { ListFailure } from "#lib/scoped-list.ts";
 
 export type ListState =
   | { kind: "ready" }
@@ -19,16 +21,18 @@ export type ListState =
 export type ListInput = {
   /** Row noun, e.g. ['pod', 'pods']. */
   nouns: readonly [singular: string, plural: string];
-  /** Selected namespace; null = all namespaces. */
-  namespace: string | null;
+  /** The namespaces the list is for; null = all. */
+  namespaces: NamespaceSelection;
   /** false for cluster-scoped kinds: the namespace does not apply. */
   namespaced?: boolean;
-  /** The app fell back to `namespace` and its pods are refused too (#764). */
+  /** The app fell back to the namespace shown and its pods are refused too (#764). */
   landed?: boolean;
-  /** A load for the current cluster and namespace has finished. */
+  /** A load for the current cluster and namespaces has finished. */
   loaded: boolean;
-  /** Message of the last failed load, if the last load failed. */
-  error: string | null;
+  /** Why the last load failed, if it did; of a bare message the text says whether it is a refusal. */
+  error: ListFailure | string | null;
+  /** The namespaces `total` lacks: they did not answer (#704). */
+  missing?: readonly { namespace: string }[];
   /** The cluster does not serve this kind. */
   unavailable?: boolean;
   /** Rows before the list's own filters. */
@@ -52,35 +56,56 @@ export const NEEDS_NAMESPACE_LIST =
   "Deployments of all namespaces need the namespace list, which you are not allowed to read.";
 
 /** "You are not allowed to list pods in payments." */
-export function forbiddenTitle(plural: string, namespace: string | null, namespaced = true): string {
-  return `You are not allowed to list ${plural} ${scope({ namespace, namespaced })}.`;
+export function forbiddenTitle(plural: string, namespaces: NamespaceSelection, namespaced = true): string {
+  return `You are not allowed to list ${plural} ${scope({ namespaces, namespaced })}.`;
 }
 
-function scope(input: Pick<ListInput, "namespace" | "namespaced">): string {
-  if (input.namespaced === false) return "in this cluster";
-  return input.namespace === null ? "in any namespace" : `in ${input.namespace}`;
+/** Up to this many namespaces are named; more are counted. */
+const NAMESPACES_NAMED = 3;
+
+function scope({ namespaces, namespaced }: Pick<ListInput, "namespaces" | "namespaced">): string {
+  if (namespaced === false) return "in this cluster";
+  if (namespaces === null) return "in any namespace";
+  return namespaces.length <= NAMESPACES_NAMED
+    ? `in ${joined(namespaces, "or")}`
+    : `in the ${namespaces.length} selected namespaces`;
+}
+
+const SOME_MISSING = "The namespaces not shown may have some.";
+
+/** Where a list without `missing` was read. */
+function answeredScope(namespaces: NamespaceSelection, missing: readonly { namespace: string }[]): string {
+  if (namespaces === null) return "in the other namespaces";
+  const answered = namespaces.filter((name) => !missing.some((m) => m.namespace === name));
+  return answered.length <= NAMESPACES_NAMED
+    ? `in ${joined(answered, "or")}`
+    : `in the other ${answered.length} selected namespaces`;
 }
 
 export function listState(input: ListInput): ListState {
   const plural = input.nouns[1];
   if (input.unavailable) return { kind: "unavailable" };
-  if (input.error === NEEDS_NAMESPACE_LIST) return { kind: "forbidden", title: input.error, hint: CHOOSE_NAMESPACE };
   if (input.error !== null) {
-    if (!isForbiddenError(input.error)) {
-      return { kind: "error", title: `Could not load ${plural}`, message: input.error };
-    }
-    const title = forbiddenTitle(plural, input.namespace, input.namespaced);
-    const elsewhere = input.namespaced !== false && (input.namespace === null || input.landed === true);
+    const { message, forbidden } =
+      typeof input.error === "string" ? { message: input.error, forbidden: isForbiddenError(input.error) } : input.error;
+    if (message === NEEDS_NAMESPACE_LIST) return { kind: "forbidden", title: message, hint: CHOOSE_NAMESPACE };
+    if (!forbidden) return { kind: "error", title: `Could not load ${plural}`, message };
+    const title = forbiddenTitle(plural, input.namespaces, input.namespaced);
+    const elsewhere = input.namespaced !== false && (input.namespaces === null || input.landed === true);
     return elsewhere ? { kind: "forbidden", title, hint: CHOOSE_NAMESPACE } : { kind: "forbidden", title };
   }
   if (!input.loaded) return { kind: "loading" };
+  if (input.total === 0 && input.missing?.length) {
+    return { kind: "empty", title: `No ${plural} ${answeredScope(input.namespaces, input.missing)}`, hint: SOME_MISSING };
+  }
   if (input.total === 0) {
-    const elsewhere = input.namespaced !== false && input.namespace !== null;
+    const elsewhere = input.namespaced !== false && input.namespaces !== null;
+    const change = single(input.namespaces) === null ? "namespaces" : "namespace";
     return {
       kind: "empty",
       title: `No ${plural} ${scope(input)}`,
       hint: elsewhere
-        ? "Other namespaces may have some: change the namespace in the top bar."
+        ? `Other namespaces may have some: change the ${change} in the top bar.`
         : "They show up here as soon as one exists.",
     };
   }

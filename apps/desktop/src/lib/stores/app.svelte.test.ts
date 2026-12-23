@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { flushSync } from "svelte";
 import { app, isView, VIEWS, type UnsavedEdit } from "./app.svelte";
+import { lists } from "./lists.svelte";
 import type { PodInfo } from "#lib/tauri.ts";
 
 const pod: PodInfo = {
@@ -20,7 +22,7 @@ const pod: PodInfo = {
 
 beforeEach(() => {
   app.view = "dashboard";
-  app.namespace = null;
+  app.namespaces = null;
   app.selectedPod = null;
   app.selectedDeployment = null;
   app.podFilter = "";
@@ -42,11 +44,11 @@ describe("navigate", () => {
 describe("resetForClusterSwitch", () => {
   it("resets namespace, selections and filters", () => {
     app.view = "pods";
-    app.namespace = "kube-system";
+    app.namespaces = ["kube-system"];
     app.selectedPod = pod;
     app.podFilter = "api";
     app.resetForClusterSwitch();
-    expect(app.namespace).toBeNull();
+    expect(app.namespaces).toBeNull();
     expect(app.selectedPod).toBeNull();
     expect(app.podFilter).toBe("");
     expect(app.view).toBe("pods");
@@ -339,5 +341,81 @@ describe("unsaved edits in Preferences", () => {
     untrack = null;
     app.preferencesOpen = true;
     expect(app.closePreferences()).toBe(true);
+  });
+});
+
+describe("the namespace selection (#704)", () => {
+  it("is kept sorted, each name once, and its key follows it", () => {
+    app.selectNamespaces(["shop-web", "shop-api", "shop-web"]);
+    expect(app.namespaces).toEqual(["shop-api", "shop-web"]);
+    expect(app.namespaceKey).toBe("shop-api,shop-web");
+    app.selectNamespaces(null);
+    expect(app.namespaceKey).toBe("*");
+  });
+
+  it("is never empty: without its last namespace it is all of them", () => {
+    app.selectNamespaces(["shop-api"]);
+    app.selectNamespaces([]);
+    expect(app.namespaces).toBeNull();
+  });
+
+  it("is never more than one command takes: too many are refused, and what was shown stays", () => {
+    const names = (n: number) => Array.from({ length: n }, (_, i) => `ns-${i}`);
+    expect(app.selectNamespaces(["shop-api"])).toBe(true);
+    app.openingNamespace = "team";
+    app.fellBackTo = "team";
+    expect(app.selectNamespaces(names(201))).toBe(false);
+    expect(app.namespaces).toEqual(["shop-api"]);
+    // No choice was made: what waits for one still does.
+    expect([app.openingNamespace, app.fellBackTo]).toEqual(["team", "team"]);
+    // Nor past the method.
+    app.namespaces = names(201);
+    expect(app.namespaces).toEqual(["shop-api"]);
+
+    // Counted as they are kept: once each, and names only.
+    expect(app.selectNamespaces([...names(200), ...names(200), "*"])).toBe(true);
+    expect(app.namespaces).toHaveLength(200);
+  });
+
+  it("the same set again runs nothing that reads it; another set does", () => {
+    app.namespaces = ["a", "b"];
+    let runs = 0;
+    const stop = $effect.root(() => {
+      $effect(() => {
+        void app.namespaces;
+        runs++;
+      });
+    });
+    flushSync();
+    expect(runs).toBe(1);
+    app.namespaces = ["b", "a"];
+    flushSync();
+    expect(runs).toBe(1);
+    app.namespaces = ["a"];
+    flushSync();
+    expect(runs).toBe(2);
+    stop();
+  });
+
+  it("lists are grouped while more than one namespace can show", () => {
+    lists.groupByNamespace = true;
+    expect(app.groupedLists).toBe(true);
+    app.namespaces = ["a", "b"];
+    expect(app.groupedLists).toBe(true);
+    app.namespaces = ["a"];
+    expect(app.groupedLists).toBe(false);
+    lists.groupByNamespace = false;
+    app.namespaces = null;
+    expect(app.groupedLists).toBe(false);
+  });
+
+  it("a set survives a switch that is cancelled", () => {
+    app.namespaces = ["a", "b"];
+    const session = app.clusterSession();
+    app.resetForClusterSwitch();
+    expect(app.namespaces).toBeNull();
+    app.restoreClusterSession(session);
+    expect(app.namespaces).toEqual(["a", "b"]);
+    expect(app.namespaceKey).toBe("a,b");
   });
 });

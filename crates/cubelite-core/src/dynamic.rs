@@ -382,8 +382,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// [`KubeconfigError::ClientError`] when the API server refuses (a 403
-    /// keeps its status in the message) or answers something not a Table.
+    /// [`KubeconfigError::Api`] when the API server refuses (a 403 keeps its
+    /// code), [`KubeconfigError::ClientError`] when it cannot be reached or
+    /// answers something not a Table.
     pub async fn list_table(
         &self,
         resource: &ResourceRef,
@@ -402,7 +403,11 @@ impl KubeClient {
                 .header(http::header::ACCEPT, TABLE_ACCEPT)
                 .body(Vec::new())
                 .map_err(client_error)?;
-            let page: TablePage = self.client().request(request).await.map_err(client_error)?;
+            let page: TablePage = self
+                .client()
+                .request(request)
+                .await
+                .map_err(crate::error::api_error)?;
             if page.kind != "Table" {
                 return Err(client_error(format!(
                     "the API server answered {} instead of a Table for {path}",

@@ -12,13 +12,13 @@ vi.mock("#lib/tauri.ts", () => ({
   listNamespaces: vi.fn(),
   listDeployments: vi.fn(),
   listEvents: vi.fn(),
-  listPodMetrics: vi.fn(async () => []),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
-  listServices: vi.fn(async () => []),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
-  listHelmReleases: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
   listNodes: vi.fn(async () => []),
   watchResources: vi.fn(async () => "w"),
   unwatchResources: vi.fn(async () => undefined),
@@ -27,7 +27,7 @@ vi.mock("#lib/tauri.ts", () => ({
   unwatchKubeconfig: vi.fn(async () => undefined),
   integrationsDetect: vi.fn(async () => null),
   discoverResourceKinds: vi.fn(async () => []),
-  listResourceTable: vi.fn(async () => ({ columns: [], rows: [] })),
+  listResourceTable: vi.fn(async () => ({ columns: [], failed: [], items: [] })),
 }));
 vi.mock("./cluster-settings.svelte", () => ({
   clusterSettings: { load: vi.fn(async () => undefined), lockReason: vi.fn(() => null) },
@@ -46,7 +46,9 @@ import {
   type DeploymentInfo,
   type EventInfo,
   type PodInfo,
+  type ScopedList,
 } from "#lib/tauri.ts";
+import type { NamespaceSelection } from "#lib/namespace-scope.ts";
 import { NEEDS_NAMESPACE_LIST } from "#lib/list-state.ts";
 import { app } from "./app.svelte";
 import { clusters } from "./clusters.svelte";
@@ -56,6 +58,7 @@ import { resources } from "./resources.svelte";
 import { settings } from "./settings.svelte";
 import { installLocalStorageMock } from "./storage-mock";
 import { toasts } from "./toasts.svelte";
+import { scoped } from "./scoped-mock";
 
 const kc = "/home/u/.kube/config";
 
@@ -103,10 +106,23 @@ const reachable = {
 /** The namespaces the user may list, by context; a context missing here allows everything. */
 let allowed: Record<string, string[]>;
 
-function answer<T>(what: string, cluster: string | undefined, ns: string | undefined, rows: () => T[]): Promise<T[]> {
+/** As the backend: all namespaces reject, a set answers with who refused. */
+async function answer<T>(
+  what: string,
+  cluster: string | undefined,
+  selection: NamespaceSelection,
+  rows: (namespace: string) => T[],
+): Promise<ScopedList<T>> {
   const mine = allowed[cluster ?? ""];
-  if (mine && (ns === undefined || !mine.includes(ns))) return Promise.reject(forbidden(what));
-  return Promise.resolve(rows());
+  if (selection === null) {
+    if (mine) throw forbidden(what);
+    return scoped(rows("any"));
+  }
+  const refuses = (ns: string) => mine !== undefined && !mine.includes(ns);
+  return scoped(
+    selection.filter((ns) => !refuses(ns)).flatMap(rows),
+    selection.filter(refuses).map((namespace) => ({ namespace, message: forbidden(what), forbidden: true })),
+  );
 }
 
 const toastTexts = () => toasts.items.map((t) => t.message);
@@ -114,7 +130,7 @@ const podCalls = (cluster: string) =>
   vi
     .mocked(listPods)
     .mock.calls.filter(([, , c]) => c === cluster)
-    .map(([, ns]) => ns ?? null);
+    .map(([, ns]) => ns);
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -136,11 +152,11 @@ beforeEach(async () => {
   vi.clearAllMocks();
   allowed = {};
   vi.mocked(probeCluster).mockReset().mockResolvedValue(reachable);
-  vi.mocked(listPods).mockReset().mockImplementation((_kc, ns, c) => answer("pods", c, ns, () => [pod(`${c}-pod`, ns ?? "any")]));
+  vi.mocked(listPods).mockReset().mockImplementation((_kc, ns, c) => answer("pods", c, ns, (name) => [pod(`${c}-pod`, name)]));
   vi.mocked(listEvents).mockReset().mockImplementation((_kc, ns, c) => answer("events", c, ns, () => []));
   vi.mocked(listDeployments).mockReset().mockImplementation((_kc, ns, c) => answer("deployments", c, ns, () => []));
-  vi.mocked(listNamespaces).mockReset().mockImplementation((_kc, c) =>
-    answer("namespaces", c, undefined, () => [{ name: `${c}-ns`, phase: "Active" }]),
+  vi.mocked(listNamespaces).mockReset().mockImplementation(async (_kc, c) =>
+    (await answer("namespaces", c, null, () => [{ name: `${c}-ns`, phase: "Active" }])).items,
   );
   app.kubeconfigPath = kc;
   app.activeCluster = "prod";
@@ -165,14 +181,14 @@ describe("a refusal is an answer of the cluster (#764)", () => {
   });
 
   it("403 on the namespaces, with a permitted one selected: the lists load", async () => {
-    app.selectNamespace("team-a");
+    app.selectNamespaces(["team-a"]);
     vi.mocked(listNamespaces).mockRejectedValue(forbidden("namespaces"));
     expect(await resources.load()).toBe(true);
     expect(resources.error).toBeNull();
     expect(resources.pods).toHaveLength(1);
     expect(resources.namespacesForbidden).toBe(true);
     // What follows an answered load runs: metrics, for one.
-    expect(listPodMetrics).toHaveBeenCalledWith(kc, "team-a", "prod");
+    expect(listPodMetrics).toHaveBeenCalledWith(kc, ["team-a"], "prod");
   });
 
   it("403 on both: the cluster answered", async () => {
@@ -194,7 +210,7 @@ describe("a refusal is an answer of the cluster (#764)", () => {
   });
 
   it("a namespace list read again is no longer refused; a cleared store is not either", async () => {
-    app.selectNamespace("team-a");
+    app.selectNamespaces(["team-a"]);
     vi.mocked(listNamespaces).mockRejectedValueOnce(forbidden("namespaces"));
     await resources.load();
     expect(resources.namespacesForbidden).toBe(true);
@@ -207,15 +223,15 @@ describe("a refusal is an answer of the cluster (#764)", () => {
   });
 
   it("a refused list keeps no rows of the namespace shown before: not in the counts, not in the warnings", async () => {
-    app.selectNamespace("team-a");
+    app.selectNamespaces(["team-a"]);
     const warning = { event_type: "Warning", namespace: "team-a", object: "pod/x", count: 1 } as unknown as EventInfo;
-    vi.mocked(listEvents).mockResolvedValueOnce([warning]);
+    vi.mocked(listEvents).mockResolvedValueOnce(scoped([warning]));
     await resources.load();
     expect(countFor("pods")?.value).toBe(1);
     expect(resources.warningEvents).toHaveLength(1);
 
     allowed = { prod: ["team-a"] };
-    app.selectNamespace(null);
+    app.selectNamespaces(null);
     await resources.load();
     expect(resources.pods).toEqual([]);
     expect(resources.warningEvents).toEqual([]);
@@ -225,11 +241,12 @@ describe("a refusal is an answer of the cluster (#764)", () => {
     expect(countFor("events")).toBeNull();
   });
 
-  it("All with the pods allowed and the namespaces refused: no deployment is asked for, and nobody is said to refuse them", async () => {
+  it("All with the deployments and the namespaces refused: they need the list, and nobody is said to refuse each", async () => {
     vi.mocked(listNamespaces).mockRejectedValue(forbidden("namespaces"));
+    vi.mocked(listDeployments).mockRejectedValue(forbidden("deployments"));
     resources.deployments = [{ name: "old" } as unknown as DeploymentInfo];
     expect(await resources.load()).toBe(true);
-    expect(listDeployments).not.toHaveBeenCalled();
+    expect(vi.mocked(listDeployments).mock.calls).toEqual([[kc, null, "prod"]]);
     expect(resources.pods).toHaveLength(1);
     expect(resources.listError("deployments")).toBe(NEEDS_NAMESPACE_LIST);
     // Not known, so neither rows nor a count: the sidebar and the Overview tile read these.
@@ -238,12 +255,20 @@ describe("a refusal is an answer of the cluster (#764)", () => {
     expect(countFor("deployments")).toBeNull();
   });
 
+  it("All with only the namespaces refused: the deployments are there, in one request", async () => {
+    vi.mocked(listNamespaces).mockRejectedValue(forbidden("namespaces"));
+    vi.mocked(listDeployments).mockResolvedValue(scoped([{ name: "web", namespace: "x" } as DeploymentInfo]));
+    expect(await resources.load()).toBe(true);
+    expect(listDeployments).toHaveBeenCalledTimes(1);
+    expect(countFor("deployments")?.value).toBe(1);
+  });
+
   it("a late answer for a cluster no longer active is dropped, its namespaces with it", async () => {
-    const late = deferred<never[]>();
+    const late = deferred<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockReturnValueOnce(late.promise);
     const loading = resources.load();
     app.activeCluster = "lab";
-    late.resolve([]);
+    late.resolve(scoped([]));
     await loading;
     expect(resources.namespaces).toEqual([]);
     expect(resources.mainLoaded).toBe(false);
@@ -283,14 +308,14 @@ describe("All namespaces refused at connect (#764)", () => {
   it("a switch falls back to the context's namespace, says so once and watches only it", async () => {
     await clusters.switchCluster("scoped");
     expect(clusters.connectionState).toBe("connected");
-    expect(app.namespace).toBe("team-a");
+    expect(app.namespaces).toEqual(["team-a"]);
     expect(app.fellBackTo).toBe("team-a");
-    expect(podCalls("scoped")).toEqual([null, "team-a"]);
+    expect(podCalls("scoped")).toEqual([null, ["team-a"]]);
     expect(resources.pods.map((p) => p.namespace)).toEqual(["team-a"]);
     expect(toastTexts()).toEqual([NOTICE]);
     expect(vi.mocked(watchResources).mock.calls.map(([, kind, ns]) => [kind, ns])).toEqual([
-      ["pod", "team-a"],
-      ["deployment", "team-a"],
+      ["pod", ["team-a"]],
+      ["deployment", ["team-a"]],
     ]);
     expect(namespaceAccess.allRefused("scoped")).toBe(true);
     expect(resources.loading).toBe(false);
@@ -299,7 +324,7 @@ describe("All namespaces refused at connect (#764)", () => {
   it("the app's first connect falls back too", async () => {
     await clusters.connectFirst("scoped");
     expect(app.activeCluster).toBe("scoped");
-    expect(app.namespace).toBe("team-a");
+    expect(app.namespaces).toEqual(["team-a"]);
     expect(clusters.connectionState).toBe("connected");
     expect(toastTexts()).toEqual([NOTICE]);
   });
@@ -313,36 +338,36 @@ describe("All namespaces refused at connect (#764)", () => {
 
   it("a cluster that lists everything stays on All, also when it refuses later", async () => {
     await clusters.switchCluster("lab");
-    expect(app.namespace).toBeNull();
+    expect(app.namespaces).toBeNull();
     allowed = { lab: ["lab-ns"] };
     await resources.load();
     await clusters.retry();
-    expect(app.namespace).toBeNull();
+    expect(app.namespaces).toBeNull();
     expect(app.fellBackTo).toBeNull();
     expect(toasts.items).toEqual([]);
   });
 
   it("an explicit All is respected by the refresh and by Reconnect, and takes the notice away", async () => {
     await clusters.switchCluster("scoped");
-    app.selectNamespace(null);
+    app.selectNamespaces(null);
     expect(app.fellBackTo).toBeNull();
     await resources.load();
     await clusters.retry();
-    expect(app.namespace).toBeNull();
+    expect(app.namespaces).toBeNull();
     expect(clusters.connectionState).toBe("connected");
     expect(resources.listError("pods")).toContain("forbidden");
     expect(toastTexts()).toEqual([NOTICE]);
   });
 
   it("All chosen while the first load runs is a choice: no fallback", async () => {
-    const first = deferred<never[]>();
+    const first = deferred<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockReturnValueOnce(first.promise);
     const switching = clusters.switchCluster("scoped");
     await vi.waitFor(() => expect(listPods).toHaveBeenCalled());
-    app.selectNamespace(null);
+    app.selectNamespaces(null);
     first.reject(forbidden("pods"));
     await switching;
-    expect(app.namespace).toBeNull();
+    expect(app.namespaces).toBeNull();
     expect(toasts.items).toEqual([]);
   });
 
@@ -350,7 +375,7 @@ describe("All namespaces refused at connect (#764)", () => {
     await clusters.switchCluster("scoped");
     await resources.load();
     await clusters.retry();
-    expect(app.namespace).toBe("team-a");
+    expect(app.namespaces).toEqual(["team-a"]);
     expect(app.fellBackTo).toBe("team-a");
     expect(toasts.items).toHaveLength(1);
   });
@@ -359,9 +384,9 @@ describe("All namespaces refused at connect (#764)", () => {
     allowed = { scoped: [] };
     clusters.contexts = [context("prod", "default"), context("scoped", "default")];
     await clusters.switchCluster("scoped");
-    expect(podCalls("scoped")).toEqual([null, "default"]);
+    expect(podCalls("scoped")).toEqual([null, ["default"]]);
     expect(clusters.connectionState).toBe("connected");
-    expect(app.namespace).toBe("default");
+    expect(app.namespaces).toEqual(["default"]);
     expect(resources.listRefused("pods")).toBe(true);
     expect(toastTexts()).toEqual([
       "You are not allowed to list pods in every namespace of scoped, nor in default, the namespace kubectl uses for this context.",
@@ -373,7 +398,7 @@ describe("All namespaces refused at connect (#764)", () => {
     await clusters.switchCluster("scoped");
     expect(podCalls("scoped")).toEqual([null]);
     expect(clusters.connectionState).toBe("connected");
-    expect([app.namespace, app.fellBackTo]).toEqual([null, null]);
+    expect([app.namespaces, app.fellBackTo]).toEqual([null, null]);
     expect(resources.listRefused("pods")).toBe(true);
     expect(toasts.items).toEqual([]);
   });
@@ -381,14 +406,14 @@ describe("All namespaces refused at connect (#764)", () => {
   it("superseded by a cluster that falls back to a namespace of the same name: one toast, its own", async () => {
     allowed = { scoped: ["team-a"], twin: ["team-a"] };
     clusters.contexts = [...clusters.contexts, context("twin", "team-a")];
-    const late = deferred<PodInfo[]>();
+    const late = deferred<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockImplementation((_kc, ns, c) =>
-      c === "scoped" && ns === "team-a" ? late.promise : answer("pods", c, ns, () => []),
+      c === "scoped" && ns?.[0] === "team-a" ? late.promise : answer("pods", c, ns, () => []),
     );
     const first = clusters.switchCluster("scoped");
     await vi.waitFor(() => expect(app.fellBackTo).toBe("team-a"));
     await clusters.switchCluster("twin");
-    late.resolve([]);
+    late.resolve(scoped([]));
     await first;
     expect(toastTexts()).toEqual([NOTICE.replace("scoped", "twin")]);
   });
@@ -399,7 +424,7 @@ describe("All namespaces refused at connect (#764)", () => {
     expect(clusters.connectionState).toBe("unreachable");
     await clusters.retry();
     expect(clusters.connectionState).toBe("connected");
-    expect(app.namespace).toBe("team-a");
+    expect(app.namespaces).toEqual(["team-a"]);
   });
 
   it("a transport failure beside the refusal lands unreachable, without a fallback", async () => {
@@ -407,23 +432,23 @@ describe("All namespaces refused at connect (#764)", () => {
     await clusters.switchCluster("scoped");
     expect(clusters.connectionState).toBe("unreachable");
     expect(clusters.unreachableReason).toBe(TIMEOUT);
-    expect(app.namespace).toBeNull();
+    expect(app.namespaces).toBeNull();
   });
 
   it("cancelled during the fallback's load: the old cluster is back as it was, no notice left", async () => {
     await clusters.switchCluster("lab");
-    app.selectNamespace("team-x");
-    const second = deferred<PodInfo[]>();
+    app.selectNamespaces(["team-x"]);
+    const second = deferred<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockImplementation((_kc, ns, c) =>
-      c === "scoped" && ns === "team-a" ? second.promise : answer("pods", c, ns, () => []),
+      c === "scoped" && ns?.[0] === "team-a" ? second.promise : answer("pods", c, ns, () => []),
     );
     const switching = clusters.switchCluster("scoped");
     await vi.waitFor(() => expect(app.fellBackTo).toBe("team-a"));
     await clusters.cancelSwitch();
-    second.resolve([]);
+    second.resolve(scoped([]));
     await switching;
     expect(app.activeCluster).toBe("lab");
-    expect(app.namespace).toBe("team-x");
+    expect(app.namespaces).toEqual(["team-x"]);
     expect(app.fellBackTo).toBeNull();
     expect(toasts.items).toEqual([]);
   });
@@ -439,16 +464,16 @@ describe("All namespaces refused at connect (#764)", () => {
       await clusters.cancelSwitch();
     };
     await cancelSwitchToLab();
-    expect([app.activeCluster, app.namespace, app.fellBackTo]).toEqual(["scoped", "team-a", "team-a"]);
-    app.selectNamespace(null);
+    expect([app.activeCluster, app.namespaces, app.fellBackTo]).toEqual(["scoped", ["team-a"], "team-a"]);
+    app.selectNamespaces(null);
     await cancelSwitchToLab();
-    expect([app.activeCluster, app.namespace, app.fellBackTo]).toEqual(["scoped", null, null]);
+    expect([app.activeCluster, app.namespaces, app.fellBackTo]).toEqual(["scoped", null, null]);
     expect(said).toHaveBeenCalledTimes(1);
     said.mockRestore();
   });
 
   it("superseded by another switch: the refusal answering late changes nothing there", async () => {
-    const late = deferred<never[]>();
+    const late = deferred<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockImplementation((_kc, ns, c) =>
       c === "scoped" ? late.promise : answer("pods", c, ns, () => []),
     );
@@ -458,7 +483,7 @@ describe("All namespaces refused at connect (#764)", () => {
     late.reject(forbidden("pods"));
     await Promise.all([first, second]);
     expect(app.activeCluster).toBe("lab");
-    expect(app.namespace).toBeNull();
+    expect(app.namespaces).toBeNull();
     expect(app.fellBackTo).toBeNull();
     expect(toasts.items).toEqual([]);
     expect(resources.namespaces.map((n) => n.name)).toEqual(["lab-ns"]);
@@ -466,7 +491,7 @@ describe("All namespaces refused at connect (#764)", () => {
 
   it("a Retry overtaken by a switch leaves the new cluster's state and watches alone", async () => {
     app.activeCluster = "scoped";
-    const late = deferred<never[]>();
+    const late = deferred<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockReturnValueOnce(late.promise);
     const retrying = clusters.retry();
     vi.mocked(probeCluster).mockReturnValueOnce(new Promise(() => {}));
@@ -482,20 +507,20 @@ describe("All namespaces refused at connect (#764)", () => {
   it("a refresh that overtakes the connect's load falls back, and moves watches already started on All", async () => {
     // As when the timer fires during a slow first load: the overtaken load
     // returns first and the connect goes on to start its watches on All.
-    const overtaken = deferred<never[]>();
-    const refresh = deferred<never[]>();
+    const overtaken = deferred<ScopedList<PodInfo>>();
+    const refresh = deferred<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockReturnValueOnce(overtaken.promise).mockReturnValueOnce(refresh.promise);
     const switching = clusters.switchCluster("scoped");
     await vi.waitFor(() => expect(podCalls("scoped")).toHaveLength(1));
     const timer = resources.load();
     overtaken.reject(forbidden("pods"));
     await switching;
-    expect(vi.mocked(watchResources).mock.calls.at(-1)?.[2]).toBeUndefined();
+    expect(vi.mocked(watchResources).mock.calls.at(-1)?.[2]).toBeNull();
     vi.mocked(watchResources).mockClear();
     refresh.reject(forbidden("pods"));
     await timer;
-    expect(app.namespace).toBe("team-a");
-    await vi.waitFor(() => expect(vi.mocked(watchResources).mock.calls.map(([, , ns]) => ns)).toEqual(["team-a", "team-a"]));
+    expect(app.namespaces).toEqual(["team-a"]);
+    await vi.waitFor(() => expect(vi.mocked(watchResources).mock.calls.map(([, , ns]) => ns)).toEqual([["team-a"], ["team-a"]]));
   });
 });
 

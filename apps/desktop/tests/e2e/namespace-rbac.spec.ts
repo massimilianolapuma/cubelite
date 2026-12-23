@@ -60,9 +60,9 @@ test("All refused at connect: not unreachable, the context's namespace shown and
   await expect(page.getByText("web-b", { exact: true })).toHaveCount(0);
   await expect(notice(page)).toHaveText(FELL_BACK);
   const watched = await page.evaluate(() =>
-    (window as unknown as Calls).__calls.filter((c) => c.cmd === "watch_resources").map((c) => c.args.namespace),
+    (window as unknown as Calls).__calls.filter((c) => c.cmd === "watch_resources").map((c) => c.args.namespaces),
   );
-  expect(watched).toEqual(["team-a", "team-a"]);
+  expect(watched).toEqual([["team-a"], ["team-a"]]);
 });
 
 test("without the namespace list, by keyboard alone: a typed name is shown and kept in the menu", async ({ page }) => {

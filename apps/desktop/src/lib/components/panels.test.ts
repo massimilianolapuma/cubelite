@@ -4,15 +4,15 @@ import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 
 vi.mock("#lib/tauri.ts", () => ({
-  listPods: vi.fn(async () => []),
+  listPods: vi.fn(async () => ({ items: [], failed: [] })),
   listNamespaces: vi.fn(async () => []),
-  listDeployments: vi.fn(async () => []),
-  listEvents: vi.fn(async () => []),
+  listDeployments: vi.fn(async () => ({ items: [], failed: [] })),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
   deletePod: vi.fn(async () => undefined),
   restartDeployment: vi.fn(async () => undefined),
   scaleDeployment: vi.fn(async () => undefined),
-  listPodMetrics: vi.fn(async () => []),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   resourceFacts: vi.fn(() => new Promise(() => {})),
   evaluateResources: vi.fn(),
   applyResources: vi.fn(),
@@ -36,11 +36,13 @@ import {
   listPods,
   type ContainerResourcesInfo,
   type DeploymentInfo,
+  type NamespaceFailure,
   type PodInfo,
   type PodMetricsInfo,
   type QuantityInfo,
   type TemplateContainerInfo,
 } from "#lib/tauri.ts";
+import { scoped } from "#lib/stores/scoped-mock.ts";
 
 function pod(overrides: Partial<PodInfo> = {}): PodInfo {
   return {
@@ -77,10 +79,10 @@ function dep(overrides: Partial<DeploymentInfo> = {}): DeploymentInfo {
 }
 
 /** Loads pods through the store, as the app does: a count means something only once they answered. */
-async function loadPods(pods: PodInfo[]) {
+async function loadPods(pods: PodInfo[], failed: NamespaceFailure[] = []) {
   app.kubeconfigPath = "/k";
   app.activeCluster = "prod";
-  vi.mocked(listPods).mockResolvedValue(pods);
+  vi.mocked(listPods).mockResolvedValue(scoped(pods, failed));
   await resources.load();
   app.kubeconfigPath = "";
 }
@@ -88,7 +90,7 @@ async function loadPods(pods: PodInfo[]) {
 /** Loads pods, then the metrics, through the store; an Error is metrics-server not answering. */
 async function loadWithMetrics(pods: PodInfo[], metrics: PodMetricsInfo[] | Error) {
   if (metrics instanceof Error) vi.mocked(listPodMetrics).mockRejectedValueOnce(metrics);
-  else vi.mocked(listPodMetrics).mockResolvedValueOnce(metrics);
+  else vi.mocked(listPodMetrics).mockResolvedValueOnce(scoped(metrics));
   await loadPods(pods);
   await vi.waitFor(() => expect(resources.metricsKnown).toBe(true));
 }
@@ -131,7 +133,7 @@ const tile = (label: string) => screen.getByText(label, { selector: "[data-tone]
 const terms = () => screen.getAllByRole("term").map((el) => el.textContent);
 
 beforeEach(() => {
-  app.namespace = null;
+  app.namespaces = null;
   app.kubeconfigPath = "";
   resources.clear();
 });
@@ -664,11 +666,17 @@ describe("NodeDrawer", () => {
   });
 
   it("says which namespace the pod count is for when one is selected, and an en dash without metrics", async () => {
-    app.namespace = "default";
+    app.namespaces = ["default"];
     await loadPods([]);
     render(NodeDrawer, { props: { name: "node-1", info, onClose: vi.fn() } });
     expect(tile("Pods in default")).toHaveTextContent("0");
     expect(tile("CPU")).toHaveTextContent("–");
+  });
+
+  it("says how many namespaces the pod count is for when several are selected (#704)", () => {
+    app.namespaces = ["billing", "default", "shop"];
+    render(NodeDrawer, { props: { name: "node-1", info, onClose: vi.fn() } });
+    expect(tile("Pods in 3 namespaces")).toBeInTheDocument();
   });
 
   it("shows an en dash for the pod count while the pods are not known", () => {
@@ -813,6 +821,29 @@ describe("DeploymentDrawer: the way into the resources editor (#650 §3.1, §6.2
   });
 });
 
+describe("the pods of a set, one namespace of which did not answer (#704)", () => {
+  const lost = { namespace: "default", message: "connection reset", forbidden: false };
+  beforeEach(() => {
+    resources.clear();
+    app.namespaces = ["billing", "default"];
+  });
+
+  it("a node's tile gives no number for them all", async () => {
+    await loadPods([pod({ namespace: "billing", node: "node-1" })], [lost]);
+    render(NodeDrawer, { props: { name: "node-1", info: null, onClose: vi.fn() } });
+    expect(tile("Pods in 2 namespaces")).toHaveTextContent("\u2013");
+  });
+
+  it("a deployment there has an unknown number of pods, one elsewhere its own", async () => {
+    await loadPods([], [lost]);
+    const there = render(DeploymentDrawer, { props: { deployment: dep({ namespace: "default" }), onClose: vi.fn() } });
+    expect(tile("Pods")).toHaveTextContent("\u2013");
+    there.unmount();
+    render(DeploymentDrawer, { props: { deployment: dep({ namespace: "billing" }), onClose: vi.fn() } });
+    expect(tile("Pods")).toHaveTextContent("0");
+  });
+});
+
 describe("PodDrawer: Adjust on deployment (#650 §3.1)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -823,8 +854,8 @@ describe("PodDrawer: Adjust on deployment (#650 §3.1)", () => {
   async function withDeployments(deployments: DeploymentInfo[]) {
     app.kubeconfigPath = "/k";
     app.activeCluster = "prod";
-    app.namespace = "default";
-    vi.mocked(listDeployments).mockResolvedValue(deployments);
+    app.namespaces = ["default"];
+    vi.mocked(listDeployments).mockResolvedValue(scoped(deployments));
     await resources.load();
   }
 

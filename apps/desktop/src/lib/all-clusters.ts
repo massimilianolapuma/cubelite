@@ -12,8 +12,9 @@ export type ClusterState = "connected" | "unreachable" | "unknown";
 /** Live data for the active cluster, from the resources store. */
 export interface LiveCluster {
   state: ClusterState;
-  pods: number;
-  warnings: number;
+  /** Pods, and those needing attention; null when they could not be loaded. */
+  pods: number | null;
+  warnings: number | null;
   /** Node count from capacity data; null when metrics are unavailable. */
   nodes: number | null;
   capacity: CapacityTotals | null;

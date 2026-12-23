@@ -46,7 +46,7 @@ class ListsStore {
     this.setStatus(list, toggleChip(this.pressed(list), key));
   }
 
-  /** Preference "Group by namespace"; applies only with all namespaces shown. */
+  /** Preference "Group by namespace"; applies while more than one namespace can show. */
   get groupByNamespace(): boolean {
     return this.#grouped.value;
   }

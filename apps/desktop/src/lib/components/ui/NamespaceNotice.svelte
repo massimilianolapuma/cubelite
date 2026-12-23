@@ -17,7 +17,7 @@
 		app.activeCluster !== null && app.fellBackTo !== null
 			? fallbackText(app.activeCluster, app.fellBackTo, refused)
 			: choose && refused
-				? forbiddenTitle('pods', app.namespace)
+				? forbiddenTitle('pods', app.namespaces)
 				: null
 	);
 </script>

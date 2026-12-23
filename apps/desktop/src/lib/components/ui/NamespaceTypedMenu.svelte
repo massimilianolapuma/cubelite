@@ -31,7 +31,7 @@
 	const cluster = $derived(app.activeCluster ?? '');
 	const own = $derived(clusters.contextNamespace(cluster));
 	const names = $derived(
-		offeredNamespaces({ context: own, selected: app.namespace, typed: namespaceAccess.typedOn(cluster) })
+		offeredNamespaces({ context: own, selected: app.namespaces, typed: namespaceAccess.typedOn(cluster) })
 	);
 	const match = $derived(matchNamespaces(names, text));
 	const rows = $derived<Row[]>([
@@ -52,7 +52,8 @@
 					: `Add ${match.add}. ${found}`
 	);
 
-	const isCurrent = (row: Row) => (row.kind === 'all' ? app.namespace === null : row.kind === 'namespace' && row.name === app.namespace);
+	const isCurrent = (row: Row) =>
+		row.kind === 'all' ? app.namespaces === null : row.kind === 'namespace' && (app.namespaces?.includes(row.name) ?? false);
 
 	/** The highlight starts on the row that is the text, else on the current namespace, else at the top. */
 	function start() {

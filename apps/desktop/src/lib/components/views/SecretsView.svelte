@@ -69,7 +69,7 @@
 	// values read from the old one must not stay under it (#695). Tracked here,
 	// not only through loadKind's read of the path.
 	$effect(() => {
-		void [app.namespace, app.activeCluster, app.kubeconfigPath];
+		void [app.namespaceKey, app.activeCluster, app.kubeconfigPath];
 		untrack(() => {
 			reveal.reset();
 			copies.reset();
@@ -173,7 +173,8 @@
 	tracks={['2.2fr', '1fr', '1.3fr', '0.5fr', '0.55fr', '0.65fr']}
 	accessors={{ name: (x) => x.name, namespace: (x) => x.namespace, created: (x) => x.creation_timestamp }}
 	loaded={resources.kindLoaded('secrets')}
-	error={resources.kindError('secrets')}
+	error={resources.kindFailure('secrets')}
+	missing={resources.kindMissing('secrets')}
 	busy={resources.extraLoading}
 	onRetry={() => void resources.loadKind('secrets')}
 >

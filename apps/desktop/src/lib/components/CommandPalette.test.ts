@@ -11,8 +11,8 @@ vi.mock("#lib/tauri.ts", () => ({
   deletePod: vi.fn(async () => undefined),
   restartDeployment: vi.fn(async () => undefined),
   scaleDeployment: vi.fn(async () => undefined),
-  listEvents: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
@@ -24,7 +24,7 @@ vi.mock("#lib/tauri.ts", () => ({
   openKibanaHome: vi.fn(async () => {}),
   openGrafanaHome: vi.fn(async () => {}),
   discoverResourceKinds: vi.fn(async () => []),
-  listResourceTable: vi.fn(async () => ({ columns: [], rows: [] })),
+  listResourceTable: vi.fn(async () => ({ columns: [], failed: [], items: [] })),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),

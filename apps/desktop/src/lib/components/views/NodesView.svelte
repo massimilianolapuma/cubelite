@@ -11,7 +11,7 @@
 	import { resources } from '#lib/stores/resources.svelte.ts';
 
 	$effect(() => {
-		void [app.namespace, app.activeCluster];
+		void [app.namespaceKey, app.activeCluster];
 		void resources.loadKind('nodes');
 	});
 </script>
@@ -35,7 +35,7 @@
 	chipDefs={STATUS_CHIPS.nodes}
 	chipOf={(x) => nodeStatusTone(x)}
 	loaded={resources.kindLoaded('nodes')}
-	error={resources.kindError('nodes')}
+	error={resources.kindFailure('nodes')}
 	busy={resources.extraLoading}
 	onRetry={() => void resources.loadKind('nodes')}
 	selected={(node) => app.selectedNode === node.name}

@@ -12,6 +12,7 @@ use cubelite_core::prometheus::{
     grafana_explore_url, metrics_queries, Chart, GrafanaService, MetricsRange, MetricsRequest,
     MetricsResult, PromAuth, PromEndpoint, PromError, PromTarget, Sparklines, Workload,
 };
+use cubelite_core::NamespaceScope;
 use tauri::State;
 
 use super::cache::{ConnCache, ConnKey, ServiceForwards};
@@ -192,7 +193,7 @@ pub async fn prometheus_metrics(
     result.map_err(text)
 }
 
-/// Last hour of CPU and memory per pod of `namespace` (every namespace when
+/// Last hour of CPU and memory per pod of `namespaces` (every namespace when
 /// `None`), keyed `namespace/pod` (list sparklines).
 #[tauri::command]
 pub async fn prometheus_sparklines(
@@ -200,11 +201,12 @@ pub async fn prometheus_sparklines(
     kubeconfig_path: String,
     context: String,
     endpoint: PromEndpoint,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
 ) -> Result<Sparklines, String> {
+    let scope = NamespaceScope::new(namespaces).map_err(|e| e.to_string())?;
     let key: ConnKey = (kubeconfig_path, context);
     let conn = connection(&state, &key, &endpoint).await?;
-    let result = conn.sparklines(&endpoint, namespace.as_deref()).await;
+    let result = conn.sparklines(&endpoint, &scope).await;
     if must_reconnect(&result) {
         state.connections.invalidate(&key, &conn).await;
     }

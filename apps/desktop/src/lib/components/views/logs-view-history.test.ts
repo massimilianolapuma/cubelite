@@ -9,9 +9,9 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#lib/tauri.ts")>()),
   streamLogs: vi.fn(async () => "1"),
   stopLogs: vi.fn(async () => {}),
-  listStatefulSets: vi.fn(async () => []),
-  listJobs: vi.fn(async () => []),
-  listDaemonSets: vi.fn(async () => [{ name: "node-agent", namespace: "shop" }]),
+  listStatefulSets: vi.fn(async () => ({ items: [], failed: [] })),
+  listJobs: vi.fn(async () => ({ items: [], failed: [] })),
+  listDaemonSets: vi.fn(async () => ({ items: [{ name: "node-agent", namespace: "shop" }], failed: [] })),
   elasticSearch: vi.fn(),
   elasticCloseCursor: vi.fn(async () => {}),
   openKibanaWorkload: vi.fn(async () => {}),
@@ -22,7 +22,7 @@ import { app } from "#lib/stores/app.svelte.ts";
 import { logs } from "#lib/stores/logs.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
 import { elastic } from "#lib/stores/elastic.svelte.ts";
-import { SELECTOR_HISTORY_HINT } from "#lib/log-scope.ts";
+import { NAMESPACE_HISTORY_HINT, SELECTOR_HISTORY_HINT } from "#lib/log-scope.ts";
 import {
   elasticSearch,
   openKibanaWorkload,
@@ -89,7 +89,7 @@ beforeEach(async () => {
   app.view = "logs";
   app.activeCluster = "prod";
   app.kubeconfigPath = "/k";
-  app.namespace = "shop";
+  app.namespaces = ["shop"];
   resources.pods = [pod("api-7d9f8b6c5-x7k2p"), pod("api-7d9f8b6c5-m4n5q"), pod("api-gateway-6c5d4f7b8-z9z9z")];
   resources.deployments = [deployment("api"), deployment("api-gateway")];
   elastic.setEndpoint("prod", endpoint);
@@ -166,11 +166,25 @@ describe("LogsView workload scope and history (#529)", () => {
   it("drops the scope when the namespace or the cluster changes", async () => {
     logs.scope = { namespace: "shop", workload: { kind: "deployment", name: "api" } };
     render(LogsView);
-    app.namespace = "billing";
+    app.namespaces = ["billing"];
     await waitFor(() => expect(logs.scope).toBeNull());
-    app.namespace = null;
+    app.namespaces = null;
     logs.scope = { namespace: "shop", workload: { kind: "deployment", name: "api" } };
     app.activeCluster = "staging";
+    expect(logs.scope).toBeNull();
+  });
+
+  it("with several namespaces: workloads carry theirs, history asks for one, a scope in the set holds (#704)", async () => {
+    app.namespaces = ["billing", "shop"];
+    render(LogsView);
+    expect(await screen.findByRole("option", { name: "Deployment shop/api" })).toBeInTheDocument();
+    const historySwitch = screen.getByRole("radio", { name: "History" });
+    expect(historySwitch).toBeDisabled();
+    expect(historySwitch).toHaveAttribute("title", NAMESPACE_HISTORY_HINT);
+    logs.scope = { namespace: "shop", workload: { kind: "deployment", name: "api" } };
+    expect(logs.scope).not.toBeNull();
+    await waitFor(() => expect(historySwitch).toBeEnabled());
+    app.namespaces = ["billing", "payments"];
     expect(logs.scope).toBeNull();
   });
 

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { NamespaceSelection } from "#lib/namespace-scope.ts";
 
 // --- Types matching Rust structs ---
 
@@ -457,14 +458,33 @@ export function setContext(contextName: string, kubeconfigPath?: string): Promis
   return invoke("set_context", { contextName, kubeconfigPath: kubeconfigPath ?? null });
 }
 
+/** A namespace of a chosen set that did not answer a list. */
+export type NamespaceFailure = {
+  namespace: string;
+  /** The text the list would fail with for this namespace alone. */
+  message: string;
+  /** The API server refused it (a 403). */
+  forbidden: boolean;
+};
+
+/**
+ * What a list command answers: the items of the namespaces that did, and those
+ * that did not. `failed` is always empty for all namespaces, whose failure
+ * rejects the call. A Table comes with its `columns` beside the two.
+ */
+export type ScopedList<T> = {
+  items: T[];
+  failed: NamespaceFailure[];
+};
+
 export function listPods(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<PodInfo[]> {
-  return invoke<PodInfo[]>("list_pods", {
+): Promise<ScopedList<PodInfo>> {
+  return invoke<ScopedList<PodInfo>>("list_pods", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
@@ -481,60 +501,60 @@ export function listNamespaces(
 
 export function listDeployments(
   kubeconfigPath: string,
-  namespace: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<DeploymentInfo[]> {
-  return invoke<DeploymentInfo[]>("list_deployments", {
+): Promise<ScopedList<DeploymentInfo>> {
+  return invoke<ScopedList<DeploymentInfo>>("list_deployments", {
     kubeconfigPath,
-    namespace,
+    namespaces,
     context: context ?? null,
   });
 }
 
 export function listServices(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<ServiceInfo[]> {
-  return invoke<ServiceInfo[]>("list_services", {
+): Promise<ScopedList<ServiceInfo>> {
+  return invoke<ScopedList<ServiceInfo>>("list_services", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
 
 export function listIngresses(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<IngressInfo[]> {
-  return invoke<IngressInfo[]>("list_ingresses", {
+): Promise<ScopedList<IngressInfo>> {
+  return invoke<ScopedList<IngressInfo>>("list_ingresses", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
 
 export function listConfigMaps(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<ConfigMapInfo[]> {
-  return invoke<ConfigMapInfo[]>("list_configmaps", {
+): Promise<ScopedList<ConfigMapInfo>> {
+  return invoke<ScopedList<ConfigMapInfo>>("list_configmaps", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
 
 export function listSecrets(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<SecretInfo[]> {
-  return invoke<SecretInfo[]>("list_secrets", {
+): Promise<ScopedList<SecretInfo>> {
+  return invoke<ScopedList<SecretInfo>>("list_secrets", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
@@ -649,12 +669,12 @@ export function exportSecretEnv(
 
 export function listEvents(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<EventInfo[]> {
-  return invoke<EventInfo[]>("list_events", {
+): Promise<ScopedList<EventInfo>> {
+  return invoke<ScopedList<EventInfo>>("list_events", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
@@ -806,24 +826,24 @@ export type PodLogStreamOptions = {
 
 export function listHelmReleases(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<HelmReleaseInfo[]> {
-  return invoke<HelmReleaseInfo[]>("list_helm_releases", {
+): Promise<ScopedList<HelmReleaseInfo>> {
+  return invoke<ScopedList<HelmReleaseInfo>>("list_helm_releases", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
 
 export function listPodMetrics(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<PodMetricsInfo[]> {
-  return invoke<PodMetricsInfo[]>("list_pod_metrics", {
+): Promise<ScopedList<PodMetricsInfo>> {
+  return invoke<ScopedList<PodMetricsInfo>>("list_pod_metrics", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
@@ -840,36 +860,36 @@ export function clusterCapacity(
 
 export function listJobs(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<JobInfo[]> {
-  return invoke<JobInfo[]>("list_jobs", {
+): Promise<ScopedList<JobInfo>> {
+  return invoke<ScopedList<JobInfo>>("list_jobs", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
 
 export function listCronJobs(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<CronJobInfo[]> {
-  return invoke<CronJobInfo[]>("list_cronjobs", {
+): Promise<ScopedList<CronJobInfo>> {
+  return invoke<ScopedList<CronJobInfo>>("list_cronjobs", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
 
 export function listStatefulSets(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<StatefulSetInfo[]> {
-  return invoke<StatefulSetInfo[]>("list_statefulsets", {
+): Promise<ScopedList<StatefulSetInfo>> {
+  return invoke<ScopedList<StatefulSetInfo>>("list_statefulsets", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
@@ -878,18 +898,22 @@ export function listStatefulSets(
 export type WorkloadRef = { name: string; namespace: string };
 
 /** DaemonSets by name, for the Logs view's workload picker (#529). */
-export function listDaemonSets(kubeconfigPath: string, namespace?: string, context?: string): Promise<WorkloadRef[]> {
-  return invoke<WorkloadRef[]>("list_daemonsets", { kubeconfigPath, namespace: namespace ?? null, context: context ?? null });
+export function listDaemonSets(
+  kubeconfigPath: string,
+  namespaces: NamespaceSelection,
+  context?: string,
+): Promise<ScopedList<WorkloadRef>> {
+  return invoke<ScopedList<WorkloadRef>>("list_daemonsets", { kubeconfigPath, namespaces, context: context ?? null });
 }
 
 export function listPvcs(
   kubeconfigPath: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
-): Promise<PvcInfo[]> {
-  return invoke<PvcInfo[]>("list_pvcs", {
+): Promise<ScopedList<PvcInfo>> {
+  return invoke<ScopedList<PvcInfo>>("list_pvcs", {
     kubeconfigPath,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
@@ -1410,10 +1434,9 @@ export interface TableRow {
   cells: unknown[];
 }
 
-/** A list as `kubectl get` prints it. */
-export interface ResourceTable {
+/** A list as `kubectl get` prints it: its rows are the `items`. */
+export interface ResourceTable extends ScopedList<TableRow> {
   columns: TableColumn[];
-  rows: TableRow[];
 }
 
 export function discoverResourceKinds(
@@ -1426,17 +1449,17 @@ export function discoverResourceKinds(
   });
 }
 
-/** Any kind as the API server's Table; all namespaces when `namespace` is undefined. */
+/** Any kind as the API server's Table; in the namespaces of a selection. */
 export function listResourceTable(
   kubeconfigPath: string,
   resource: ResourceRef,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
 ): Promise<ResourceTable> {
   return invoke<ResourceTable>("list_resource_table", {
     kubeconfigPath,
     resource,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
@@ -1580,16 +1603,17 @@ export function scaleDeployment(
   });
 }
 
+/** Watches a kind in the namespaces of a selection, under one id. */
 export function watchResources(
   kubeconfigPath: string,
   resourceType: string,
-  namespace?: string,
+  namespaces: NamespaceSelection,
   context?: string,
 ): Promise<string> {
   return invoke<string>("watch_resources", {
     kubeconfigPath,
     resourceType,
-    namespace: namespace ?? null,
+    namespaces,
     context: context ?? null,
   });
 }
@@ -2070,14 +2094,13 @@ export function prometheusMetrics(
   return invoke<MetricsResult>("prometheus_metrics", { kubeconfigPath, context, endpoint, request });
 }
 
-/** `namespace` null covers every namespace. */
 export function prometheusSparklines(
   kubeconfigPath: string,
   context: string,
   endpoint: PromEndpoint,
-  namespace: string | null,
+  namespaces: NamespaceSelection,
 ): Promise<Sparklines> {
-  return invoke<Sparklines>("prometheus_sparklines", { kubeconfigPath, context, endpoint, namespace });
+  return invoke<Sparklines>("prometheus_sparklines", { kubeconfigPath, context, endpoint, namespaces });
 }
 
 /** Saves credentials in the OS keychain, bound to the endpoint (`none` deletes them). */

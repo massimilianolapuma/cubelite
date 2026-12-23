@@ -82,7 +82,7 @@ async fn lists_refuse_a_crafted_namespace_without_a_request() {
         let scope = Some(ns);
         let results = [
             client.list_pods(scope).await.map(drop),
-            client.list_deployments(ns).await.map(drop),
+            client.list_deployments(scope).await.map(drop),
             client.list_services(scope).await.map(drop),
             client.list_ingresses(scope).await.map(drop),
             client.list_configmaps(scope).await.map(drop),

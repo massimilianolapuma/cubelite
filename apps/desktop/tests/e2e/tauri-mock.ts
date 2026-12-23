@@ -712,7 +712,7 @@ export const FIXTURES = {
       { name: "Node Selector", column_type: "string", format: "", description: "" },
       { name: "Age", column_type: "date", format: "", description: "" },
     ],
-    rows: [
+    items: [
       {
         name: "fluent-bit",
         namespace: "logging",
@@ -835,9 +835,14 @@ export const FIXTURES = {
    * Contexts whose user may list only some namespaces (#764): every other list,
    * the cluster-wide ones included, answers 403 as the API server does; so does
    * the namespace list unless `namespaces` is true, and the pods of all unless
-   * `allPods` is. A context not here allows all.
+   * `allPods` is. A context not here allows all. A list of a set of namespaces
+   * answers with the rows of those allowed and a failure for each other (#704).
    */
   rbac: {} as Record<string, { allowed: string[]; namespaces?: boolean; allPods?: boolean }>,
+  /** By context, namespaces that fail for a reason that is not a refusal, with that reason (#704). */
+  failing: {} as Record<string, Record<string, string>>,
+  /** Contexts that answer no list at all, with the transport error every one of them gives. */
+  dead: {} as Record<string, string>,
   podContainers: [
     {
       name: "worker",
@@ -942,6 +947,8 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
   return `
 (() => {
   const fixtures = ${fixtures};
+  // Test hook: a test changes here what later calls answer.
+  window.__mockFixtures = fixtures;
   let callbackId = 1;
   // stream_pod_log id counter + the container each id was last handed out
   // for, so tests can target the right sub-stream in merged ("all
@@ -1221,7 +1228,14 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     "list_ingresses", "list_helm_releases", "list_jobs", "list_cronjobs", "list_statefulsets", "list_pvcs",
     "list_secrets", "list_daemonsets", "list_resource_table",
   ];
+  // args.namespace is one namespace, or null for the whole cluster.
   const authorize = (cmd, args) => {
+    const listed = NAMESPACED_LISTS.includes(cmd);
+    if (fixtures.dead[args.context] && (listed || cmd === "list_namespaces" || CLUSTER_LISTS.includes(cmd))) {
+      throw fixtures.dead[args.context];
+    }
+    const failing = fixtures.failing[args.context];
+    if (listed && failing && failing[args.namespace]) throw failing[args.namespace];
     const rule = fixtures.rbac[args.context];
     if (!rule) return;
     const refuse = (what, where) => {
@@ -1230,9 +1244,46 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     };
     if (cmd === "list_namespaces" && !rule.namespaces) refuse("namespaces", "at the cluster scope");
     if (CLUSTER_LISTS.includes(cmd)) refuse("nodes", "at the cluster scope");
-    if (!NAMESPACED_LISTS.includes(cmd) || rule.allowed.includes(args.namespace)) return;
+    if (!listed || rule.allowed.includes(args.namespace)) return;
     if (cmd === "list_pods" && rule.allPods && !args.namespace) return;
     refuse(cmd.slice(5).replace("_", ""), args.namespace ? 'in the namespace "' + args.namespace + '"' : "at the cluster scope");
+  };
+
+  // The commands that take the selected namespaces, as the backend answers
+  // them (#704): all (null) rejects as a whole; a set, even of one, resolves
+  // with the items and the namespaces that failed. The real backend ignores an
+  // argument it does not know and would list everything: here the old
+  // "namespace" fails.
+  const scopedList = (cmd, args) => {
+    if ("namespace" in args || !(args.namespaces === null || Array.isArray(args.namespaces))) {
+      throw new Error(cmd + " takes namespaces, got " + JSON.stringify(args));
+    }
+    const ask = (namespace) => {
+      authorize(cmd, { ...args, namespace });
+      return responses(cmd, { ...args, namespace });
+    };
+    const table = cmd === "list_resource_table";
+    const rowsOf = (answer) => (table ? answer.items : answer);
+    if (args.namespaces === null) {
+      const answer = ask(null);
+      return table ? { ...answer, failed: [] } : { items: answer, failed: [] };
+    }
+    const several = args.namespaces.length > 1;
+    let columns = [];
+    let items = [];
+    const failed = [];
+    for (const namespace of args.namespaces) {
+      try {
+        const answer = ask(namespace);
+        if (table) columns = answer.columns;
+        // Some fixtures answer the same rows whatever is asked: of a set, each once.
+        items = items.concat(rowsOf(answer).filter((row) => !several || row.namespace === namespace));
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        failed.push({ namespace, message, forbidden: message.includes("code: 403") });
+      }
+    }
+    return table ? { columns, items, failed } : { items, failed };
   };
 
   // The drains running, by id: whether Stop was pressed.
@@ -1366,7 +1417,9 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         if (fixtures.rbac[args.context]) return fixtures.pods.filter((p) => !args.namespace || p.namespace === args.namespace);
         return args.namespace && args.namespace !== "default" ? [] : fixtures.pods;
       case "list_namespaces": return fixtures.namespaces;
-      case "list_deployments": return args.namespace === "default" ? fixtures.deployments : [];
+      case "list_deployments":
+        if (fixtures.rbac[args.context]) return fixtures.deployments.filter((d) => !args.namespace || d.namespace === args.namespace);
+        return args.namespace && args.namespace !== "default" ? [] : fixtures.deployments;
       case "list_events": return fixtures.events;
       case "list_pod_metrics":
         if (fixtures.podMetrics === null) throw new Error("the server could not find the requested resource");
@@ -1682,7 +1735,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       }
       case "discover_resource_kinds": return fixtures.resourceKinds;
       case "list_resource_table":
-        return args.resource.plural === "daemonsets" ? fixtures.daemonSetTable : { columns: fixtures.daemonSetTable.columns, rows: [] };
+        return args.resource.plural === "daemonsets" ? fixtures.daemonSetTable : { columns: fixtures.daemonSetTable.columns, items: [] };
       case "get_dynamic_resource_yaml":
         return "apiVersion: apps/v1\\nkind: DaemonSet\\nmetadata:\\n  name: " + args.name + "\\n";
       case "apply_resource_yaml": {
@@ -1809,6 +1862,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       }
       if (cmd.startsWith("plugin:event|")) return callbackId++;
       guard(cmd, args ?? {});
+      if (NAMESPACED_LISTS.includes(cmd)) return scopedList(cmd, args ?? {});
       authorize(cmd, args ?? {});
       return responses(cmd, args ?? {});
     },

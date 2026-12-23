@@ -61,7 +61,7 @@
 		)
 	);
 
-	const podsKnown = $derived(resources.mainLoaded && resources.listError('pods') === null);
+	const podsKnown = $derived(resources.listCovers('pods', deployment.namespace));
 
 	// Requests, limits and usage per template container (#652). Usage is the
 	// highest among the deployment's pods that run the template's limits: the

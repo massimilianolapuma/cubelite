@@ -2,7 +2,9 @@
 	import PinToggle from '#lib/components/ui/PinToggle.svelte';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import { onDestroy, untrack } from 'svelte';
-	import { listDaemonSets, type WorkloadRef } from '#lib/tauri.ts';
+	import { listDaemonSets, type NamespaceFailure, type WorkloadRef } from '#lib/tauri.ts';
+	import { single } from '#lib/namespace-scope.ts';
+	import { notShown } from '#lib/not-shown.ts';
 	import { forbiddenTitle } from '#lib/list-state.ts';
 	import { logs, type LevelFilter } from '#lib/stores/logs.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
@@ -21,6 +23,7 @@
 	import type { LogViewMode } from '#lib/log-ecs.ts';
 	import SegmentedControl from '#lib/components/ui/SegmentedControl.svelte';
 	import Button from '#lib/components/ui/Button.svelte';
+	import NotShownLine from '#lib/components/ui/NotShownLine.svelte';
 	import FollowChip from '#lib/components/logpanel/FollowChip.svelte';
 	import { TOOLBAR_FIELD, TOOLBAR_SELECT } from '#lib/ui-classes.ts';
 	import LogLineRow from '#lib/components/logpanel/LogLineRow.svelte';
@@ -45,25 +48,54 @@
 	});
 
 	// Workloads to narrow to (#529): StatefulSets and Jobs are loaded on
-	// demand, once per namespace; DaemonSets (listed nowhere else) each time.
+	// demand, once per selection; DaemonSets (listed nowhere else) each time.
 	let daemonsets = $state<WorkloadRef[]>([]);
+	let daemonsetsMissing = $state.raw<readonly NamespaceFailure[]>([]);
+	let daemonsetsFor = '';
+	let retries = $state(0);
 	$effect(() => {
 		const cluster = app.activeCluster;
-		const ns = app.namespace ?? null;
+		const key = app.namespaceKey;
+		const namespaces = untrack(() => app.namespaces);
 		void untrack(async () => {
 			for (const kind of ['statefulsets', 'jobs'] as const) {
-				if (resources.loadedKinds[kind] !== ns) await resources.loadKind(kind);
+				if (resources.loadedKinds[kind] !== key) await resources.loadKind(kind);
 			}
 		});
-		daemonsets = [];
+		void retries;
+		// Asked again for the same: what is there stays until the answer.
+		const shownFor = JSON.stringify([app.kubeconfigPath, cluster, key]);
+		if (daemonsetsFor !== shownFor) {
+			daemonsetsFor = shownFor;
+			daemonsets = [];
+			daemonsetsMissing = [];
+		}
 		if (!cluster) return;
 		let current = true;
-		listDaemonSets(app.kubeconfigPath, ns ?? undefined, cluster).then(
-			(list) => current && (daemonsets = list),
+		listDaemonSets(app.kubeconfigPath, namespaces, cluster).then(
+			(list) => {
+				if (!current) return;
+				daemonsets = list.items;
+				daemonsetsMissing = list.failed;
+			},
 			() => {} // RBAC or an old cluster: no DaemonSets to pick.
 		);
 		return () => (current = false);
 	});
+	// The namespaces of a set whose pods or DaemonSets are not here (#704). The
+	// pods' words cover both; one namespace, or all, has the pods' own state.
+	const several = $derived((app.namespaces?.length ?? 0) > 1);
+	const podsMissing = $derived(resources.listMissing('pods'));
+	const left = $derived.by(() => {
+		const said = notShown('pods', podsMissing);
+		if (!several || resources.listError('pods') !== null) return said;
+		const others = daemonsetsMissing.filter((d) => !podsMissing.some((p) => p.namespace === d.namespace));
+		return [...said, ...notShown('DaemonSets', others).map((s) => ({ ...s, key: `daemonsets-${s.key}` }))];
+	});
+	function retry() {
+		retries++;
+		void resources.load();
+	}
 	// The view's history holds a point in time: release it on the way out.
 	onDestroy(() => logs.closeHistory());
 
@@ -106,7 +138,7 @@
 
 	// (Re)start the aggregated stream when cluster/namespace/selector change.
 	$effect(() => {
-		void [app.activeCluster, app.namespace];
+		void [app.activeCluster, app.namespaceKey];
 		const pods = streamedPods;
 		void logs.start(pods);
 		return () => void logs.stop();
@@ -114,7 +146,7 @@
 
 	// Elasticsearch history of the same filter (#529).
 	const endpoint = $derived(elastic.endpointFor(app.activeCluster));
-	const mapping = $derived(logsHistoryMapping(app.namespace, logs.scope, debouncedSelector));
+	const mapping = $derived(logsHistoryMapping(single(app.namespaces), logs.scope, debouncedSelector));
 	$effect(() => {
 		const m = mapping;
 		const cluster = endpoint ? app.activeCluster : null;
@@ -183,7 +215,7 @@
 			<option value="">All pods</option>
 			{#each scopeOptions as option (scopeKey(option))}
 				<option value={scopeKey(option)}>
-					{kindLabel(option.workload.kind)} {app.namespace ? '' : `${option.namespace}/`}{option.workload.name}
+					{kindLabel(option.workload.kind)} {single(app.namespaces) !== null ? '' : `${option.namespace}/`}{option.workload.name}
 				</option>
 			{/each}
 		</select>
@@ -236,6 +268,8 @@
 		{/if}
 	</div>
 
+	<NotShownLine said={left} busy={resources.loading} onRetry={retry} />
+
 	<!-- Never shorter than four lines: with the log panel open in a small window the
 	     card scrolls instead. -->
 	<div class="relative flex min-h-18 flex-1 flex-col overflow-hidden rounded-lg bg-surface-sunken" data-testid="logs-lines">
@@ -261,7 +295,9 @@
 								? 'No lines in Elasticsearch for this filter and range.'
 								: 'No lines match the filter.'}
 					{:else if resources.listRefused('pods')}
-						{forbiddenTitle('pods', app.namespace)}
+						{forbiddenTitle('pods', app.namespaces)}
+					{:else if several && resources.listError('pods') !== null && resources.pods.length === 0}
+						Could not load pods: {resources.listError('pods')}
 					{:else}
 						{logs.lines.length === 0 ? 'Waiting for log lines…' : 'No lines match the filter.'}
 					{/if}
