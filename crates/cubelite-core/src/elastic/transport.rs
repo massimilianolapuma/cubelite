@@ -166,6 +166,7 @@ pub async fn connect(
     let (base, tunnel) = match &endpoint.target {
         EsTarget::External { url } => {
             let parsed = check_external_url(url, auth)?;
+            builder = integration::external_builder(&parsed, endpoint.skip_tls_verify);
             (parsed.as_str().trim_end_matches('/').to_string(), None)
         }
         EsTarget::InCluster {

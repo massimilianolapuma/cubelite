@@ -136,6 +136,18 @@ pub fn check_shared(target: &Target, shared: bool) -> Result<(), String> {
     }
 }
 
+/// Whether `url` names this host (`localhost` or a loopback address): the
+/// exception of [`check_external_url`], and never proxied
+/// ([`external_builder`]), or "stays on the host" would not hold.
+fn is_loopback(url: &reqwest::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 /// Checks an external URL: http(s), no credentials in it, and credentials
 /// only over https (or plain http to loopback, which never leaves the host).
 /// The query and fragment are dropped: paths are appended to the result.
@@ -149,13 +161,7 @@ pub fn check_external_url(url: &str, sends_credentials: bool) -> Result<reqwest:
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Put credentials in the authentication fields, not in the URL".to_string());
     }
-    let loopback = match parsed.host() {
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    if parsed.scheme() == "http" && sends_credentials && !loopback {
+    if parsed.scheme() == "http" && sends_credentials && !is_loopback(&parsed) {
         return Err("Credentials are only sent over https://".to_string());
     }
     Ok(parsed)
@@ -379,6 +385,19 @@ pub fn http_builder(skip_tls_verify: bool) -> reqwest::ClientBuilder {
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(skip_tls_verify)
+}
+
+/// [`http_builder`] for an external `url` (as [`check_external_url`] returned
+/// it). The environment's or the system's proxy applies, except to loopback:
+/// reqwest has no such exemption, and the proxy would read the credentials
+/// that plain http is allowed to carry there.
+pub fn external_builder(url: &reqwest::Url, skip_tls_verify: bool) -> reqwest::ClientBuilder {
+    let builder = http_builder(skip_tls_verify);
+    if is_loopback(url) {
+        builder.no_proxy()
+    } else {
+        builder
+    }
 }
 
 /// The services the integrations would use, found when a context connects

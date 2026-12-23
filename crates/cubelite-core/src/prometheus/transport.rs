@@ -138,7 +138,7 @@ pub async fn connect(
                 }
                 other => other.header().map_or(Credential::None, Credential::Header),
             };
-            let http = integration::http_builder(endpoint.skip_tls_verify)
+            let http = integration::external_builder(&parsed, endpoint.skip_tls_verify)
                 .build()
                 .map_err(|e| PromError::Connect(e.to_string()))?;
             Ok(PromConnection {
