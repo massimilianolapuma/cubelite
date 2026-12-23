@@ -66,7 +66,7 @@ mod test_support;
 
 // Re-export the most commonly used items at the crate root.
 pub use client::KubeClient;
-pub use cluster_identity::{ClusterIdentity, IdentityError};
+pub use cluster_identity::{Cluster, ClusterIdentity, NoUid, Reached, SameCluster};
 pub use configmaps::{ConfigMapRead, ConfigMapValue};
 pub use dynamic::{ResourceKindInfo, ResourceRef, ResourceTable, TableColumn, TableRow};
 pub use error::{ContextError, KubeconfigError};

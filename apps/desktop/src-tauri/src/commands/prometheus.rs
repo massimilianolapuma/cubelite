@@ -6,6 +6,8 @@
 //! back to the frontend. Azure CLI tokens are fetched when connecting and
 //! never stored.
 
+use std::sync::Arc;
+
 use cubelite_core::integration;
 use cubelite_core::prometheus::transport::{self, DetectedPrometheus, PromConnection, PromInfo};
 use cubelite_core::prometheus::{
@@ -15,7 +17,7 @@ use cubelite_core::prometheus::{
 use cubelite_core::NamespaceScope;
 use tauri::State;
 
-use super::cache::{through, through_client, ConnCache, ConnKey, ServiceForwards, Through};
+use super::cache::{ConnCache, ConnKey, Opened, ServiceForwards};
 use super::elastic::kube;
 use super::vault::{self, blocking as keychain};
 use super::web_ui::{http_base, open_in_browser};
@@ -50,9 +52,13 @@ fn binding(endpoint: &PromEndpoint) -> Result<String, String> {
 }
 
 /// Credentials stored for `context` (or the default, #528), usable only
-/// with `endpoint`. Azure CLI stores the choice only, never a secret.
+/// with `endpoint`. Azure CLI stores the choice only, never a secret. One
+/// inside the cluster takes none: what is stored is of another endpoint.
 fn load_auth(context: &str, endpoint: &PromEndpoint) -> Result<PromAuth, String> {
     let binding = binding(endpoint)?;
+    if matches!(endpoint.target, PromTarget::InCluster { .. }) {
+        return Ok(PromAuth::None);
+    }
     let stored = vault::load(KEYCHAIN_SERVICE, context, endpoint.shared, &binding)?;
     Ok(stored.map_or(PromAuth::None, |s| s.auth))
 }
@@ -88,21 +94,22 @@ fn text(e: PromError) -> String {
     e.to_string()
 }
 
-/// A new connection, and the cluster it goes through.
+/// A new connection, and what it was opened through.
 async fn open(
     (kubeconfig_path, context): &ConnKey,
     endpoint: &PromEndpoint,
     auth: &PromAuth,
-) -> Result<(Through, PromConnection), String> {
+) -> Result<(Opened, PromConnection), String> {
     let kube = match endpoint.target {
-        PromTarget::InCluster { .. } => Some(kube(kubeconfig_path, context).await?),
+        PromTarget::InCluster { .. } => Some(Arc::new(kube(kubeconfig_path, context).await?)),
         PromTarget::External { .. } => None,
     };
-    let through = through_client(kube.as_ref()).await;
-    let conn = transport::connect(kube.map(|k| k.client()), endpoint, auth)
+    let client = kube.as_ref().map(|k| k.client());
+    let opened = Opened::through(kube).await?;
+    let conn = transport::connect(client, endpoint, auth)
         .await
         .map_err(text)?;
-    Ok((through, conn))
+    Ok((opened, conn))
 }
 
 /// The cached connection for `endpoint`, with the stored credentials.
@@ -110,11 +117,10 @@ async fn connection(
     state: &PrometheusState,
     key: &ConnKey,
     endpoint: &PromEndpoint,
-) -> Result<std::sync::Arc<PromConnection>, String> {
-    let now = || through(key, &endpoint.target);
+) -> Result<Arc<PromConnection>, String> {
     state
         .connections
-        .get_or_connect(key, endpoint, now, || async {
+        .get_or_connect(key, endpoint, || async {
             let (c, e) = (key.1.clone(), endpoint.clone());
             let auth = keychain(move || load_auth(&c, &e)).await?;
             open(key, endpoint, &auth).await
@@ -131,7 +137,7 @@ pub(super) async fn with_connection<T, F, Fut>(
     query: F,
 ) -> Result<T, String>
 where
-    F: FnOnce(std::sync::Arc<PromConnection>) -> Fut,
+    F: FnOnce(Arc<PromConnection>) -> Fut,
     Fut: std::future::Future<Output = Result<T, PromError>>,
 {
     let conn = connection(state, &key, endpoint).await?;
@@ -354,6 +360,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stored_credentials_are_not_for_an_endpoint_inside_the_cluster() {
+        memory_keychain();
+        let endpoint = |target: serde_json::Value| -> PromEndpoint {
+            serde_json::from_value(serde_json::json!({ "target": target })).expect("endpoint")
+        };
+        let external =
+            endpoint(serde_json::json!({ "kind": "external", "url": "https://prom.example" }));
+        let token = PromAuth::Bearer { token: "t".into() };
+        store_auth("prom-moved", &external, &token).expect("save");
+        let inside = endpoint(serde_json::json!({
+            "kind": "in-cluster", "namespace": "logging", "service": "web", "port": 80, "https": false
+        }));
+        assert_eq!(load_auth("prom-moved", &inside), Ok(PromAuth::None));
+        assert_eq!(load_auth("prom-moved", &external), Ok(token));
+    }
+
+    #[test]
     fn only_a_lost_or_refused_connection_is_opened_again() {
         let gone: Result<(), _> = Err(PromError::Connect("refused".into()));
         let large: Result<(), _> = Err(PromError::TooLarge(1));
@@ -374,31 +397,27 @@ mod tests {
         let conn = || connection(&state, &key, &endpoint);
 
         let first = conn().await.expect("connection");
-        file.write(&old.url, CA_A);
-        let same = conn().await.expect("connection");
-        assert!(std::sync::Arc::ptr_eq(&first, &same), "the same cluster");
-
         file.write(&old.url, CA_B);
-        let other_ca = conn().await.expect("connection");
-        assert!(!std::sync::Arc::ptr_eq(&first, &other_ca), "another CA");
+        let same = conn().await.expect("connection");
+        assert!(Arc::ptr_eq(&first, &same), "the same cluster");
 
         old.requests();
         file.write(&new.url, CA_B);
         let other_server = conn().await.expect("connection");
-        assert!(!std::sync::Arc::ptr_eq(&other_ca, &other_server));
+        assert!(!Arc::ptr_eq(&first, &other_server));
         assert!(old.requests().is_empty() && !new.requests().is_empty());
 
         // Another cluster at the same address, the file untouched.
         new.set_uid(Some("another"));
         let other_uid = conn().await.expect("connection");
-        assert!(!std::sync::Arc::ptr_eq(&other_server, &other_uid));
+        assert!(!Arc::ptr_eq(&other_server, &other_uid));
         let same = conn().await.expect("connection");
-        assert!(std::sync::Arc::ptr_eq(&other_uid, &same));
+        assert!(Arc::ptr_eq(&other_uid, &same));
         // One that cannot be told is used, never reused.
         new.set_uid(None);
         let unknown = conn().await.expect("connection");
         let again = conn().await.expect("connection");
-        assert!(!std::sync::Arc::ptr_eq(&unknown, &again));
+        assert!(!Arc::ptr_eq(&unknown, &again));
 
         // An external endpoint does not depend on the kubeconfig.
         let external: PromEndpoint = serde_json::from_value(serde_json::json!({
@@ -412,7 +431,7 @@ mod tests {
         let same = connection(&state, &key, &external)
             .await
             .expect("connection");
-        assert!(std::sync::Arc::ptr_eq(&first, &same));
+        assert!(Arc::ptr_eq(&first, &same));
     }
 
     #[test]

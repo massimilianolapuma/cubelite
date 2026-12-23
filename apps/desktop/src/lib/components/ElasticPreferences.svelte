@@ -139,6 +139,8 @@
 		}
 		if (e) {
 			loadFields(e);
+			// Not "No authentication" until the keychain has answered.
+			auth.method = '';
 			void refreshStoredMethod(scope.forBackend(v, e));
 			return;
 		}
@@ -186,17 +188,8 @@
 	async function refreshStoredMethod(e: EsEndpoint) {
 		const ctx = context;
 		if (!ctx) return;
-		try {
-			// Untracked: this runs in the effect that loads the form.
-			const method = await elasticAuthMethod(untrack(() => app.kubeconfigPath), ctx, e);
-			// A late answer for another context must not land here.
-			if (ctx === app.activeCluster) auth.setStored(method);
-		} catch (error) {
-			if (ctx !== app.activeCluster) return;
-			auth.stored = null;
-			// Saved for another cluster, or before that was kept: the text says to enter them again.
-			result = { ok: false, text: errorMessage(error) };
-		}
+		// Untracked: this also runs in the effect that loads the form.
+		await auth.load(() => elasticAuthMethod(untrack(() => app.kubeconfigPath), ctx, e));
 	}
 
 	const kibanaError = $derived(form.mode === 'off' ? null : urlProblem(kibanaUrl));
@@ -233,8 +226,10 @@
 	function typedAuth(): EsAuth | null {
 		if (view === 'inherited') return null;
 		switch (auth.method) {
+			case '':
+				return null;
 			case 'none':
-				return auth.stored === 'none' ? null : NONE;
+				return auth.removes ? NONE : null;
 			case 'basic':
 				return auth.username && auth.password
 					? { method: 'basic', username: auth.username, password: auth.password }
@@ -302,12 +297,12 @@
 				saved: saved && scope.forBackend(v, saved),
 				endpoint: endpoint && scope.forBackend(v, endpoint),
 				typed: typedAuth(),
-				storedMethod: auth.stored,
+				storedMethod: auth.stored ?? 'unknown',
 				none: NONE,
 				save: (e, a) => elasticSaveAuth(app.kubeconfigPath, ctx, e, a),
 				special: async (e, moved) => {
 					if (auth.method !== 'eck-user' || (auth.stored === 'eck-user' && !moved)) return false;
-					auth.stored = await elasticUseEckCredentials(app.kubeconfigPath, ctx, e);
+					auth.setStored(await elasticUseEckCredentials(app.kubeconfigPath, ctx, e));
 					return true;
 				}
 			});
@@ -315,7 +310,7 @@
 				result = refused;
 				return;
 			}
-			auth.clearSecrets();
+			auth.saved();
 			let notice: FormResult | null = null;
 			if (v === 'default') {
 				elastic.setDefault(endpoint);
@@ -445,7 +440,7 @@
 						/>
 					{/if}
 
-					<AuthFields fields={auth} options={authOptions} {secretMethods}>
+					<AuthFields fields={auth} options={authOptions} {secretMethods} result={result?.text}>
 						{#snippet extra()}
 							{#if auth.method === 'eck-user'}
 								<div class="flex flex-wrap items-center gap-2">

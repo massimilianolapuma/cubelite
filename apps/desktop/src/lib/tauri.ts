@@ -1892,15 +1892,15 @@ export function elasticSaveAuth(
 
 /**
  * Stored method for this endpoint; `none` when the stored credentials belong
- * to another one. Rejects, with a text for the user, when they are not known
- * to be for the cluster `context` means now.
+ * to another one. `problem` is a text for the user when they cannot be used on
+ * the cluster `context` means now.
  */
 export function elasticAuthMethod(
   kubeconfigPath: string,
   context: string,
   endpoint: EsEndpoint,
-): Promise<EsAuthMethod> {
-  return invoke<EsAuthMethod>("elastic_auth_method", { kubeconfigPath, context, endpoint });
+): Promise<{ method: EsAuthMethod; problem: string | null }> {
+  return invoke("elastic_auth_method", { kubeconfigPath, context, endpoint });
 }
 
 /** Stores ECK's `elastic` user for this in-cluster endpoint; returns the stored method. */

@@ -1656,9 +1656,10 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
           ],
         };
       }
-      case "elastic_auth_method": return "none";
+      case "elastic_auth_method": return { method: "none", problem: null };
       case "integrations_detect": return window.__detectedIntegrations ?? null;
       case "elastic_test":
+      case "elastic_save_auth":
       case "elastic_use_eck_credentials":
       case "prometheus_test":
       case "prometheus_save_auth": {

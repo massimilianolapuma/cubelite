@@ -4,6 +4,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Once};
 
 use keyring::credential::{Credential, CredentialApi, CredentialBuilderApi};
@@ -51,6 +52,7 @@ pub(crate) struct ApiServer {
     pub url: String,
     uid: Arc<Mutex<Option<String>>>,
     requests: Arc<Mutex<Vec<String>>>,
+    hangs: Arc<AtomicBool>,
 }
 
 impl ApiServer {
@@ -61,6 +63,10 @@ impl ApiServer {
         let log = requests.clone();
         let uid = Arc::new(Mutex::new(Some(url.clone())));
         let served = uid.clone();
+        let hangs = Arc::new(AtomicBool::new(false));
+        let silent = hangs.clone();
+        // Accepted and never answered; closed when the test ends.
+        let mut held = Vec::new();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let mut head = Vec::new();
@@ -70,11 +76,19 @@ impl ApiServer {
                         Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
                         _ => break,
                     }
+                    // A TLS hello: refused, as this speaks none.
+                    if head.first() == Some(&0x16) {
+                        break;
+                    }
                 }
                 let head = String::from_utf8_lossy(&head).into_owned();
                 let line = head.lines().next().unwrap_or_default().to_string();
                 let path = line.split(' ').nth(1).unwrap_or_default().to_string();
                 log.lock().expect("log").push(path.clone());
+                if silent.load(Ordering::SeqCst) {
+                    held.push(socket);
+                    continue;
+                }
                 let uid = served.lock().expect("uid").clone();
                 let (status, body) = answer(&path, uid);
                 let body = body.to_string();
@@ -86,7 +100,17 @@ impl ApiServer {
                 let _ = socket.write_all(reply.as_bytes()).await;
             }
         });
-        Self { url, uid, requests }
+        Self {
+            url,
+            uid,
+            requests,
+            hangs,
+        }
+    }
+
+    /// From now on connections are accepted and never answered.
+    pub(crate) fn hang(&self) {
+        self.hangs.store(true, Ordering::SeqCst);
     }
 
     /// Another cluster takes the address; `None` refuses to tell (a 403).
@@ -153,6 +177,7 @@ fn answer(path: &str, uid: Option<String>) -> (u16, serde_json::Value) {
 pub(crate) struct KubeconfigFile {
     dir: tempfile::TempDir,
     context: &'static str,
+    user: Mutex<String>,
 }
 
 impl KubeconfigFile {
@@ -160,6 +185,7 @@ impl KubeconfigFile {
         let file = Self {
             dir: tempfile::tempdir().expect("tempdir"),
             context,
+            user: Mutex::new("{token: t}".to_string()),
         };
         file.write(server, ca);
         file
@@ -168,16 +194,45 @@ impl KubeconfigFile {
     pub(crate) fn write(&self, server: &str, ca: &str) {
         use base64::Engine;
         let ca = base64::engine::general_purpose::STANDARD.encode(ca);
+        self.write_cluster(&format!(
+            "server: '{server}', certificate-authority-data: {ca}"
+        ));
+    }
+
+    /// The fields of the cluster entry as YAML.
+    pub(crate) fn write_cluster(&self, cluster: &str) {
         let name = self.context;
+        let user = self.user.lock().expect("user");
         std::fs::write(
             self.dir.path().join("config"),
             format!(
                 "contexts: [{{name: {name}, context: {{cluster: c, user: u}}}}]\n\
-                 clusters: [{{name: c, cluster: {{server: '{server}', certificate-authority-data: {ca}}}}}]\n\
-                 users: [{{name: u, user: {{token: t}}}}]\n"
+                 clusters: [{{name: c, cluster: {{{cluster}}}}}]\n\
+                 users: [{{name: u, user: {user}}}]\n"
             ),
         )
         .expect("write kubeconfig");
+    }
+
+    /// The user gets a token from a plugin; tells how many times it ran.
+    #[cfg(unix)]
+    pub(crate) fn use_exec_plugin(&self) -> impl Fn() -> usize {
+        let count = self.dir.path().join("runs");
+        let credential = r#"{"kind":"ExecCredential","apiVersion":"client.authentication.k8s.io/v1beta1","status":{"token":"t"}}"#;
+        let script = self.dir.path().join("plugin");
+        let text = format!("echo x >> '{}'\necho '{credential}'\n", count.display());
+        std::fs::write(&script, text).expect("write plugin");
+        let old = self.user.lock().expect("user").clone();
+        let new = format!(
+            "{{exec: {{apiVersion: client.authentication.k8s.io/v1beta1, command: /bin/sh, \
+             args: ['{}'], interactiveMode: Never}}}}",
+            script.display()
+        );
+        let config = self.dir.path().join("config");
+        let text = std::fs::read_to_string(&config).expect("read kubeconfig");
+        std::fs::write(&config, text.replace(&old, &new)).expect("write kubeconfig");
+        *self.user.lock().expect("user") = new;
+        move || std::fs::read_to_string(&count).map_or(0, |runs| runs.lines().count())
     }
 
     pub(crate) fn path(&self) -> String {

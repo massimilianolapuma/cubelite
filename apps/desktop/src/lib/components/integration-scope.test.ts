@@ -6,7 +6,7 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#lib/tauri.ts")>()),
   elasticTest: vi.fn(),
   elasticSaveAuth: vi.fn(async () => {}),
-  elasticAuthMethod: vi.fn(async () => "none"),
+  elasticAuthMethod: vi.fn(async () => ({ method: "none", problem: null })),
   elasticDisconnect: vi.fn(async () => {}),
   prometheusDetect: vi.fn(),
   prometheusTest: vi.fn(),

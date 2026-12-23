@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::sync::OnceCell;
 
 use crate::{
-    cluster_identity::{ClusterIdentity, IdentityError},
+    cluster_identity::{Cluster, Reached},
     error::{api_error, KubeconfigError},
     helm::{latest_releases, parse_release_secret, HelmReleaseInfo},
     kubeconfig::split_kubeconfig_spec,
@@ -46,10 +46,10 @@ use crate::{
 /// to obtain the underlying [`Client`] for use with [`crate::ResourceWatcher`].
 pub struct KubeClient {
     inner: Client,
-    /// What the kubeconfig says of the cluster.
-    configured: ClusterIdentity,
-    /// The same with what had to be asked, once.
-    identity: OnceCell<ClusterIdentity>,
+    /// What the kubeconfig says of the way to the cluster.
+    reached: Reached,
+    /// The cluster, once asked.
+    cluster: OnceCell<Cluster>,
 }
 
 impl KubeClient {
@@ -61,48 +61,34 @@ impl KubeClient {
         self.inner.clone()
     }
 
-    /// The cluster this client talks to. Sends one request, the first time,
-    /// when the API server is not verified ([`ClusterIdentity`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`IdentityError::NoUid`] when that request fails.
-    pub async fn identity(&self) -> Result<ClusterIdentity, IdentityError> {
-        self.identity
-            .get_or_try_init(|| self.configured.clone().complete(self.client()))
-            .await
-            .cloned()
+    /// The cluster this client talks to, as found at the first call: that
+    /// one sends a request, and what it found is kept, a failure too.
+    pub async fn cluster(&self) -> &Cluster {
+        self.cluster.get_or_init(|| self.ask_cluster()).await
     }
 
-    /// The cluster `context` of `kubeconfig` means now (both as for
-    /// [`KubeClient::new`]): what [`KubeClient::identity`] of a client made
-    /// now would be. Reads the files only when the API server is verified.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`IdentityError::Kubeconfig`] when the kubeconfig cannot be
-    /// loaded, and the errors of [`KubeClient::identity`].
-    pub async fn identity_of(
-        kubeconfig: &str,
-        context: Option<&str>,
-    ) -> Result<ClusterIdentity, IdentityError> {
-        let config = load_config(kubeconfig, context).await?;
-        let configured = ClusterIdentity::of(&config);
-        if configured.is_complete() {
-            return Ok(configured);
-        }
-        Self::from_config(config)?.identity().await
+    /// The cluster this client talks to now: always sends the request. A
+    /// long-lived client finds out this way that another cluster took the
+    /// address ([`Reached::can_change_hands`]).
+    pub async fn ask_cluster(&self) -> Cluster {
+        self.reached.identity().clone().ask(self.client()).await
+    }
+
+    /// What the kubeconfig said of the way to the cluster when this client
+    /// was made.
+    pub fn reached(&self) -> &Reached {
+        &self.reached
     }
 
     fn from_config(config: Config) -> Result<Self, KubeconfigError> {
-        let configured = ClusterIdentity::of(&config);
+        let reached = Reached::of(&config);
         let inner = Client::try_from(config).map_err(|e| KubeconfigError::ClientError {
             reason: e.to_string(),
         })?;
         Ok(Self {
             inner,
-            configured,
-            identity: OnceCell::new(),
+            reached,
+            cluster: OnceCell::new(),
         })
     }
 
@@ -111,8 +97,8 @@ impl KubeClient {
     pub(crate) fn from_client(client: Client) -> Self {
         Self {
             inner: client,
-            configured: ClusterIdentity::mock(true),
-            identity: OnceCell::new(),
+            reached: Reached::mock("https://mock", true),
+            cluster: OnceCell::new(),
         }
     }
 
@@ -807,7 +793,10 @@ impl KubeClient {
 }
 
 /// The configuration `context` resolves to, as [`KubeClient::new`] says.
-async fn load_config(kubeconfig: &str, context: Option<&str>) -> Result<Config, KubeconfigError> {
+pub(crate) async fn load_config(
+    kubeconfig: &str,
+    context: Option<&str>,
+) -> Result<Config, KubeconfigError> {
     let paths = split_kubeconfig_spec(kubeconfig);
     let target = context.map(str::to_string);
     let kubeconfig =

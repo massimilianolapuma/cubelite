@@ -131,6 +131,8 @@
 		}
 		if (e) {
 			loadFields(e);
+			// Not "No authentication" until the keychain has answered.
+			auth.method = '';
 			void refreshStoredMethod(scope.forBackend(v, e));
 			return;
 		}
@@ -173,12 +175,8 @@
 	async function refreshStoredMethod(e: PromEndpoint) {
 		const ctx = context;
 		if (!ctx) return;
-		try {
-			const method = await prometheusAuthMethod(ctx, e);
-			if (ctx === app.activeCluster) auth.setStored(method);
-		} catch {
-			if (ctx === app.activeCluster) auth.stored = null;
-		}
+		// Untracked: this also runs in the effect that loads the form.
+		await auth.load(async () => ({ method: await prometheusAuthMethod(ctx, e), problem: null }));
 	}
 
 	const grafanaError = $derived(form.mode === 'off' ? null : urlProblem(grafanaUrl));
@@ -222,10 +220,12 @@
 	 * endpoints always use the cluster credentials. */
 	function typedAuth(): PromAuth | null {
 		if (view === 'inherited') return null;
-		if (form.mode === 'in-cluster') return auth.stored === 'none' ? null : NONE;
+		if (form.mode === 'in-cluster') return auth.stored && auth.stored !== 'none' ? NONE : null;
 		switch (auth.method) {
+			case '':
+				return null;
 			case 'none':
-				return auth.stored === 'none' ? null : NONE;
+				return auth.removes ? NONE : null;
 			case 'basic':
 				return auth.username && auth.password
 					? { method: 'basic', username: auth.username, password: auth.password }
@@ -290,7 +290,8 @@
 				saved: saved && scope.forBackend(v, saved),
 				endpoint: endpoint && scope.forBackend(v, endpoint),
 				typed: typedAuth(),
-				storedMethod: auth.stored,
+				// Nothing to enter again for a service inside the cluster.
+				storedMethod: form.mode === 'in-cluster' ? null : (auth.stored ?? 'unknown'),
 				none: NONE,
 				save: (e, a) => prometheusSaveAuth(ctx, e, a)
 			});
@@ -298,7 +299,7 @@
 				result = refused;
 				return;
 			}
-			auth.clearSecrets();
+			auth.saved();
 			let notice: FormResult | null = null;
 			if (v === 'default') {
 				prometheus.setDefault(endpoint);
@@ -423,7 +424,7 @@
 					{#if form.mode === 'in-cluster'}
 						<p class="type-body-sm text-text-muted">Reached through the API server with your cluster credentials.</p>
 					{:else}
-						<AuthFields fields={auth} options={authOptions} {secretMethods}>
+						<AuthFields fields={auth} options={authOptions} {secretMethods} result={result?.text}>
 							{#snippet extra()}
 								{#if auth.method === 'azure-cli'}
 									<p class="type-body-sm {azureError ? 'text-error' : 'text-text-muted'}">

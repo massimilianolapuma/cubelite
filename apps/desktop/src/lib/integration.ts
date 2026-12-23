@@ -69,6 +69,7 @@ export async function saveCredentials<E extends { target: IntegrationTarget; ski
   saved: E | null;
   endpoint: E | null;
   typed: A | null;
+  /** The stored method; null when nothing can be stored, "unknown" when it is not known. */
   storedMethod: string | null;
   none: A;
   save: (endpoint: E, auth: A) => Promise<void>;

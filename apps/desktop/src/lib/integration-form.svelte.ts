@@ -4,6 +4,7 @@
  * Secrets are typed here and sent to the keychain; they are never read back.
  */
 import type { IntegrationTarget } from "#lib/tauri.ts";
+import { errorMessage } from "./errors.ts";
 import { urlProblem, type TargetMode } from "./integration.ts";
 
 export * from "./integration.ts";
@@ -81,14 +82,39 @@ export class TargetForm {
   }
 }
 
-/** Typed credentials: what the user entered, never what is stored. */
+/** What the keychain has for an endpoint, without the secret. */
+export interface StoredAuth<M extends string> {
+  method: M;
+  /** Why it cannot be used here, and what to do. */
+  problem: string | null;
+}
+
+/**
+ * Typed credentials: what the user entered, never what is stored. Nothing is
+ * sent to the keychain on account of a method the user did not choose: one
+ * that is not known must never be taken for "none", which deletes the secret.
+ */
 export class SecretFields<M extends string> {
-  method = $state<M>("none" as M);
+  /** The method shown; "" while the stored one is not known. */
+  method = $state<M | "">("none" as M);
+  /** The user chose the method since the form was loaded or saved. */
+  touched = $state(false);
   username = $state("");
   password = $state("");
   secret = $state("");
   /** Method stored in the keychain for the saved endpoint; null = unknown. */
   stored = $state<M | null>(null);
+  /** Whether the keychain is being asked, or its answer was an error. */
+  asking = $state(false);
+  /** Why the stored credentials are not known, or cannot be used here. */
+  problem = $state<string | null>(null);
+  /** Told apart from the answers to earlier questions. */
+  #question = 0;
+
+  /** Removing what is stored was asked for, not just shown. */
+  get removes(): boolean {
+    return this.touched && this.method === "none";
+  }
 
   clearSecrets(): void {
     this.password = "";
@@ -96,16 +122,53 @@ export class SecretFields<M extends string> {
   }
 
   reset(): void {
+    this.#question++;
     this.method = "none" as M;
+    this.touched = false;
     this.username = "";
     this.stored = null;
+    this.asking = false;
+    this.problem = null;
     this.clearSecrets();
   }
 
-  /** The stored method became known: show it as the selection. */
-  setStored(method: M | null): void {
+  /** The user's choice: no answer from the keychain replaces it. */
+  choose(method: M): void {
+    this.method = method;
+    this.touched = true;
+  }
+
+  /** What was typed is in the keychain: the choice is no longer pending. */
+  saved(): void {
+    this.touched = false;
+    this.clearSecrets();
+  }
+
+  /** The stored method became known: shown unless the user chose another. */
+  setStored(method: M): void {
+    this.#question++;
+    this.asking = false;
+    this.problem = null;
     this.stored = method;
-    if (method) this.method = method;
+    if (!this.touched) this.method = method;
+  }
+
+  /** Asks what is stored for the endpoint in the form. */
+  async load(ask: () => Promise<StoredAuth<M>>): Promise<void> {
+    const question = ++this.#question;
+    this.asking = true;
+    this.problem = null;
+    try {
+      const { method, problem } = await ask();
+      if (question !== this.#question) return;
+      this.setStored(method);
+      this.problem = problem;
+    } catch (error) {
+      if (question !== this.#question) return;
+      this.asking = false;
+      this.stored = null;
+      if (!this.touched) this.method = "";
+      this.problem = errorMessage(error);
+    }
   }
 }
-
