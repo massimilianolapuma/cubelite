@@ -1877,14 +1877,30 @@ export function elasticCloseCursor(
   return invoke("elastic_close_cursor", { kubeconfigPath, context, endpoint, cursor });
 }
 
-/** Stores `auth` in the OS keychain, bound to `endpoint`'s origin and TLS setting. */
-export function elasticSaveAuth(context: string, endpoint: EsEndpoint, auth: EsAuth): Promise<void> {
-  return invoke("elastic_save_auth", { context, endpoint, auth });
+/**
+ * Stores `auth` in the OS keychain, bound to `endpoint`'s origin and TLS
+ * setting and, for a service in the cluster, to the cluster `context` means now.
+ */
+export function elasticSaveAuth(
+  kubeconfigPath: string,
+  context: string,
+  endpoint: EsEndpoint,
+  auth: EsAuth,
+): Promise<void> {
+  return invoke("elastic_save_auth", { kubeconfigPath, context, endpoint, auth });
 }
 
-/** Stored method for this endpoint; `none` when the stored credentials belong to another one. */
-export function elasticAuthMethod(context: string, endpoint: EsEndpoint): Promise<EsAuthMethod> {
-  return invoke<EsAuthMethod>("elastic_auth_method", { context, endpoint });
+/**
+ * Stored method for this endpoint; `none` when the stored credentials belong
+ * to another one. Rejects, with a text for the user, when they are not known
+ * to be for the cluster `context` means now.
+ */
+export function elasticAuthMethod(
+  kubeconfigPath: string,
+  context: string,
+  endpoint: EsEndpoint,
+): Promise<EsAuthMethod> {
+  return invoke<EsAuthMethod>("elastic_auth_method", { kubeconfigPath, context, endpoint });
 }
 
 /** Stores ECK's `elastic` user for this in-cluster endpoint; returns the stored method. */

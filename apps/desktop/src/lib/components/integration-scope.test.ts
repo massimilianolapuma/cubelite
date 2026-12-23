@@ -239,7 +239,7 @@ describe("Elasticsearch default endpoint (#528)", () => {
     await fireEvent.input(screen.getByLabelText("API key"), { target: { value: "c2VjcmV0" } });
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(elastic.defaultEndpoint).not.toBeNull());
-    expect(vi.mocked(elasticSaveAuth).mock.calls[0][1].shared).toBe(true);
+    expect(vi.mocked(elasticSaveAuth).mock.calls[0][2].shared).toBe(true);
     expect(elastic.endpointFor("minikube")?.shared).toBe(true);
   });
 });

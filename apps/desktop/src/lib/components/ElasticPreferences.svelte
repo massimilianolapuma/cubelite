@@ -57,7 +57,7 @@
 		store: elastic,
 		name: 'Elasticsearch',
 		kind: 'elasticsearch',
-		removeSecret: (ctx, own) => elasticSaveAuth(ctx, own, NONE),
+		removeSecret: (ctx, own) => elasticSaveAuth(app.kubeconfigPath, ctx, own, NONE),
 		disconnect: (ctx) => elasticDisconnect(ctx)
 	});
 	const view = $derived(scope.view(context));
@@ -187,11 +187,15 @@
 		const ctx = context;
 		if (!ctx) return;
 		try {
-			const method = await elasticAuthMethod(ctx, e);
+			// Untracked: this runs in the effect that loads the form.
+			const method = await elasticAuthMethod(untrack(() => app.kubeconfigPath), ctx, e);
 			// A late answer for another context must not land here.
 			if (ctx === app.activeCluster) auth.setStored(method);
-		} catch {
-			if (ctx === app.activeCluster) auth.stored = null;
+		} catch (error) {
+			if (ctx !== app.activeCluster) return;
+			auth.stored = null;
+			// Saved for another cluster, or before that was kept: the text says to enter them again.
+			result = { ok: false, text: errorMessage(error) };
 		}
 	}
 
@@ -294,7 +298,7 @@
 				typed: typedAuth(),
 				storedMethod: auth.stored,
 				none: NONE,
-				save: (e, a) => elasticSaveAuth(ctx, e, a),
+				save: (e, a) => elasticSaveAuth(app.kubeconfigPath, ctx, e, a),
 				special: async (e, moved) => {
 					if (auth.method !== 'eck-user' || (auth.stored === 'eck-user' && !moved)) return false;
 					auth.stored = await elasticUseEckCredentials(app.kubeconfigPath, ctx, e);

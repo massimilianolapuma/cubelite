@@ -3,6 +3,7 @@
 //! [`KubeClient`] wraps a configured `kube::Client` and exposes high-level
 //! methods for listing the most common Kubernetes resources.
 
+use base64::Engine;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
@@ -14,6 +15,8 @@ use kube::{
     config::{KubeConfigOptions, Kubeconfig},
     Api, Client, Config,
 };
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -37,6 +40,48 @@ use crate::{
     },
 };
 
+/// Which cluster a kubeconfig context means: its server URL and a digest of
+/// the certificate authority it is verified with. A context name does not say
+/// it: the same name can be in another file, or the file can be written again.
+///
+/// Credentials for a service inside a cluster, and what was opened to it, are
+/// tied to this (`Serialize`: it is kept beside them in the OS keychain).
+/// Never shown: its `Debug` has no value.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterIdentity {
+    server: String,
+    /// SHA-256 of the CA certificates, the same whether the kubeconfig has
+    /// them inline or in a file; none when it names no CA.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ca_sha256: Option<String>,
+}
+
+impl std::fmt::Debug for ClusterIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClusterIdentity(..)")
+    }
+}
+
+impl ClusterIdentity {
+    fn of(config: &Config) -> Self {
+        let ca_sha256 = config.root_cert.as_ref().map(|certs| {
+            // The order of a bundle says nothing about the cluster.
+            let mut certs: Vec<&Vec<u8>> = certs.iter().collect();
+            certs.sort();
+            let mut digest = Sha256::new();
+            for der in certs {
+                digest.update((der.len() as u64).to_be_bytes());
+                digest.update(der);
+            }
+            base64::engine::general_purpose::STANDARD.encode(digest.finalize())
+        });
+        Self {
+            server: config.cluster_url.to_string(),
+            ca_sha256,
+        }
+    }
+}
+
 /// An async Kubernetes client pre-configured from a kubeconfig file.
 ///
 /// Use [`KubeClient::new`] to construct an instance, then call the async
@@ -44,6 +89,7 @@ use crate::{
 /// to obtain the underlying [`Client`] for use with [`crate::ResourceWatcher`].
 pub struct KubeClient {
     inner: Client,
+    identity: ClusterIdentity,
 }
 
 impl KubeClient {
@@ -55,10 +101,37 @@ impl KubeClient {
         self.inner.clone()
     }
 
+    /// The cluster this client talks to.
+    pub fn identity(&self) -> &ClusterIdentity {
+        &self.identity
+    }
+
+    /// The cluster `context` of `kubeconfig` means now (both as for
+    /// [`KubeClient::new`]): what [`KubeClient::identity`] of a client made
+    /// now would be. Reads the files only.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KubeconfigError`] when the kubeconfig cannot be loaded.
+    pub async fn identity_of(
+        kubeconfig: &str,
+        context: Option<&str>,
+    ) -> Result<ClusterIdentity, KubeconfigError> {
+        Ok(ClusterIdentity::of(
+            &load_config(kubeconfig, context).await?,
+        ))
+    }
+
     /// Wrap an existing [`Client`] (a mock apiserver in tests).
     #[cfg(test)]
     pub(crate) fn from_client(client: Client) -> Self {
-        Self { inner: client }
+        Self {
+            inner: client,
+            identity: ClusterIdentity {
+                server: "mock".to_string(),
+                ca_sha256: None,
+            },
+        }
     }
 
     /// Build a [`KubeClient`] from `kubeconfig`: a single file path or a
@@ -97,36 +170,19 @@ impl KubeClient {
         context: Option<&str>,
         timeouts_secs: Option<(u64, u64)>,
     ) -> Result<Self, KubeconfigError> {
-        let paths = split_kubeconfig_spec(kubeconfig);
-        let target = context.map(str::to_string);
-        let kubeconfig =
-            tokio::task::spawn_blocking(move || merged_kubeconfig(&paths, target.as_deref()))
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })??;
-
-        let options = KubeConfigOptions {
-            context: context.map(str::to_string),
-            ..Default::default()
-        };
-
-        let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
-            .await
-            .map_err(|e| KubeconfigError::MergeError {
-                reason: e.to_string(),
-            })?;
+        let mut config = load_config(kubeconfig, context).await?;
 
         if let Some((connect, read)) = timeouts_secs {
             config.connect_timeout = Some(Duration::from_secs(connect));
             config.read_timeout = Some(Duration::from_secs(read));
         }
 
+        let identity = ClusterIdentity::of(&config);
         let inner = Client::try_from(config).map_err(|e| KubeconfigError::ClientError {
             reason: e.to_string(),
         })?;
 
-        Ok(Self { inner })
+        Ok(Self { inner, identity })
     }
 
     /// Kubernetes server version (`gitVersion` from `/version`).
@@ -773,6 +829,29 @@ impl KubeClient {
     }
 }
 
+/// The configuration `context` resolves to, as [`KubeClient::new`] says.
+async fn load_config(kubeconfig: &str, context: Option<&str>) -> Result<Config, KubeconfigError> {
+    let paths = split_kubeconfig_spec(kubeconfig);
+    let target = context.map(str::to_string);
+    let kubeconfig =
+        tokio::task::spawn_blocking(move || merged_kubeconfig(&paths, target.as_deref()))
+            .await
+            .map_err(|e| KubeconfigError::ClientError {
+                reason: e.to_string(),
+            })??;
+
+    let options = KubeConfigOptions {
+        context: context.map(str::to_string),
+        ..Default::default()
+    };
+
+    Config::from_custom_kubeconfig(kubeconfig, &options)
+        .await
+        .map_err(|e| KubeconfigError::MergeError {
+            reason: e.to_string(),
+        })
+}
+
 /// Fetch one namespaced object and serialize it as cleaned YAML.
 async fn fetch_yaml<K>(
     client: Client,
@@ -1090,6 +1169,57 @@ users:
         // current-context comes from the first file that sets it.
         let merged = merged_kubeconfig(&paths, None).expect("merge");
         assert_eq!(merged.current_context.as_deref(), Some("dev"));
+    }
+
+    /// Any PEM block: the CA is compared, not verified, here.
+    fn pem(content: &str) -> String {
+        let der = base64::engine::general_purpose::STANDARD.encode(content);
+        format!("-----BEGIN CERTIFICATE-----\n{der}\n-----END CERTIFICATE-----\n")
+    }
+
+    /// The identity of a context named `default` at `server` with `ca`.
+    async fn identity(server: &str, ca: &str) -> ClusterIdentity {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("ca.crt"), pem("ca a")).expect("ca");
+        let path = write_kubeconfig(
+            dir.path(),
+            "config",
+            &format!(
+                "contexts: [{{name: default, context: {{cluster: c, user: u}}}}]\n\
+                 clusters: [{{name: c, cluster: {{server: '{server}'{ca}}}}}]\n\
+                 users: [{{name: u, user: {{token: t}}}}]\n"
+            ),
+        );
+        KubeClient::identity_of(&path.to_string_lossy(), Some("default"))
+            .await
+            .expect("identity")
+    }
+
+    fn inline(content: &str) -> String {
+        let data = base64::engine::general_purpose::STANDARD.encode(pem(content));
+        format!(", certificate-authority-data: {data}")
+    }
+
+    #[tokio::test]
+    async fn a_cluster_is_its_server_and_its_ca_not_the_context_name() {
+        let server = "https://127.0.0.1:6443";
+        let a = identity(server, &inline("ca a")).await;
+        assert_eq!(a, identity(server, &inline("ca a")).await);
+        assert_eq!(
+            a,
+            identity(server, ", certificate-authority: ca.crt").await,
+            "the same CA as a file"
+        );
+        assert_ne!(a, identity(server, &inline("ca b")).await, "another CA");
+        assert_ne!(a, identity(server, "").await, "no CA");
+        assert_ne!(
+            a,
+            identity("https://127.0.0.1:6444", &inline("ca a")).await,
+            "another server"
+        );
+        assert_eq!(format!("{a:?}"), "ClusterIdentity(..)");
+        let json = serde_json::to_string(&a).expect("json");
+        assert_eq!(a, serde_json::from_str(&json).expect("identity"));
     }
 
     /// Earlier file with a stale cluster/user no context of its own uses.

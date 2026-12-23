@@ -86,7 +86,7 @@ describe("ElasticPreferences (#501)", () => {
     vi.mocked(elasticAuthMethod).mockResolvedValue("api-key");
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(elastic.endpointFor("prod")?.target).toEqual({ kind: "external", url: "https://es.example:9243" }));
-    expect(elasticSaveAuth).toHaveBeenCalledWith("prod", expect.objectContaining({ indexPattern: "logs-*,filebeat-*,logstash-*" }), {
+    expect(elasticSaveAuth).toHaveBeenCalledWith("/k", "prod", expect.objectContaining({ indexPattern: "logs-*,filebeat-*,logstash-*" }), {
       method: "api-key",
       key: "s3cret",
     });
@@ -140,6 +140,26 @@ describe("ElasticPreferences (#501)", () => {
     expect(elasticSaveAuth).not.toHaveBeenCalled();
   });
 
+  it("says why saved credentials cannot be used on this cluster, and saves new ones", async () => {
+    const target = { kind: "in-cluster", namespace: "logging", service: "es", port: 9200, https: false } as const;
+    elastic.setEndpoint("prod", { target, indexPattern: "logs-*", preset: "ecs", kibanaUrl: null, skipTlsVerify: false });
+    vi.mocked(elasticAuthMethod).mockRejectedValue("Enter the Elasticsearch credentials for this cluster");
+    render(ElasticPreferences);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter the Elasticsearch credentials for this cluster");
+    expect(elasticAuthMethod).toHaveBeenCalledWith("/k", "prod", expect.objectContaining({ target }));
+
+    await fireEvent.change(screen.getByLabelText("Authentication"), { target: { value: "api-key" } });
+    await fireEvent.input(screen.getByLabelText("API key"), { target: { value: "again" } });
+    vi.mocked(elasticAuthMethod).mockResolvedValue("api-key");
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("saved in the keychain: api-key")).toBeInTheDocument();
+    expect(elasticSaveAuth).toHaveBeenCalledWith("/k", "prod", expect.objectContaining({ target }), {
+      method: "api-key",
+      key: "again",
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("refuses credentials inside the URLs", async () => {
     render(ElasticPreferences);
     await fireEvent.click(screen.getByRole("radio", { name: "External" }));
@@ -179,6 +199,6 @@ describe("ElasticPreferences (#501)", () => {
     await fireEvent.click(screen.getByRole("radio", { name: "Off" }));
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(elastic.endpointFor("prod")).toBeNull());
-    expect(elasticSaveAuth).toHaveBeenCalledWith("prod", expect.objectContaining({ indexPattern: "logs-*" }), { method: "none" });
+    expect(elasticSaveAuth).toHaveBeenCalledWith("/k", "prod", expect.objectContaining({ indexPattern: "logs-*" }), { method: "none" });
   });
 });

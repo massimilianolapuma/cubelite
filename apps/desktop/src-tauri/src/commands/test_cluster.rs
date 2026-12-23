@@ -1,0 +1,231 @@
+//! A stub API server on loopback, kubeconfig files that point to it, and an
+//! OS keychain that lives in memory: what the integration commands need to
+//! run without a cluster, `~/.kube` or the real keychain.
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, Once};
+
+use keyring::credential::{Credential, CredentialApi, CredentialBuilderApi};
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+/// Two self-signed certificates (no private key was kept).
+pub(crate) const CA_A: &str = "-----BEGIN CERTIFICATE-----
+MIICCTCCAa4CCQCNaKaLGcYcADAKBggqhkjOPQQDAjARMQ8wDQYDVQQDDAZ0ZXN0
+LWEwIBcNMjYxMjIzMjAwMDU4WhgPMjEyNjExMjkyMDAwNThaMBExDzANBgNVBAMM
+BnRlc3QtYTCCAUswggEDBgcqhkjOPQIBMIH3AgEBMCwGByqGSM49AQECIQD/////
+AAAAAQAAAAAAAAAAAAAAAP///////////////zBbBCD/////AAAAAQAAAAAAAAAA
+AAAAAP///////////////AQgWsY12Ko6k+ez671VdpiGvGUdBrDMU7D2O848PifS
+YEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+kARBBGsX0fLhLEJH+Lzm5WOkQPJ3A32B
+LeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfUCIQD/
+////AAAAAP//////////vOb6racXnoTzucrC/GMlUQIBAQNCAAS/pWdcSKaXQ14c
+feKC82EgmyD/UP5rpA2pH/6ICGen4Er5P04MG5GCt7bm7pNjCr9ekR4koDHZ32z+
+NA/N3wV1MAoGCCqGSM49BAMCA0kAMEYCIQDrS5futqzDRgqv+UWSOi5brspuKlga
+NviDxfkmUxwQXwIhAKJnmn82NVEUWcSwdMFNoz3DsIfCr5vZnKtUXUrbZkRv
+-----END CERTIFICATE-----
+";
+pub(crate) const CA_B: &str = "-----BEGIN CERTIFICATE-----
+MIICCTCCAa4CCQD/K3FQVUvqNDAKBggqhkjOPQQDAjARMQ8wDQYDVQQDDAZ0ZXN0
+LWIwIBcNMjYxMjIzMjAwMDU4WhgPMjEyNjExMjkyMDAwNThaMBExDzANBgNVBAMM
+BnRlc3QtYjCCAUswggEDBgcqhkjOPQIBMIH3AgEBMCwGByqGSM49AQECIQD/////
+AAAAAQAAAAAAAAAAAAAAAP///////////////zBbBCD/////AAAAAQAAAAAAAAAA
+AAAAAP///////////////AQgWsY12Ko6k+ez671VdpiGvGUdBrDMU7D2O848PifS
+YEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+kARBBGsX0fLhLEJH+Lzm5WOkQPJ3A32B
+LeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfUCIQD/
+////AAAAAP//////////vOb6racXnoTzucrC/GMlUQIBAQNCAARSa9gAtcvt1sX/
+Ghvgub81v7hfKGsRuKXVramdHqBpzFT34svoIoXC5ZZljospvnB0YKmHZw6quJs/
+vx0jSKBrMAoGCCqGSM49BAMCA0kAMEYCIQDTp8+hpIAotBCpqebBGxUFS+H7gKst
+CjnUjabmjgRKcgIhALdZ06Hhf3NOlS1IOdiv5qwnS64RSrHDbThDzwsDA5C5
+-----END CERTIFICATE-----
+";
+
+/// An API server with one service, `logging/web` on port 80, and its ready
+/// pod. Every service proxy request is answered as an old Prometheus would.
+/// It runs until its test ends.
+pub(crate) struct ApiServer {
+    pub url: String,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl ApiServer {
+    pub(crate) async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut buf).await {
+                        Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let line = head.lines().next().unwrap_or_default().to_string();
+                let path = line.split(' ').nth(1).unwrap_or_default().to_string();
+                log.lock().expect("log").push(path.clone());
+                let (status, body) = answer(&path);
+                let body = body.to_string();
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        Self { url, requests }
+    }
+
+    /// The paths asked since the last call.
+    pub(crate) fn requests(&self) -> Vec<String> {
+        std::mem::take(&mut *self.requests.lock().expect("log"))
+    }
+}
+
+fn answer(path: &str) -> (u16, serde_json::Value) {
+    let pod = json!({
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": { "name": "web-0", "namespace": "logging" },
+        "spec": { "containers": [{ "name": "web" }] },
+        "status": { "phase": "Running", "conditions": [{ "type": "Ready", "status": "True" }] }
+    });
+    let path = path.split('?').next().unwrap_or_default();
+    if path.contains("/proxy/") {
+        return (
+            200,
+            json!({ "status": "success", "data": { "resultType": "vector", "result": [] } }),
+        );
+    }
+    match path {
+        "/api/v1/namespaces/logging/services/web" => (
+            200,
+            json!({
+                "apiVersion": "v1", "kind": "Service",
+                "metadata": { "name": "web", "namespace": "logging" },
+                "spec": { "selector": { "app": "web" }, "ports": [{ "port": 80 }] }
+            }),
+        ),
+        "/api/v1/namespaces/logging/pods" => (
+            200,
+            json!({ "apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": [pod] }),
+        ),
+        "/api/v1/namespaces/logging/pods/web-0" => (200, pod),
+        _ => (
+            404,
+            json!({ "apiVersion": "v1", "kind": "Status", "status": "Failure", "code": 404,
+                    "reason": "NotFound", "message": "not found" }),
+        ),
+    }
+}
+
+/// A kubeconfig file whose context `context` can be made to mean another
+/// cluster by writing the file again.
+pub(crate) struct KubeconfigFile {
+    dir: tempfile::TempDir,
+    context: &'static str,
+}
+
+impl KubeconfigFile {
+    pub(crate) fn new(context: &'static str, server: &str, ca: &str) -> Self {
+        let file = Self {
+            dir: tempfile::tempdir().expect("tempdir"),
+            context,
+        };
+        file.write(server, ca);
+        file
+    }
+
+    pub(crate) fn write(&self, server: &str, ca: &str) {
+        use base64::Engine;
+        let ca = base64::engine::general_purpose::STANDARD.encode(ca);
+        let name = self.context;
+        std::fs::write(
+            self.dir.path().join("config"),
+            format!(
+                "contexts: [{{name: {name}, context: {{cluster: c, user: u}}}}]\n\
+                 clusters: [{{name: c, cluster: {{server: '{server}', certificate-authority-data: {ca}}}}}]\n\
+                 users: [{{name: u, user: {{token: t}}}}]\n"
+            ),
+        )
+        .expect("write kubeconfig");
+    }
+
+    pub(crate) fn path(&self) -> String {
+        self.dir
+            .path()
+            .join("config")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The cache key of the context.
+    pub(crate) fn key(&self) -> (String, String) {
+        (self.path(), self.context.to_string())
+    }
+}
+
+/// (service, account).
+type Account = (String, String);
+
+static SECRETS: LazyLock<Mutex<HashMap<Account, Vec<u8>>>> = LazyLock::new(Default::default);
+
+struct MemoryEntry(String, String);
+
+impl MemoryEntry {
+    fn key(&self) -> Account {
+        (self.0.clone(), self.1.clone())
+    }
+}
+
+impl CredentialApi for MemoryEntry {
+    fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+        SECRETS
+            .lock()
+            .expect("secrets")
+            .insert(self.key(), secret.to_vec());
+        Ok(())
+    }
+    fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+        let secrets = SECRETS.lock().expect("secrets");
+        secrets
+            .get(&self.key())
+            .cloned()
+            .ok_or(keyring::Error::NoEntry)
+    }
+    fn delete_credential(&self) -> keyring::Result<()> {
+        let removed = SECRETS.lock().expect("secrets").remove(&self.key());
+        removed.map(|_| ()).ok_or(keyring::Error::NoEntry)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct MemoryKeychain;
+
+impl CredentialBuilderApi for MemoryKeychain {
+    fn build(
+        &self,
+        _: Option<&str>,
+        service: &str,
+        user: &str,
+    ) -> keyring::Result<Box<Credential>> {
+        Ok(Box::new(MemoryEntry(service.into(), user.into())))
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Makes every keychain call of this test binary use the memory. The tests
+/// share it: each uses a context name of its own.
+pub(crate) fn memory_keychain() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| keyring::set_default_credential_builder(Box::new(MemoryKeychain)));
+}

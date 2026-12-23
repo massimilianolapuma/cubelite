@@ -15,7 +15,7 @@ use cubelite_core::prometheus::{
 use cubelite_core::NamespaceScope;
 use tauri::State;
 
-use super::cache::{ConnCache, ConnKey, ServiceForwards};
+use super::cache::{through, ConnCache, ConnKey, ServiceForwards, Through};
 use super::elastic::kube;
 use super::vault::{self, blocking as keychain};
 use super::web_ui::{http_base, open_in_browser};
@@ -44,6 +44,22 @@ impl PrometheusState {
     }
 }
 
+impl vault::Auth for PromAuth {
+    fn is_secret(&self) -> bool {
+        !matches!(self, PromAuth::None | PromAuth::AzureCli)
+    }
+}
+
+/// What `endpoint` needs from the keychain. No cluster: Prometheus inside
+/// one takes no credentials (`transport::connect` refuses them).
+fn wanted<'a>(endpoint: &PromEndpoint, binding: &'a str) -> vault::Use<'a> {
+    vault::Use {
+        shared: endpoint.shared,
+        binding,
+        cluster: None,
+    }
+}
+
 fn binding(endpoint: &PromEndpoint) -> Result<String, String> {
     integration::check_shared(&endpoint.target, endpoint.shared)?;
     integration::binding(&endpoint.target, endpoint.skip_tls_verify)
@@ -56,8 +72,7 @@ fn load_auth(context: &str, endpoint: &PromEndpoint) -> Result<PromAuth, String>
     vault::load(
         KEYCHAIN_SERVICE,
         context,
-        endpoint.shared,
-        &binding,
+        wanted(endpoint, &binding),
         PromAuth::None,
     )
 }
@@ -67,6 +82,7 @@ fn store_auth(context: &str, endpoint: &PromEndpoint, auth: &PromAuth) -> Result
         PromAuth::None => None,
         _ => Some(vault::Stored {
             binding: binding(endpoint)?,
+            cluster: None,
             auth: auth.clone(),
         }),
     };
@@ -91,19 +107,21 @@ fn text(e: PromError) -> String {
     e.to_string()
 }
 
+/// A new connection, and the cluster it goes through.
 async fn open(
-    kubeconfig_path: &str,
-    context: &str,
+    (kubeconfig_path, context): &ConnKey,
     endpoint: &PromEndpoint,
     auth: &PromAuth,
-) -> Result<PromConnection, String> {
-    let client = match endpoint.target {
-        PromTarget::InCluster { .. } => Some(kube(kubeconfig_path, context).await?.client()),
+) -> Result<(Through, PromConnection), String> {
+    let kube = match endpoint.target {
+        PromTarget::InCluster { .. } => Some(kube(kubeconfig_path, context).await?),
         PromTarget::External { .. } => None,
     };
-    transport::connect(client, endpoint, auth)
+    let through = kube.as_ref().map(|k| k.identity().clone());
+    let conn = transport::connect(kube.map(|k| k.client()), endpoint, auth)
         .await
-        .map_err(text)
+        .map_err(text)?;
+    Ok((through, conn))
 }
 
 /// The cached connection for `endpoint`, with the stored credentials.
@@ -112,13 +130,13 @@ async fn connection(
     key: &ConnKey,
     endpoint: &PromEndpoint,
 ) -> Result<std::sync::Arc<PromConnection>, String> {
-    let (kubeconfig_path, context) = key;
+    let now = || through(key, &endpoint.target);
     state
         .connections
-        .get_or_connect(key, endpoint, || async {
-            let (c, e) = (context.clone(), endpoint.clone());
+        .get_or_connect(key, endpoint, now, || async {
+            let (c, e) = (key.1.clone(), endpoint.clone());
             let auth = keychain(move || load_auth(&c, &e)).await?;
-            open(kubeconfig_path, context, endpoint, &auth).await
+            open(key, endpoint, &auth).await
         })
         .await
 }
@@ -171,7 +189,7 @@ pub async fn prometheus_test(
             keychain(move || load_auth(&c, &e)).await?
         }
     };
-    let conn = open(&kubeconfig_path, &context, &endpoint, &auth).await?;
+    let (_, conn) = open(&(kubeconfig_path, context), &endpoint, &auth).await?;
     conn.info(&endpoint).await.map_err(text)
 }
 
@@ -243,7 +261,7 @@ pub async fn prometheus_auth_method(
 ) -> Result<String, String> {
     let current = binding(&endpoint)?;
     let stored = keychain(move || {
-        vault::stored::<PromAuth>(KEYCHAIN_SERVICE, &context, endpoint.shared, &current)
+        vault::stored::<PromAuth>(KEYCHAIN_SERVICE, &context, wanted(&endpoint, &current))
     })
     .await?;
     Ok(stored.unwrap_or(PromAuth::None).method().to_string())
@@ -350,7 +368,51 @@ pub fn open_grafana_home(app: tauri::AppHandle, grafana_url: String) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_cluster::{memory_keychain, ApiServer, KubeconfigFile, CA_A, CA_B};
     use super::*;
+
+    #[tokio::test]
+    async fn a_connection_never_outlives_its_cluster() {
+        memory_keychain();
+        let (old, new) = (ApiServer::start().await, ApiServer::start().await);
+        let file = KubeconfigFile::new("prom-cache", &old.url, CA_A);
+        let endpoint: PromEndpoint = serde_json::from_value(serde_json::json!({
+            "target": { "kind": "in-cluster", "namespace": "logging", "service": "web",
+                        "port": 80, "https": false }
+        }))
+        .expect("endpoint");
+        let (state, key) = (PrometheusState::default(), file.key());
+        let conn = || connection(&state, &key, &endpoint);
+
+        let first = conn().await.expect("connection");
+        file.write(&old.url, CA_A);
+        let same = conn().await.expect("connection");
+        assert!(std::sync::Arc::ptr_eq(&first, &same), "the same cluster");
+
+        file.write(&old.url, CA_B);
+        let other_ca = conn().await.expect("connection");
+        assert!(!std::sync::Arc::ptr_eq(&first, &other_ca), "another CA");
+
+        old.requests();
+        file.write(&new.url, CA_B);
+        let other_server = conn().await.expect("connection");
+        assert!(!std::sync::Arc::ptr_eq(&other_ca, &other_server));
+        assert!(old.requests().is_empty() && !new.requests().is_empty());
+
+        // An external endpoint does not depend on the kubeconfig.
+        let external: PromEndpoint = serde_json::from_value(serde_json::json!({
+            "target": { "kind": "external", "url": "https://prom.example" }
+        }))
+        .expect("endpoint");
+        let first = connection(&state, &key, &external)
+            .await
+            .expect("connection");
+        file.write(&old.url, CA_A);
+        let same = connection(&state, &key, &external)
+            .await
+            .expect("connection");
+        assert!(std::sync::Arc::ptr_eq(&first, &same));
+    }
 
     #[test]
     fn workload_cpu_query_selects_the_workload() {

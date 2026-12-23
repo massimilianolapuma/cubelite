@@ -15,6 +15,8 @@ kube = { workspace = true, features = ["oidc"] }
 serde_json = { workspace = true }
 k8s-openapi = { workspace = true }
 base64 = "0.23"
+# The digest of a cluster's CA, part of its identity (the version the desktop uses).
+sha2 = "0.11"
 http = "1"
 flate2 = "1"
 # HTTPS to Elasticsearch (#500); rustls with the ring provider already in the tree.
