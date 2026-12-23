@@ -480,7 +480,7 @@ describe("a cluster that becomes read-only (#662)", () => {
     emit(running([["api-0", "gone"], ["api-1", "terminating"], ["api-2", "waiting"]], "read_only"));
     await vi.waitFor(() =>
       expect(status()).toHaveTextContent(
-        "The drain stopped because prod-aks became read-only: 2 of 3 pods were evicted. aks-pool1-1 is still cordoned.",
+        "The drain stopped because prod-aks became read-only: 1 of 3 pods was evicted, 1 is still terminating. aks-pool1-1 is still cordoned.",
       ),
     );
     expect(status().querySelector("[data-glyph='warn']")).not.toBeNull();
