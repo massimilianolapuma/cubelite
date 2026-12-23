@@ -67,7 +67,8 @@
 					// Always: not prevented, the page would destroy the window
 					// itself, which a pop-out may not (it could name any window).
 					event.preventDefault();
-					if (leaving) await closeLogWindow();
+					// No session: not seeded yet, or the page was reloaded.
+					if (leaving || !session) await closeLogWindow();
 					else await reattach();
 				})
 			);

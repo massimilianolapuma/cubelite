@@ -17,10 +17,13 @@
 //! changed on disk (its modification time or length), and the one change is
 //! applied to what was read. A change holds an exclusive lock across
 //! processes (`cluster-access.json.lock`) from that read to its write, so two
-//! instances changing at once never overwrite each other; a lock that cannot
-//! be taken within two seconds is logged and the change goes ahead without it,
-//! and a "make read-only" saved so is held in memory and saved again once the
-//! lock is free. On Unix only the user can read what is written. Writes are
+//! instances changing at once never overwrite each other. Without the lock,
+//! which it waits two seconds for, nothing is written: the change is refused
+//! ("try again"), but "make read-only" and the first-sight accesses, which are
+//! kept in memory and saved by the tick once the lock is free, or by one short
+//! last try when the app exits. Only where the file system has no locks does a
+//! change go ahead without one ([`Lock::Unavailable`]).
+//! On Unix only the user can read what is written. Writes are
 //! atomic: a temp file of a unique name, synced, renamed over the old one.
 //! "Make read-only" holds for the session even when it cannot be saved; "make
 //! writable" fails then. A file that cannot be read is set aside
@@ -327,6 +330,10 @@ pub struct ClusterSettingsView {
     /// read-only" is kept so); absent when it was saved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save_error: Option<String>,
+    /// "Make read-only" is in force but waits for another instance to be
+    /// saved: quitting before that may lose it. Absent when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_saved_yet: bool,
 }
 
 /// Where the state reads the time: the wall clock, injected in tests.
@@ -358,10 +365,12 @@ struct Inner {
     /// Contexts made read-only whose save failed: read-only for the life of
     /// this process whatever the file says, until made writable here.
     session_read_only: HashSet<String>,
-    /// Of those, the contexts saved read-only while another instance held the
-    /// lock: its own save may have undone it, so
-    /// [`ClusterAccessState::tick`] saves it again under the lock.
+    /// Of those, the contexts that wait for another instance's lock:
+    /// [`ClusterAccessState::tick`] saves them once it is free.
     unconfirmed: HashSet<String>,
+    /// The first-sight accesses not saved yet, decided once: a change another
+    /// instance makes to the labels meanwhile does not decide them again.
+    first_seen: HashMap<String, Access>,
     /// Contexts being made read-only, one entry per change under way: they are
     /// read-only from the moment it is asked, while it waits for its turn.
     closing: Vec<String>,
@@ -379,6 +388,8 @@ pub struct ClusterAccessState {
     /// Held for the whole of a change: when this instance last let the lock
     /// across instances go.
     changing: Mutex<Option<Instant>>,
+    /// [`LOCK_WAIT`], shorter in tests.
+    lock_wait: Duration,
     clock: Clock,
 }
 
@@ -421,9 +432,11 @@ impl ClusterAccessState {
                 reloaded_from_disk: false,
                 session_read_only: HashSet::new(),
                 unconfirmed: HashSet::new(),
+                first_seen: HashMap::new(),
                 closing: Vec::new(),
             }),
             changing: Mutex::new(None),
+            lock_wait: LOCK_WAIT,
             clock: Arc::new(SystemTime::now),
         }
     }
@@ -435,6 +448,13 @@ impl ClusterAccessState {
         clock: impl Fn() -> SystemTime + Send + Sync + 'static,
     ) -> Self {
         self.clock = Arc::new(clock);
+        self
+    }
+
+    /// The same state waiting this long for another instance's lock.
+    #[cfg(test)]
+    fn with_lock_wait(mut self, wait: Duration) -> Self {
+        self.lock_wait = wait;
         self
     }
 
@@ -451,6 +471,7 @@ impl ClusterAccessState {
 
     /// This instance's next change: waits for the one under way here, then for
     /// the lock across instances, at most [`LOCK_WAIT`].
+    /// Without it nothing is written ([`Inner::commit`]).
     fn turn(&self) -> Turn<'_> {
         let unlocked_at = self
             .changing
@@ -464,34 +485,26 @@ impl ClusterAccessState {
                 if let Some(rest) = unlocked_at.and_then(|at| LOCK_TURN.checked_sub(at.elapsed())) {
                     std::thread::sleep(rest);
                 }
-                lock_across_instances(&path, LOCK_WAIT)
+                lock_across_instances(&path, self.lock_wait)
             }
             None => Lock::NotNeeded,
         };
         Turn { lock, unlocked_at }
     }
 
-    /// Record the first-sight access of those of `names` that have none, saved.
-    /// A failed save is logged: the decision is kept in memory for this run.
-    fn see(&self, names: &[String]) {
-        {
-            let mut inner = self.lock();
-            inner.refresh();
-            if !names.iter().any(|name| unseen(&inner.file, name)) {
-                return;
-            }
-        }
-        let turn = self.turn();
+    /// Decide the first-sight access of those of `names` that have none, and
+    /// save it when the lock is free right now; else, or when the save fails,
+    /// the decision is kept in memory and [`Self::tick`] saves it. Never waits
+    /// for another instance: the write guard comes through here.
+    fn see(&self, names: &[String]) -> MutexGuard<'_, Inner> {
         let mut inner = self.lock();
-        let (next, saved) = inner.change(&turn, |file| {
-            for name in names {
-                first_sight(file, name);
+        inner.refresh();
+        if inner.decide(names) {
+            if let Err(NotSaved::Failed(e)) = inner.save_pending() {
+                eprintln!("cluster settings: could not save: {e}");
             }
-        });
-        if let Err(e) = saved {
-            eprintln!("cluster settings: could not save: {e}");
         }
-        inner.file = next;
+        inner
     }
 
     /// The saved settings as they are on disk now: read again when another
@@ -507,11 +520,9 @@ impl ClusterAccessState {
     /// sight, one save for all of them).
     ///
     /// A failed save is logged, not returned: the labels are still answered,
-    /// and the records are written with the next change.
+    /// and the records are written later.
     pub fn settings(&self, names: &[String]) -> ClusterSettingsView {
-        self.see(names);
-        let mut inner = self.lock();
-        inner.refresh();
+        let mut inner = self.see(names);
         let now = self.now();
         let recovered = std::mem::take(&mut inner.recovered_pending);
         inner.view(names, recovered, now)
@@ -528,8 +539,9 @@ impl ClusterAccessState {
         let turn = self.turn();
         let mut inner = self.lock();
         let now = self.now();
-        let (next, saved) = inner.change(&turn, |file| {
-            first_sight(file, context);
+        inner.refresh();
+        inner.decide(&[context.to_string()]);
+        let saved = inner.commit(&turn.lock, false, |file| {
             // Only the environment: the rest of the record is kept.
             file.contexts
                 .entry(context.to_string())
@@ -537,20 +549,17 @@ impl ClusterAccessState {
                 .environment = setting;
         });
         saved.map_err(|e| e.to_string())?;
-        inner.file = next;
         Ok(inner.view(&[context.to_string()], false, now))
     }
 
     /// Whether a write to `context` may run now. Reads the file again when
-    /// it changed on disk, records a context not seen before (first sight,
-    /// saved), then: saved writable → yes; saved read-only → only while a
+    /// it changed on disk, decides a context not seen before (first sight),
+    /// then: saved writable → yes; saved read-only → only while a
     /// timed unlock runs. An ended unlock is left for [`Self::tick`] to
-    /// remove, so the end is always told to the webview. Only a context never
-    /// seen waits for another instance's change, to be recorded.
+    /// remove, so the end is always told to the webview. It never waits for
+    /// another instance.
     pub fn write_allowed(&self, context: &str) -> bool {
-        self.see(&[context.to_string()]);
-        let mut inner = self.lock();
-        inner.refresh();
+        let inner = self.see(&[context.to_string()]);
         // Read last: no wait comes between the time and the answer.
         inner.effective(context, self.now()).0 == Access::Writable
     }
@@ -558,7 +567,8 @@ impl ClusterAccessState {
     /// Make `context` writable: `Always` saves it writable; a number of
     /// minutes saves it read-only and unlocks it in memory until now plus
     /// that time (choosing again restarts the time from now). Nothing
-    /// changes when the file cannot be saved: the safe side.
+    /// changes when it cannot be saved, or another instance keeps the lock:
+    /// the safe side.
     pub fn make_writable(
         &self,
         context: &str,
@@ -581,23 +591,19 @@ impl ClusterAccessState {
         // Read-only for this session only: the file may already say what
         // is asked, but nothing is unlocked until a save succeeds.
         let force = inner.session_read_only.contains(context);
-        let change = inner.change_with(&turn, force, |file| set_access(file, context, saved));
-        change.saved.map_err(|e| e.to_string())?;
-        inner.file = change.file;
+        inner
+            .commit(&turn.lock, force, |file| set_access(file, context, saved))
+            .map_err(|e| e.to_string())?;
+        // What is saved now counts, not what waited to be.
+        inner.release(context);
         match until {
             None => {
                 inner.unlocks.remove(context);
-                inner.session_read_only.remove(context);
-                inner.unconfirmed.remove(context);
             }
             Some(duration) => {
                 // An end past what the clock can hold is no unlock at all.
                 let end = now.checked_add(duration).unwrap_or(now);
                 inner.unlocks.insert(context.to_string(), end);
-                // Its end must find it read-only.
-                if turn.contended() {
-                    inner.hold_read_only(context);
-                }
             }
         }
         Ok(inner.view(&[context.to_string()], false, now))
@@ -612,43 +618,43 @@ impl ClusterAccessState {
     /// meanwhile: the answer then carries the reason in `save_error`, so the
     /// webview can say it was not saved.
     ///
-    /// When another instance held the lock too long, its save may come after
-    /// this one and undo it: the context is held read-only in memory until
-    /// [`Self::tick`] has saved it under the lock.
+    /// When another instance keeps the lock too long nothing is written, which
+    /// its save could undo, or which could undo its save: the context is held
+    /// read-only in memory until [`Self::tick`] saves it, and the answer says
+    /// `not_saved_yet`.
     pub fn make_read_only(&self, context: &str) -> Result<ClusterSettingsView, String> {
         self.lock().closing.push(context.to_string());
         let turn = self.turn();
         let mut inner = self.lock();
         let now = self.now();
-        let change = inner.change_with(&turn, false, |file| {
+        let saved = inner.commit(&turn.lock, false, |file| {
             set_access(file, context, Access::ReadOnly);
         });
         inner.unlocks.remove(context);
-        let save_error = match change.saved {
-            Ok(()) => {
-                inner.file = change.file;
-                if turn.contended() {
-                    inner.hold_read_only(context);
-                } else {
-                    inner.session_read_only.remove(context);
-                    inner.unconfirmed.remove(context);
-                }
-                None
+        let mut save_error = None;
+        let mut not_saved_yet = false;
+        match saved {
+            Ok(()) => inner.release(context),
+            Err(NotSaved::HeldElsewhere) => {
+                inner.session_read_only.insert(context.to_string());
+                inner.unconfirmed.insert(context.to_string());
+                not_saved_yet = true;
             }
             // Memory keeps what is on disk, so the next "make read-only"
             // tries the save again.
-            Err(e) => {
+            Err(NotSaved::Failed(e)) => {
                 eprintln!("cluster settings: could not save {context} read-only: {e}");
                 inner.session_read_only.insert(context.to_string());
-                Some(e.to_string())
+                save_error = Some(e.to_string());
             }
-        };
+        }
         // Recorded by now, one way or the other.
         if let Some(at) = inner.closing.iter().position(|name| name == context) {
             inner.closing.swap_remove(at);
         }
         let mut view = inner.view(&[context.to_string()], false, now);
         view.save_error = save_error;
+        view.not_saved_yet = not_saved_yet;
         Ok(view)
     }
 
@@ -662,7 +668,7 @@ impl ClusterAccessState {
         let turn = self.turn();
         let mut inner = self.lock();
         let now = self.now();
-        let (next, saved) = inner.change(&turn, |file| {
+        let saved = inner.commit(&turn.lock, false, |file| {
             if let Some(confirm) = confirm_unlock {
                 file.confirm_unlock = confirm;
             }
@@ -671,15 +677,14 @@ impl ClusterAccessState {
             }
         });
         saved.map_err(|e| e.to_string())?;
-        inner.file = next;
         Ok(inner.view(&[], false, now))
     }
 
     /// Called every second: ends the timed unlocks whose time has come and
     /// notices a file another instance changed, whether this tick read it or
     /// an earlier read did (a write check, an answer). True when either
-    /// happened, so the webview is told. It also saves again what was made
-    /// read-only without the lock, once the lock is free.
+    /// happened, so the webview is told. It also saves what waits for
+    /// another instance's lock, once that is free.
     pub fn tick(&self) -> bool {
         let now = self.now();
         let mut inner = self.lock();
@@ -687,9 +692,30 @@ impl ClusterAccessState {
         inner.unlocks.retain(|_, end| *end > now);
         let ended = inner.unlocks.len() != running;
         inner.refresh();
-        inner.confirm_read_only();
+        // Not saved: kept in memory, and tried again at the next tick.
+        let _ = inner.save_pending();
         let reloaded = std::mem::take(&mut inner.reloaded_from_disk);
         ended || reloaded
+    }
+
+    /// The app exits: one last try, at most `wait`, to save what waits for
+    /// another instance's lock.
+    pub fn save_before_exit(&self, wait: Duration) {
+        let start = Instant::now();
+        loop {
+            // Let go between two tries: a change under way needs it.
+            let saved = self.lock().save_pending();
+            match saved {
+                Ok(()) => return,
+                Err(NotSaved::HeldElsewhere) if start.elapsed() < wait => {
+                    std::thread::sleep(LOCK_PAUSE);
+                }
+                Err(e) => {
+                    eprintln!("cluster settings: not saved before the exit: {e}");
+                    return;
+                }
+            }
+        }
     }
 
     /// Replace the variants after validating them; answers what was saved.
@@ -697,9 +723,8 @@ impl ClusterAccessState {
         let valid = validate_variants(variants).map_err(|e| e.to_string())?;
         let turn = self.turn();
         let mut inner = self.lock();
-        let (next, saved) = inner.change(&turn, |file| file.variants = valid.clone());
+        let saved = inner.commit(&turn.lock, false, |file| file.variants = valid.clone());
         saved.map_err(|e| e.to_string())?;
-        inner.file = next;
         Ok(valid)
     }
 }
@@ -733,107 +758,102 @@ impl Inner {
         }
     }
 
-    /// One change: `edit` applied to the settings as they are on disk now,
-    /// then saved, the whole in this instance's turn (its lock across
-    /// instances), so a change another instance saves meanwhile is never
-    /// overwritten. Nothing is
-    /// written when `edit` changes nothing, unless `force`. Memory is left to
-    /// the caller, which keeps the change or not.
-    ///
-    /// An instance that could not have the lock (held elsewhere past
-    /// [`LOCK_WAIT`], or not to be had) saves without it, so the file may
-    /// change between the read and the save even here: `edit` is then applied
-    /// again to what is there, up to [`TRIES`] times.
-    fn change_with(
-        &mut self,
-        _turn: &Turn<'_>,
-        force: bool,
-        mut edit: impl FnMut(&mut SettingsFile),
-    ) -> Change {
-        let mut tries = 0;
-        loop {
-            tries += 1;
-            self.refresh();
-            let mut file = self.file.clone();
-            edit(&mut file);
-            if file == self.file && !force {
-                return Change {
-                    file,
-                    saved: Ok(()),
-                };
-            }
-            let saved = self.save(&file, tries < TRIES);
-            if !matches!(saved, Ok(false)) {
-                return Change {
-                    file,
-                    saved: saved.map(|_| ()),
-                };
+    /// Decide in memory the first-sight access of those of `names` that have
+    /// none; true when there was one.
+    fn decide(&mut self, names: &[String]) -> bool {
+        let mut decided = false;
+        for name in names {
+            if unseen(&self.file, name) && !self.first_seen.contains_key(name) {
+                let access = initial_access(&self.file, name);
+                self.first_seen.insert(name.clone(), access);
+                decided = true;
             }
         }
+        decided
     }
 
-    /// [`Self::change_with`], writing only a change: the settings changed, and
-    /// how the save went.
-    fn change(
+    /// One change: `edit` applied to the settings as they are on disk now,
+    /// then saved under `lock`, with the first-sight accesses not saved yet.
+    /// Memory follows once it is saved. Nothing is written when nothing
+    /// changes, unless `force`, nor while another instance has the lock: it has
+    /// read the file and is about to save it.
+    ///
+    /// The file may change between the read and the save all the same: where
+    /// there are no locks, or by a version of the app that takes none. `edit`
+    /// is then applied again to what is there, up to [`TRIES`] times, and never
+    /// saved over what was not read.
+    fn commit(
         &mut self,
-        turn: &Turn<'_>,
-        edit: impl FnMut(&mut SettingsFile),
-    ) -> (SettingsFile, io::Result<()>) {
-        let change = self.change_with(turn, false, edit);
-        (change.file, change.saved)
+        lock: &Lock,
+        force: bool,
+        mut edit: impl FnMut(&mut SettingsFile),
+    ) -> Result<(), NotSaved> {
+        if matches!(lock, Lock::HeldElsewhere) {
+            return Err(NotSaved::HeldElsewhere);
+        }
+        for _ in 0..TRIES {
+            self.refresh();
+            let mut next = self.file.clone();
+            for (name, access) in &self.first_seen {
+                if unseen(&next, name) {
+                    set_access(&mut next, name, *access);
+                }
+            }
+            edit(&mut next);
+            if (next == self.file && !force) || self.save(&next)? {
+                self.file = next;
+                self.first_seen.clear();
+                return Ok(());
+            }
+        }
+        Err(NotSaved::HeldElsewhere)
     }
 
-    /// Save `file`; with `unless_changed`, only when the file on disk is
-    /// still the one last read. Answers whether it was written.
-    fn save(&mut self, file: &SettingsFile, unless_changed: bool) -> io::Result<bool> {
+    /// Save `file` unless the one on disk is no longer the one last read.
+    /// Answers whether it was written.
+    fn save(&mut self, file: &SettingsFile) -> io::Result<bool> {
         let Some(path) = &self.path else {
             return Ok(true);
         };
-        let over = unless_changed.then_some(self.stamp);
-        match save_over(path, file, over)? {
-            Some(stamp) => {
-                self.stamp = Some(stamp);
-                Ok(true)
-            }
-            None => Ok(false),
+        let saved = save_over(path, file, self.stamp)?;
+        if saved.is_some() {
+            self.stamp = saved;
         }
+        Ok(saved.is_some())
     }
 
-    /// Keep `context` read-only in memory until it is saved under the lock.
-    fn hold_read_only(&mut self, context: &str) {
-        self.session_read_only.insert(context.to_string());
-        self.unconfirmed.insert(context.to_string());
+    /// `context` is saved: nothing is held for it in memory any more.
+    fn release(&mut self, context: &str) {
+        self.session_read_only.remove(context);
+        self.unconfirmed.remove(context);
     }
 
-    /// Save again, under the lock, the contexts made read-only without it: the
-    /// instance that held it has saved by then, so nothing can undo it any
-    /// more. While the lock is still held, or the save fails, they stay
-    /// read-only in memory and the next tick tries again.
-    fn confirm_read_only(&mut self) {
-        if self.unconfirmed.is_empty() {
-            return;
+    /// Save what waits in memory for the lock, if that is free right now: the
+    /// contexts made read-only (those still being made so included) and the
+    /// first-sight accesses. What is not saved stays as it is.
+    fn save_pending(&mut self) -> Result<(), NotSaved> {
+        let read_only: Vec<String> = self
+            .unconfirmed
+            .iter()
+            .chain(&self.closing)
+            .cloned()
+            .collect();
+        if read_only.is_empty() && self.first_seen.is_empty() {
+            return Ok(());
         }
-        let Some(path) = self.path.clone() else {
-            return;
+        let lock = match self.path.as_deref() {
+            Some(path) => lock_across_instances(path, Duration::ZERO),
+            None => Lock::NotNeeded,
         };
-        let lock = lock_across_instances(&path, Duration::ZERO);
-        if matches!(lock, Lock::HeldElsewhere) {
-            return;
-        }
-        self.refresh();
-        let mut next = self.file.clone();
-        for context in &self.unconfirmed {
-            set_access(&mut next, context, Access::ReadOnly);
-        }
-        if next != self.file {
-            if self.save(&next, false).is_err() {
-                return;
+        self.commit(&lock, false, |file| {
+            for context in &read_only {
+                set_access(file, context, Access::ReadOnly);
             }
-            self.file = next;
-        }
+        })?;
         for context in std::mem::take(&mut self.unconfirmed) {
             self.session_read_only.remove(&context);
         }
+        Ok(())
     }
 
     /// The access of `name` in force at `now`, and the end of its unlock
@@ -851,6 +871,7 @@ impl Inner {
                 .contexts
                 .get(name)
                 .and_then(|r| r.access)
+                .or_else(|| self.first_seen.get(name).copied())
                 .unwrap_or_else(|| initial_access(&self.file, name))
         };
         match (saved, self.unlocks.get(name)) {
@@ -880,6 +901,7 @@ impl Inner {
             confirm_unlock: self.file.confirm_unlock,
             read_only_from_start: self.file.read_only_from_start.iter().copied().collect(),
             save_error: None,
+            not_saved_yet: false,
         }
     }
 }
@@ -935,12 +957,30 @@ fn set_access(file: &mut SettingsFile, context: &str, access: Access) {
     file.contexts.entry(context.to_string()).or_default().access = Some(access);
 }
 
-/// What one change came to.
-struct Change {
-    /// The settings changed.
-    file: SettingsFile,
-    /// How the save went.
-    saved: io::Result<()>,
+/// Why a change is not saved.
+#[derive(Debug)]
+enum NotSaved {
+    /// Another instance has the lock, or keeps changing the file.
+    HeldElsewhere,
+    /// The file could not be written.
+    Failed(io::Error),
+}
+
+impl From<io::Error> for NotSaved {
+    fn from(e: io::Error) -> Self {
+        NotSaved::Failed(e)
+    }
+}
+
+impl std::fmt::Display for NotSaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotSaved::HeldElsewhere => {
+                f.write_str("Another CubeLite is saving its settings: try again")
+            }
+            NotSaved::Failed(e) => e.fmt(f),
+        }
+    }
 }
 
 /// One change's turn: no other change of this instance runs meanwhile, and
@@ -949,14 +989,6 @@ struct Turn<'a> {
     lock: Lock,
     /// When this instance last let the lock go.
     unlocked_at: MutexGuard<'a, Option<Instant>>,
-}
-
-impl Turn<'_> {
-    /// Another instance held the lock past [`LOCK_WAIT`]: what is saved without
-    /// it, that instance's own save may still undo.
-    fn contended(&self) -> bool {
-        matches!(self.lock, Lock::HeldElsewhere)
-    }
 }
 
 impl Drop for Turn<'_> {
@@ -979,8 +1011,8 @@ const LOCK_PAUSE: Duration = Duration::from_millis(2);
 /// several [`LOCK_PAUSE`]s, so an instance that waits finds it free.
 const LOCK_TURN: Duration = Duration::from_millis(15);
 
-/// How many times a change is applied to a file that keeps changing; the last
-/// one is saved whatever is there.
+/// How many times a change is applied to a file that keeps changing before it
+/// is given up.
 const TRIES: u32 = 5;
 
 /// The lock across instances, as a change got it.
@@ -989,18 +1021,20 @@ enum Lock {
     Held(fs::File),
     /// Settings kept in memory only: nothing to lock.
     NotNeeded,
-    /// Another process kept it for the whole wait.
+    /// Another process kept it for the whole wait: nothing is written.
     HeldElsewhere,
-    /// It cannot be taken here (no such directory, no locks on this file system).
+    /// It cannot be taken here (no such directory, no locks on this file
+    /// system, as on some network folders): a change goes ahead without it.
+    /// Not guaranteed then: two instances that save in the same instant, one
+    /// between the other's last look at the file and its rename, lose one of
+    /// the two changes, a "make read-only" included.
     Unavailable,
 }
 
 /// The lock that keeps two instances' changes apart: an exclusive advisory
 /// lock on `cluster-access.json.lock` beside the file, held from the read
 /// to the write and let go when the handle drops. When it cannot be taken
-/// within `wait` (another process keeps it, a directory that cannot be
-/// written, a file system without locks) the change goes ahead without it,
-/// logged: a lock must never stop a change. With no `wait` it is tried once,
+/// within `wait` the answer says why, logged. With no `wait` it is tried once,
 /// and nothing is logged.
 ///
 /// `File::try_lock` is newer (Rust 1.89) than the `msrv` in `.clippy.toml`
@@ -1009,6 +1043,16 @@ enum Lock {
 #[allow(clippy::incompatible_msrv)]
 fn lock_across_instances(path: &Path, wait: Duration) -> Lock {
     let lock = path.with_file_name(format!("{FILE_NAME}.lock"));
+    let failed = |reason: String, then: &str| {
+        if !wait.is_zero() {
+            let lock = lock.display();
+            eprintln!("cluster settings: could not lock {lock} ({reason}); {then}");
+        }
+    };
+    let unavailable = |e: io::Error| {
+        failed(e.to_string(), "changing without it");
+        Lock::Unavailable
+    };
     let handle = match private_file()
         .create(true)
         .truncate(false)
@@ -1016,7 +1060,7 @@ fn lock_across_instances(path: &Path, wait: Duration) -> Lock {
         .open(&lock)
     {
         Ok(handle) => handle,
-        Err(e) => return without_lock(&lock, wait, &e.to_string(), Lock::Unavailable),
+        Err(e) => return unavailable(e),
     };
     let start = Instant::now();
     loop {
@@ -1024,27 +1068,14 @@ fn lock_across_instances(path: &Path, wait: Duration) -> Lock {
             Ok(()) => return Lock::Held(handle),
             Err(fs::TryLockError::WouldBlock) => {
                 if start.elapsed() >= wait {
-                    let reason = "held by another process";
-                    return without_lock(&lock, wait, reason, Lock::HeldElsewhere);
+                    failed("held by another process".to_string(), "nothing written");
+                    return Lock::HeldElsewhere;
                 }
                 std::thread::sleep(LOCK_PAUSE);
             }
-            Err(fs::TryLockError::Error(e)) => {
-                return without_lock(&lock, wait, &e.to_string(), Lock::Unavailable)
-            }
+            Err(fs::TryLockError::Error(e)) => return unavailable(e),
         }
     }
-}
-
-/// `outcome`, logged when a change goes ahead on it.
-fn without_lock(lock: &Path, wait: Duration, reason: &str, outcome: Lock) -> Lock {
-    if !wait.is_zero() {
-        eprintln!(
-            "cluster settings: could not lock {} ({reason}); changing without it",
-            lock.display()
-        );
-    }
-    outcome
 }
 
 /// Options for a file only the user can read, on Unix; elsewhere the profile
@@ -1085,17 +1116,6 @@ fn initial_access(file: &SettingsFile, name: &str) -> Access {
 /// Whether `name` has no access decided yet (first sight would record it).
 fn unseen(file: &SettingsFile, name: &str) -> bool {
     file.contexts.get(name).is_none_or(|r| r.access.is_none())
-}
-
-/// Record `name` with its first-sight access when it has none yet (no
-/// record, or a record of the first part). True when `file` changed.
-fn first_sight(file: &mut SettingsFile, name: &str) -> bool {
-    if !unseen(file, name) {
-        return false;
-    }
-    let access = initial_access(file, name);
-    file.contexts.entry(name.to_string()).or_default().access = Some(access);
-    true
 }
 
 /// `time` in Unix milliseconds.
@@ -1159,14 +1179,10 @@ static SAVES: AtomicU64 = AtomicU64::new(0);
 /// the rename (which keeps it): a stamp read from `path` after the rename
 /// could be another instance's, renamed in between.
 ///
-/// With `over`, nothing is written and the answer is `None` when the file at
-/// `path` is no longer the one of that stamp (one that is gone counts as
-/// unchanged). Only the rename follows that check.
-fn save_over(
-    path: &Path,
-    file: &SettingsFile,
-    over: Option<Option<Stamp>>,
-) -> io::Result<Option<Stamp>> {
+/// Nothing is written and the answer is `None` when the file at `path` is no
+/// longer the one of the stamp `read` (one that is gone counts as unchanged).
+/// Only the rename follows that check.
+fn save_over(path: &Path, file: &SettingsFile, read: Option<Stamp>) -> io::Result<Option<Stamp>> {
     let text = serde_json::to_vec_pretty(file).map_err(io::Error::other)?;
     let n = SAVES.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_file_name(format!("{FILE_NAME}.{}.{n}.tmp", std::process::id()));
@@ -1176,7 +1192,7 @@ fn save_over(
         out.sync_all()?;
         let stamp = stamp_of_meta(&out.metadata()?);
         let now = stamp_of(path);
-        if now.is_some() && over.is_some_and(|read| read != now) {
+        if now.is_some() && read != now {
             return Ok(None);
         }
         fs::rename(&tmp, path)?;
@@ -2222,49 +2238,85 @@ mod tests {
         assert!(!a.tick(), "once");
     }
 
-    #[test]
-    fn two_instances_changing_at_once_lose_nothing() {
+    /// Two instances, each with its own changes, none lost and each as asked.
+    fn two_instances_changing_at_once(lock_wait: Duration) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (a, _) = ClusterAccessState::load(file_in(&dir));
-        let (b, _) = ClusterAccessState::load(file_in(&dir));
+        let load = || {
+            ClusterAccessState::load(file_in(&dir))
+                .0
+                .with_lock_wait(lock_wait)
+        };
+        let (a, b) = (load(), load());
         const EACH: usize = 60;
+        let refused = AtomicU64::new(0);
+        let not_yet = AtomicU64::new(0);
+        // As the user does when told to try again.
+        let retried = |change: &dyn Fn() -> Result<ClusterSettingsView, String>| {
+            while let Err(e) = change() {
+                assert_eq!(e, NotSaved::HeldElsewhere.to_string());
+                refused.fetch_add(1, Ordering::Relaxed);
+            }
+        };
         std::thread::scope(|scope| {
             for (state, prefix) in [(&a, "a"), (&b, "b")] {
+                let (retried, not_yet) = (&retried, &not_yet);
                 scope.spawn(move || {
                     for i in 0..EACH {
                         let name = format!("{prefix}-{i}");
                         match i % 3 {
                             0 => {
-                                state.make_read_only(&name).expect("read-only");
+                                let view = state.make_read_only(&name).expect("read-only");
+                                not_yet.fetch_add(view.not_saved_yet.into(), Ordering::Relaxed);
                             }
-                            1 => {
-                                state
-                                    .make_writable(&name, UnlockFor::Always)
-                                    .expect("writable");
-                            }
+                            1 => retried(&|| state.make_writable(&name, UnlockFor::Always)),
                             _ => {
-                                state
-                                    .set_environment(&name, manual(Some(Development)))
-                                    .expect("environment");
+                                retried(&|| state.set_environment(&name, manual(Some(Development))))
                             }
                         }
                     }
+                    state.save_before_exit(Duration::from_secs(30));
                 });
             }
         });
+        println!("refused {refused:?}, not saved yet {not_yet:?}");
         let (reloaded, _) = ClusterAccessState::load(file_in(&dir));
         let file = reloaded.lock().file.clone();
-        let lost: Vec<_> = ["a", "b"]
+        let wrong: Vec<_> = ["a", "b"]
             .iter()
-            .flat_map(|prefix| (0..EACH).map(move |i| format!("{prefix}-{i}")))
-            .filter(|name| !file.contexts.contains_key(name))
+            .flat_map(|prefix| (0..EACH).map(move |i| (i, format!("{prefix}-{i}"))))
+            .filter(|(i, name)| {
+                let found = file.contexts.get(name).map(|r| (r.access, r.environment));
+                let expected = match i % 3 {
+                    0 => (Access::ReadOnly, EnvironmentSetting::Detected),
+                    1 => (Access::Writable, EnvironmentSetting::Detected),
+                    _ => (Access::Writable, manual(Some(Development))),
+                };
+                found != Some((Some(expected.0), expected.1))
+            })
             .collect();
-        assert!(lost.is_empty(), "changes lost: {lost:?}");
+        assert!(wrong.is_empty(), "changes lost: {wrong:?}");
+    }
+
+    #[test]
+    fn two_instances_changing_at_once_lose_nothing() {
+        two_instances_changing_at_once(LOCK_WAIT);
+    }
+
+    #[test]
+    fn two_instances_that_wait_hardly_at_all_lose_nothing() {
+        two_instances_changing_at_once(Duration::from_millis(40));
+    }
+
+    /// No wait: each change that finds the lock taken is refused, or waits in
+    /// memory, so what follows a refusal is exercised on any machine.
+    #[test]
+    fn two_instances_that_do_not_wait_lose_nothing() {
+        two_instances_changing_at_once(Duration::ZERO);
     }
 
     /// Save `file` whatever is at `path`, as another instance does.
     fn save(path: &Path, file: &SettingsFile) -> io::Result<()> {
-        save_over(path, file, None).map(|_| ())
+        save_over(path, file, stamp_of(path)).map(|_| ())
     }
 
     /// The lock file, held as another instance holds it.
@@ -2272,26 +2324,6 @@ mod tests {
         let lock = fs::File::create(dir.path().join(format!("{FILE_NAME}.lock"))).expect("lock");
         lock.lock().expect("held");
         lock
-    }
-
-    #[test]
-    fn a_lock_held_elsewhere_holds_no_write_check_up() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let held = held_elsewhere(&dir);
-        let (state, _) = ClusterAccessState::load(file_in(&dir));
-        std::thread::scope(|scope| {
-            let (send, answer) = std::sync::mpsc::channel();
-            let state = &state;
-            scope.spawn(move || send.send(state.write_allowed("minikube")));
-            let answered = answer.recv_timeout(Duration::from_secs(10));
-            // Let go first: the test ends either way.
-            drop(held);
-            assert_eq!(answered, Ok(true));
-        });
-        assert_eq!(
-            saved_access(&file_in(&dir), "minikube"),
-            serde_json::json!("writable")
-        );
     }
 
     #[test]
@@ -2360,7 +2392,7 @@ mod tests {
     }
 
     #[test]
-    fn read_only_saved_without_the_lock_outlasts_the_save_of_its_holder() {
+    fn read_only_that_waits_for_the_lock_outlasts_the_save_of_its_holder() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = file_in(&dir);
         let (state, _) = ClusterAccessState::load(path.clone());
@@ -2368,8 +2400,15 @@ mod tests {
         // Another instance has read the file and is about to save it.
         let held = held_elsewhere(&dir);
         let read_before = state.lock().file.clone();
-        let view = state.make_read_only("minikube").expect("without the lock");
+        let view = state.make_read_only("minikube").expect("in memory");
         assert_eq!(access(&view, "minikube"), ("read_only", None));
+        assert!(view.not_saved_yet, "and says so");
+        assert_eq!(view.save_error, None);
+        assert_eq!(
+            saved_access(&path, "minikube"),
+            serde_json::json!("writable"),
+            "nothing written while it is held"
+        );
         save(&path, &read_before).expect("the other instance saves");
         assert_eq!(
             saved_access(&path, "minikube"),
@@ -2396,50 +2435,96 @@ mod tests {
     }
 
     #[test]
-    fn a_timed_unlock_saved_without_the_lock_still_ends_read_only() {
+    fn a_timed_unlock_ends_at_once_while_another_instance_keeps_the_lock() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = file_in(&dir);
         let clock = TestClock::at(1_800_000_000);
         let (state, _) = ClusterAccessState::load(path.clone());
         let state = state.with_clock(clock.reader());
-        state.settings(&names(&["minikube"]));
-        let held = held_elsewhere(&dir);
-        let read_before = state.lock().file.clone();
         state
             .make_writable("minikube", UnlockFor::Minutes(5))
-            .expect("without the lock");
-        save(&path, &read_before).expect("the other instance saves");
-        drop(held);
+            .expect("unlock");
+        let _held = held_elsewhere(&dir);
         assert!(state.write_allowed("minikube"));
         clock.set(clock.now() + Duration::from_secs(5 * 60));
         assert!(!state.write_allowed("minikube"));
-        state.tick();
+        assert!(state.tick(), "told");
+        // Saved read-only when it was unlocked: nothing is left to save.
+        assert_eq!(
+            saved_access(&path, "minikube"),
+            serde_json::json!("read_only")
+        );
+        state.lock().save_pending().expect("nothing waits");
+    }
+
+    #[test]
+    fn what_waits_for_the_lock_is_saved_at_exit_when_it_comes_free() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = file_in(&dir);
+        let (state, _) = ClusterAccessState::load(path.clone());
+        let state = state.with_lock_wait(Duration::from_millis(40));
+        state.settings(&names(&["minikube"]));
+        let held = held_elsewhere(&dir);
+        state.make_read_only("minikube").expect("in memory");
+        assert!(state.write_allowed("kind-dev"));
+        // Still held: the exit does not wait for ever, and writes nothing.
+        let start = Instant::now();
+        state.save_before_exit(Duration::from_millis(50));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            saved_access(&path, "minikube"),
+            serde_json::json!("writable")
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                drop(held);
+            });
+            state.save_before_exit(Duration::from_secs(10));
+        });
+        assert_eq!(
+            saved_access(&path, "minikube"),
+            serde_json::json!("read_only")
+        );
+        assert_eq!(
+            saved_access(&path, "kind-dev"),
+            serde_json::json!("writable")
+        );
+    }
+
+    #[test]
+    fn a_read_only_still_waiting_for_its_turn_is_saved_at_exit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = file_in(&dir);
+        let (state, _) = ClusterAccessState::load(path.clone());
+        state.settings(&names(&["minikube"]));
+        state.lock().closing.push("minikube".to_string());
+        state.save_before_exit(Duration::ZERO);
         assert_eq!(
             saved_access(&path, "minikube"),
             serde_json::json!("read_only")
         );
     }
 
-    /// A change, with another instance's save landing between its read and its own save.
-    fn change_keeps_a_save_that_lands_meanwhile(locked_elsewhere: bool) {
+    #[test]
+    fn a_change_keeps_what_is_saved_without_the_lock_meanwhile() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = file_in(&dir);
         let (state, _) = ClusterAccessState::load(path.clone());
         state.settings(&names(&["minikube", "kind-dev"]));
-        let _held = locked_elsewhere.then(|| held_elsewhere(&dir));
         let turn = state.turn();
-        assert_eq!(turn.contended(), locked_elsewhere);
         let mut inner = state.lock();
         let mut others = Some(inner.file.clone());
-        let (_, saved) = inner.change(&turn, |file| {
-            // Between this instance's read and its save.
-            if let Some(mut theirs) = others.take() {
-                set_access(&mut theirs, "minikube", Access::ReadOnly);
-                save(&path, &theirs).expect("the other instance saves");
-            }
-            set_access(file, "kind-dev", Access::ReadOnly);
-        });
-        saved.expect("saved");
+        inner
+            .commit(&turn.lock, false, |file| {
+                // Between this instance's read and its save.
+                if let Some(mut theirs) = others.take() {
+                    set_access(&mut theirs, "minikube", Access::ReadOnly);
+                    save(&path, &theirs).expect("the other instance saves");
+                }
+                set_access(file, "kind-dev", Access::ReadOnly);
+            })
+            .expect("saved");
         for name in ["minikube", "kind-dev"] {
             assert_eq!(
                 saved_access(&path, name),
@@ -2449,14 +2534,99 @@ mod tests {
         }
     }
 
+    /// B saves a read-only between each of A's reads and its save, as an
+    /// instance does whose lock A could not wait for (or that takes none).
     #[test]
-    fn a_change_without_the_lock_keeps_what_another_instance_saves_meanwhile() {
-        change_keeps_a_save_that_lands_meanwhile(true);
+    fn a_change_never_overwrites_what_it_has_not_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = file_in(&dir);
+        let (a, _) = ClusterAccessState::load(path.clone());
+        a.settings(&names(&["minikube", "kind-dev"]));
+        let (b, _) = ClusterAccessState::load(path.clone());
+        let mut n = 0;
+        let turn = a.turn();
+        let mut inner = a.lock();
+        let saved = inner.commit(&turn.lock, false, |file| {
+            n += 1;
+            let mut theirs = b.lock().file.clone();
+            // Another length each time, whatever the clock's resolution.
+            set_access(&mut theirs, &"x".repeat(n), Access::Writable);
+            set_access(&mut theirs, "minikube", Access::ReadOnly);
+            save(&path, &theirs).expect("B saves");
+            set_access(file, "kind-dev", Access::ReadOnly);
+        });
+        assert!(matches!(saved, Err(NotSaved::HeldElsewhere)), "{saved:?}");
+        assert_eq!(n, TRIES as usize);
+        drop(inner);
+        drop(turn);
+        for _ in 0..2 {
+            for state in [&a, &b] {
+                assert!(!state.write_allowed("minikube"));
+                state.tick();
+            }
+        }
+        assert_eq!(
+            saved_access(&path, "minikube"),
+            serde_json::json!("read_only")
+        );
     }
 
     #[test]
-    fn a_change_under_the_lock_keeps_what_is_saved_without_it_meanwhile() {
-        change_keeps_a_save_that_lands_meanwhile(false);
+    fn a_change_that_cannot_have_the_lock_changes_nothing_and_asks_to_try_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = file_in(&dir);
+        let (state, _) = ClusterAccessState::load(path.clone());
+        state.settings(&names(&["minikube", PROD]));
+        let before = fs::read(&path).expect("saved");
+        let held = held_elsewhere(&dir);
+        let env = manual(Some(Development));
+        let mut variants = Variants::default();
+        variants.0.insert(Development, vec!["sandbox".to_string()]);
+        let refused = [
+            state.make_writable(PROD, UnlockFor::Always).err(),
+            state.make_writable(PROD, UnlockFor::Minutes(5)).err(),
+            state.set_environment("minikube", env).err(),
+            state.set_access_preferences(Some(false), None).err(),
+            state.set_variants(&variants).err(),
+        ];
+        for (i, error) in refused.iter().enumerate() {
+            let text = "Another CubeLite is saving its settings: try again";
+            assert_eq!(error.as_deref(), Some(text), "change {i}");
+        }
+        drop(held);
+        state.tick();
+        assert!(!state.write_allowed(PROD));
+        let view = state.settings(&names(&["minikube"]));
+        assert_eq!(one(&view, "minikube"), (None, "detected"));
+        assert!(view.confirm_unlock);
+        assert_eq!(fs::read(&path).expect("there"), before, "nothing written");
+    }
+
+    #[test]
+    fn a_write_check_of_a_context_never_seen_does_not_wait_for_the_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = file_in(&dir);
+        let (state, _) = ClusterAccessState::load(path.clone());
+        let held = held_elsewhere(&dir);
+        let start = Instant::now();
+        assert!(state.write_allowed("minikube"));
+        assert!(!state.write_allowed(PROD));
+        let view = state.settings(&names(&["minikube", PROD]));
+        assert_eq!(access(&view, PROD), ("read_only", None));
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(!path.exists(), "nothing written while it is held");
+        // Decided once: what another instance changes meanwhile does not decide again.
+        let mut theirs = SettingsFile::default();
+        theirs.read_only_from_start.clear();
+        save(&path, &theirs).expect("the other instance saves");
+        assert!(!state.write_allowed(PROD), "still what first sight said");
+        drop(held);
+        state.tick();
+        assert_eq!(saved_access(&path, PROD), serde_json::json!("read_only"));
+        assert_eq!(
+            saved_access(&path, "minikube"),
+            serde_json::json!("writable")
+        );
     }
 
     #[cfg(unix)]

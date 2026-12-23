@@ -150,8 +150,8 @@ class ClusterSettingsStore {
 
   /**
    * Make `name` read-only; never asks. Answers whether the backend made it
-   * so: also when it could not save it, which holds for this session and is
-   * told with a warning.
+   * so: also when it could not save it, or not yet, which is told with a
+   * warning.
    */
   async makeReadOnly(name: string): Promise<boolean> {
     const seq = ++this.#seq;
@@ -164,6 +164,11 @@ class ClusterSettingsStore {
     }
     if (typeof answer?.save_error === "string") {
       toasts.push(`Made read-only for this session; could not save: ${answer.save_error}`, "warn");
+    } else if (answer?.not_saved_yet) {
+      toasts.push(
+        `${name} is read-only now, but that is not saved yet: another CubeLite is saving its settings. This one keeps trying. If you quit before it is saved, ${name} may be writable when you open CubeLite again.`,
+        "warn",
+      );
     }
     this.#apply(answer, seq);
     return true;

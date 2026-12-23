@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 
@@ -90,16 +90,17 @@ describe("LogWindowShell shortcuts (#351)", () => {
 
 // The pop-out has no permission on windows: the backend closes its caller.
 describe("LogWindowShell closing", () => {
+  beforeEach(() => {
+    page.closeRequested = null; // of a window an earlier test opened
+  });
   afterEach(() => {
     logPanel.sessions = [];
     logPanel.activeKey = null;
-    page.closeRequested = null;
     page.listeners.clear();
     vi.clearAllMocks();
   });
 
   async function opened(): Promise<void> {
-    page.closeRequested = null; // of a window an earlier test opened
     withSession();
     render(LogWindowShell, { windowKey: "default/api-0" });
     await vi.waitFor(() => expect(page.closeRequested).not.toBeNull());
@@ -119,6 +120,14 @@ describe("LogWindowShell closing", () => {
     await page.listeners.get("log-window-close-all")!({ payload: null });
     expect(emit).not.toHaveBeenCalledWith("log-window-reattach", expect.anything());
     expect(closeLogWindow).toHaveBeenCalledOnce();
+  });
+
+  it("a window with no log yet, or reloaded, closes too", async () => {
+    render(LogWindowShell, { windowKey: "default/api-0" });
+    await vi.waitFor(() => expect(page.closeRequested).not.toBeNull());
+    await page.closeRequested!({ preventDefault: vi.fn() });
+    expect(closeLogWindow).toHaveBeenCalledOnce();
+    expect(emit).not.toHaveBeenCalledWith("log-window-reattach", expect.anything());
   });
 
   it("a second close while it leaves never falls back to the window's own destroy", async () => {

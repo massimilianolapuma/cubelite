@@ -3,6 +3,8 @@ pub mod commands;
 pub mod env;
 mod navigation;
 
+use std::time::Duration;
+
 use tauri::Manager;
 
 use clipboard::{ClearAtExit, ClipboardState, EXIT_WAIT};
@@ -89,6 +91,21 @@ fn with_plugins<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(navigation::stay_in_app())
+}
+
+/// How long an exit waits for another instance to let the settings be saved.
+const SETTINGS_EXIT_WAIT: Duration = Duration::from_millis(500);
+
+/// Every exit the app is told about, the restart after an update included: a
+/// cluster made read-only but not saved yet is saved, and a pending clipboard
+/// clear runs now, on its condition (#661). A crash or a kill is not covered.
+fn before_exit<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
+    handle
+        .state::<ClusterAccessState>()
+        .save_before_exit(SETTINGS_EXIT_WAIT);
+    handle
+        .state::<ClipboardState>()
+        .clear_pending_now(EXIT_WAIT);
 }
 
 /// Entry point for the Tauri application.
@@ -223,13 +240,8 @@ pub fn run() {
         .build(context());
     match app {
         Ok(app) => app.run(|handle, event| {
-            // Every exit the app is told about, the restart after an update
-            // included: a pending clipboard clear runs now, on its condition
-            // (#661). A crash or a kill is not covered.
             if let tauri::RunEvent::Exit = event {
-                handle
-                    .state::<ClipboardState>()
-                    .clear_pending_now(EXIT_WAIT);
+                before_exit(handle);
             }
         }),
         Err(e) => {
@@ -311,6 +323,58 @@ mod config_dir_tests {
         cluster_access_state(Ok(link));
         assert_eq!(mode(&outside), 0o755);
         assert_eq!(mode(&target), 0o644);
+    }
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+
+    use super::{before_exit, ClipboardState, ClusterAccessState};
+    use crate::clipboard::Board;
+    use crate::commands::cluster_access::FILE_NAME;
+
+    /// The clipboard, never opened.
+    struct NoBoard;
+
+    impl Board for NoBoard {
+        fn write(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn write_plain(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn read(&mut self) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn clear(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[allow(clippy::incompatible_msrv)] // As `lock_across_instances`.
+    fn a_read_only_not_saved_yet_is_saved_when_the_app_exits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(FILE_NAME);
+        let (state, _) = ClusterAccessState::load(path.clone());
+        let lock = dir.path().join(format!("{FILE_NAME}.lock"));
+        let held = std::fs::File::create(lock).expect("lock");
+        held.lock().expect("held by another instance");
+        let view = state.make_read_only("minikube").expect("in memory");
+        assert!(view.not_saved_yet);
+        assert!(!path.exists());
+        let app = mock_builder()
+            .manage(state)
+            .manage(ClipboardState::with(|| {
+                Err::<NoBoard, _>("no clipboard here".to_string())
+            }))
+            .build(mock_context(noop_assets()))
+            .expect("app");
+        drop(held);
+        before_exit(app.handle());
+        let saved = std::fs::read_to_string(&path).expect("saved");
+        assert!(saved.contains("read_only"), "{saved}");
     }
 }
 

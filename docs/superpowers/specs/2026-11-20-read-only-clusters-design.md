@@ -202,10 +202,14 @@ It also tells every window when an unlock ends, and the interface follows:
   memory, so an unlock in one instance leaves the other read-only, the safe side. No
   single-instance plugin (my call: a visible behaviour change that this issue does not need).
   A change to the file holds a lock across the instances, for which it waits two seconds at most;
-  past them it goes ahead without it. A cluster made read-only that way is read-only in memory at
-  once and is saved again when the lock is free, so the other instance's save cannot undo it.
-  Only the change waits: write checks go on, and a cluster being made read-only refuses its writes
-  from the moment it is asked.
+  past them nothing is written, since the other instance has read the file and is about to save it.
+  Make read-only is then in force in memory, says that it is not saved yet, and is saved as soon as
+  the lock is free, or by one short last try when the app exits; so is the access of a cluster seen
+  for the first time, without a word. Any other change, Make writable included, is refused: "Another
+  CubeLite is saving its settings: try again".
+  Only the change waits: write checks never do, and a cluster being made read-only refuses its
+  writes from the moment it is asked. On a file system without locks a change goes ahead, and two
+  instances that save in the same instant can lose one of the two.
 - An access this version does not know, written by a newer one, reads as read-only.
 
 ## 5. What the user sees

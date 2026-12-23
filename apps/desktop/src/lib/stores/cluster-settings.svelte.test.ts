@@ -409,6 +409,23 @@ describe("clusterSettings access (#662)", () => {
     ]);
   });
 
+  it("makeReadOnly that waits for another CubeLite says it is not saved yet, and what quitting now means", async () => {
+    vi.mocked(fetchClusterSettings).mockResolvedValue(answer([mini]));
+    await clusterSettings.load(["minikube"]);
+    vi.mocked(makeClusterReadOnly).mockResolvedValue({
+      ...answer([{ ...mini, access: "read_only" }]),
+      not_saved_yet: true,
+    });
+    expect(await clusterSettings.makeReadOnly("minikube")).toBe(true);
+    expect(clusterSettings.accessOf("minikube")).toBe("read_only");
+    expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
+      [
+        "minikube is read-only now, but that is not saved yet: another CubeLite is saving its settings. This one keeps trying. If you quit before it is saved, minikube may be writable when you open CubeLite again.",
+        "warn",
+      ],
+    ]);
+  });
+
   it("makeReadOnly drops an older load still in flight", async () => {
     const stale = deferred<ClusterSettings>();
     vi.mocked(fetchClusterSettings).mockReturnValueOnce(stale.promise);
