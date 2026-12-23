@@ -120,6 +120,12 @@ describe("the namespace menu without the namespace list", () => {
     expect(namespaceAccess.typedOn("prod")).toEqual([]);
   });
 
+  it("the footer says the keys add the typed name", async () => {
+    const input = await open();
+    await fireEvent.input(input, { target: { value: "team-c" } });
+    expect(document.querySelector("[data-namespace-keys]")).toHaveTextContent("1 selected · Enter or Space add it");
+  });
+
   it("an invalid name is never sent: the rule is shown instead of a row", async () => {
     const input = await open();
     await fireEvent.input(input, { target: { value: "../secrets" } });

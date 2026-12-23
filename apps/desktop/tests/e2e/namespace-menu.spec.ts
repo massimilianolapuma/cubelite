@@ -261,7 +261,7 @@ test("800 x 600, 300 namespaces, a 63-character name: the menu fits, only its li
     // Whole, but for the fraction of a pixel a scroll position is rounded by.
     await expect(highlighted(page)).toBeInViewport({ ratio: 0.98 });
     await expect(field(page)).toBeInViewport({ ratio: 1 });
-    await expect(page.getByText(/Enter only this/)).toBeInViewport({ ratio: 1 });
+    await expect(page.locator("[data-namespace-keys]")).toBeInViewport({ ratio: 1 });
   }
   await page.keyboard.type("team-29");
   await expect(page.getByRole("option")).toHaveCount(10);
@@ -276,6 +276,147 @@ test("800 x 600, 300 namespaces, a 63-character name: the menu fits, only its li
   await page.getByRole("button", { name: "Clear filter" }).click();
   await expect(field(page)).toHaveValue("");
   await expect(field(page)).toBeFocused();
+});
+
+const EIGHTY = Array.from({ length: 80 }, (_, i) => `team-${String(i).padStart(3, "0")}`);
+/** The row drawn under a point of the window. */
+const rowAt = (page: Page, x: number, y: number) =>
+  page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[role="option"]')?.querySelector("[title]")?.textContent ?? null, [x, y] as const);
+/** The highlighted row is whole in the list, but for the fraction of a pixel a scroll is rounded by. */
+const inList = (page: Page) =>
+  highlighted(page).evaluate((el) => {
+    const [row, list] = [el.getBoundingClientRect(), el.closest('[role="listbox"]')!.getBoundingClientRect()];
+    return row.top >= list.top - 1 && row.bottom <= list.bottom + 1;
+  });
+
+// WebKit sends a pointermove to the row that comes under a pointer that is still.
+test("the keys reach every row with the pointer resting on the list", async ({ page }) => {
+  await boot(page, { namespaces: named(EIGHTY) });
+  await open(page);
+  await box(page, "team-003").click();
+  for (let i = 4; i <= 24; i++) {
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(60);
+    await expect(highlighted(page)).toHaveText(new RegExp(EIGHTY[i]), { timeout: 500 });
+  }
+  await page.keyboard.press("End");
+  await page.waitForTimeout(400);
+  await page.keyboard.press("Space");
+  await expect(chip(page)).toHaveAccessibleName("Namespaces: team-003 and team-079");
+  await expect(highlighted(page)).toHaveText(/team-079/);
+  // A pointer that does move takes it again.
+  const at = (await option(page, "team-075").boundingBox())!;
+  await page.mouse.move(at.x + 80, at.y + 10);
+  await expect(highlighted(page)).toHaveText(/team-075/);
+});
+
+test("after a scroll by hand the highlight is on a row in view, and the keys go on from it", async ({ page }) => {
+  await boot(page, { namespaces: named(EIGHTY) });
+  await open(page);
+  const list = page.getByRole("listbox");
+  const area = (await list.boundingBox())!;
+  const [x, y] = [area.x + 120, area.y + area.height / 2];
+  await page.mouse.move(x, y);
+  const before = await rowAt(page, x, y);
+  await page.mouse.wheel(0, 900);
+  await expect.poll(() => rowAt(page, x, y)).not.toBe(before);
+  // The row under the pointer, once the scroll is over; the list stays where it was left.
+  await expect.poll(() => list.evaluate((el) => new Promise((done) => { const top = el.scrollTop; setTimeout(() => done(el.scrollTop === top), 150); }))).toBe(true);
+  const under = (await rowAt(page, x, y))!;
+  await expect(highlighted(page)).toHaveText(new RegExp(under));
+  await page.keyboard.press("Space");
+  await expect(chip(page)).toHaveAccessibleName(`Namespace: ${under}`);
+
+  // By the scrollbar, with the pointer on no row: the nearest in view.
+  await field(page).hover();
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await expect.poll(() => inList(page)).toBe(true);
+  const last = (await highlighted(page).locator("[title]").textContent())!;
+  expect(EIGHTY.indexOf(last)).toBeGreaterThan(3);
+  expect(EIGHTY.indexOf(last)).toBeLessThan(EIGHTY.indexOf(under));
+  await page.keyboard.press("ArrowUp");
+  await expect(highlighted(page)).toHaveText(new RegExp(EIGHTY[EIGHTY.indexOf(last) - 1]));
+  await list.evaluate((el) => (el.scrollTop = 1500));
+  await expect.poll(() => inList(page)).toBe(true);
+
+  // The keyboard's own scroll leaves the highlight where the key put it, also under a pointer.
+  await page.mouse.move(x, y);
+  await page.keyboard.press("Home");
+  await page.waitForTimeout(400);
+  await expect(highlighted(page)).toHaveText(/All namespaces/);
+  expect(await inList(page)).toBe(true);
+});
+
+test("a click on a row cut by the edge of the list does not move it from under the pointer", async ({ page }) => {
+  await boot(page, { namespaces: named(EIGHTY) });
+  await open(page);
+  const list = page.getByRole("listbox");
+  await list.evaluate((el) => (el.scrollTop = 610));
+  const area = (await list.boundingBox())!;
+  const [x, y] = [area.x + 18, area.y + area.height - 5];
+  const name = (await rowAt(page, x, y))!;
+  const row = option(page, name);
+  const before = (await row.boundingBox())!;
+  expect(before.y + before.height, "it is cut").toBeGreaterThan(area.y + area.height + 2);
+  await page.mouse.click(x, y);
+  await page.waitForTimeout(100);
+  await page.mouse.click(x, y);
+  await expect(highlighted(page)).toHaveText(new RegExp(name));
+  await expect(row).toHaveAttribute("aria-selected", "false");
+  expect((await row.boundingBox())!.y).toBeCloseTo(before.y, 0);
+  await expect(chip(page)).toHaveAccessibleName("Namespace: all namespaces");
+});
+
+test("Preferences by its shortcut closes the menu: what is checked applies, and Esc gives the focus back to the chip", async ({ page }) => {
+  await boot(page);
+  await open(page);
+  const before = (await calls(page, "list_pods")).length;
+  await box(page, "payments").click();
+  await pressMod(page, "Comma");
+  const prefs = page.getByRole("dialog", { name: "Preferences" });
+  await expect(prefs).toBeVisible();
+  await expect(field(page)).toHaveCount(0);
+  await expect.poll(async () => (await calls(page, "list_pods")).slice(before)).toEqual([["payments"]]);
+  await page.keyboard.press("Escape");
+  await expect(prefs).toHaveCount(0);
+  await expect(chip(page)).toBeFocused();
+});
+
+test("the log search by its shortcut closes the menu and takes the focus", async ({ page }) => {
+  await boot(page);
+  await nav(page, "Pods").click();
+  await page.getByText("pod-payments-0", { exact: true }).click();
+  await page.getByRole("dialog", { name: "pod-payments-0" }).getByRole("button", { name: "Open logs" }).click();
+  await expect(page.getByTestId("log-toolbar")).toBeVisible();
+  await open(page);
+  await box(page, "payments").click();
+  await pressMod(page, "KeyF");
+  await expect(field(page)).toHaveCount(0);
+  await expect(page.getByTestId("log-toolbar").getByRole("textbox").first()).toBeFocused();
+  await expect(chip(page)).toHaveAccessibleName("Namespace: payments");
+});
+
+test("the footer keeps its height whatever row is highlighted", async ({ page }) => {
+  await boot(page);
+  await open(page);
+  const keys = page.locator("[data-namespace-keys]");
+  const height = (await keys.boundingBox())!.height;
+  const same = async (text: string) => {
+    await expect(keys).toContainText(text);
+    expect((await keys.boundingBox())!.height, text).toBe(height);
+    expect(await keys.evaluate((el) => el.scrollWidth <= el.clientWidth), text).toBe(true);
+  };
+  await same("Enter show all");
+  await box(page, "shop-api").click();
+  await same("Space remove");
+  await page.keyboard.press("ArrowDown");
+  await same("Space add");
+  await page.keyboard.press("Home");
+  await same("Space check");
+  await page.keyboard.type("shop");
+  await same("Enter or Space check them");
+  await page.keyboard.press("Space");
+  await same("Enter or Space uncheck them");
 });
 
 /** The strongest contrast between a mark's edge and the row it is on, and its middle against the row, as painted. */
@@ -319,6 +460,58 @@ for (const theme of ["dark", "light"]) {
     });
   }
 }
+
+for (const theme of ["dark", "light"]) {
+  test(`${theme}: every text of the highlighted row is 4.5:1 on it`, async ({ page }) => {
+    for (const tint of ["blue", "magenta", "teal", "violet", "indigo"]) {
+      await boot(page, { rbac: { [PROD.name]: { allowed: NAMES, namespaces: true } } }, theme, tint);
+      // All refused: the context's namespace, default, is checked already.
+      await open(page);
+      await box(page, "shop-api").click();
+      await page.keyboard.press("Escape");
+      await expect(field(page)).toHaveCount(0);
+      await page.evaluate((left) => {
+        (window as unknown as MockWindow).__mockFixtures.namespaces = left;
+        (window as unknown as MockWindow).__emitTauriEvent?.("resource-updated", {});
+      }, named(NAMES.filter((n) => n !== "default")));
+      await open(page);
+      await expect(option(page, /^default/)).toContainText("not on this cluster");
+      for (const [name, note] of [["All namespaces", "not allowed"], ["default", "not on this cluster"], ["shop-api", "1"]] as const) {
+        const row = option(page, new RegExp(`^${name}`));
+        await row.hover({ position: { x: 120, y: 18 } });
+        await expect(highlighted(page)).toContainText(name);
+        const texts = await row.evaluate((el) => {
+          const canvas = document.createElement("canvas");
+          const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+          const paint = (...colours: string[]) => {
+            for (const c of colours) {
+              ctx.fillStyle = c;
+              ctx.fillRect(0, 0, 1, 1);
+            }
+            return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+          };
+          const ground = [getComputedStyle(el.closest("[data-namespace-menu]")!).backgroundColor, getComputedStyle(el).backgroundColor];
+          return [...el.querySelectorAll("span:not([aria-hidden] *, [aria-hidden], .sr-only)")]
+            .filter((n) => [...n.childNodes].some((c) => c.nodeType === 3 && c.textContent!.trim() !== ""))
+            .map((n) => ({ text: n.textContent!.trim(), on: paint(...ground), fg: paint(...ground, getComputedStyle(n).color) }));
+        });
+        expect(texts.map((t) => t.text).join("|")).toContain(note);
+        for (const { text, fg, on } of texts) expect.soft(pixelContrast(fg, on), `${tint}: ${text}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+}
+
+test("forced colours: the lines between the parts of the list are drawn", async ({ page }) => {
+  await needsForcedColours(page);
+  await page.emulateMedia({ forcedColors: "active" });
+  await boot(page);
+  await open(page);
+  const line = page.getByRole("listbox").locator('[role="presentation"]').first();
+  const px = await painted(page, line, 2);
+  const column = Array.from({ length: px.height }, (_, y) => pixelContrast(px.at(20, y), px.at(20, 0)));
+  expect(Math.max(...column)).toBeGreaterThan(3);
+});
 
 test("forced colours: the boxes, the round mark and the highlighted row are told apart in system colours", async ({ page }) => {
   await needsForcedColours(page);

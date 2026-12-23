@@ -217,7 +217,8 @@ A second table, `CONTROLS`, holds the edge, indicator or glyph that identifies e
 3:1 against what it sits on (WCAG 1.4.11), on the same hues and themes: a field's
 `outline-strong` edge (forms, and the filled toolbar fields and selects, on their fill and on the
 card or window), the switch, a checkbox (its edge, and its fill and tick when checked), the box or
-round mark of a menu's option (on the highlighted row, unchecked, its edge is the text's colour), the
+round mark of a menu's option (on the highlighted row, unchecked, its edge is the text's colour, and `text-subtle` is
+`text-muted` there: it would be 4.2:1), the
 selected segment's and a pressed chip's or log toolbar toggle's `primary` ring (on its fill and on
 the card), icon glyphs, a pressed icon toggle, the meter track's edge and fills, the bar that says
 where you are (below), and the focus ring on every surface and row. A control named by its own

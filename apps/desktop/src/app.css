@@ -386,6 +386,10 @@
   .menu-item[data-highlighted] {
     background-color: color-mix(in srgb, currentColor 14%, transparent);
   }
+  /* On that layer, in the dark theme, text-subtle is 4.2:1. */
+  .menu-item[data-highlighted] {
+    --color-text-subtle: var(--color-text-muted);
+  }
   /* The palette's highlighted row is where Enter goes: the same layer plus a
      2 px primary ring inside it, 3:1 against the palette. A cluster row
      redeclares primary through its own tint (data-tint). */

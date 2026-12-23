@@ -17,6 +17,7 @@
 	import StatusGlyph from './StatusGlyph.svelte';
 	import {
 		allChecked,
+		keyWords,
 		limitText,
 		MANY_NAMESPACES,
 		manyText,
@@ -61,6 +62,11 @@
 	let text = $state('');
 	/** The key of the highlighted row, not its place: rows come and go while the menu is open. */
 	let active = $state('');
+	/**
+	 * Whether the list scrolls to the highlighted row: not to one the pointer is
+	 * on, which would move it from under the pointer. Not state: read when `active` changes.
+	 */
+	let follow = true;
 	/** Checked in this visit: kept in the list if they leave the cluster, or if only typed. */
 	let ticked = $state.raw<readonly string[]>([]);
 	/** How many namespaces a change that was not made would have selected; null when the last one was. */
@@ -102,7 +108,7 @@
 	const found = $derived(match.shown.length === 1 ? '1 namespace matches' : `${match.shown.length} namespaces match`);
 	const noMatch = $derived(`No namespace matches "${match.text}"`);
 	const aloud = $derived.by(() => {
-		if (over !== null) return limitText(over, filtering);
+		if (over !== null) return limitText(over, filtering, allRefused);
 		if (said === 'checked') return selectedAloud(pending);
 		if (said === 'nothing' || !filtering) return '';
 		if (invalid) return NAMESPACE_NAME_RULE;
@@ -124,7 +130,14 @@
 	});
 
 	function highlight(i: number) {
+		follow = true;
 		active = rows[Math.max(0, Math.min(i, rows.length - 1))]?.key ?? '';
+	}
+
+	/** The highlight by the pointer, or by a scroll: on a row that is in view. */
+	function point(key: string) {
+		follow = false;
+		active = key;
 	}
 
 	/** The highlight starts on the row that is the text, else on the first checked one, else at the top. */
@@ -133,12 +146,22 @@
 		highlight(rows.findIndex((row) => (typed === '' ? isOn(row) : row.kind === 'namespace' && row.name === typed)));
 	}
 
+	const rowOf = (key: string) => list?.querySelector<HTMLElement>(`#${CSS.escape(id(`row-${key}`))}`) ?? null;
+
 	function showActive() {
-		if (at !== -1) list?.querySelector(`#${CSS.escape(id(`row-${active}`))}`)?.scrollIntoView?.({ block: 'nearest' });
+		if (at === -1) return;
+		wheeled = false;
+		rowOf(active)?.scrollIntoView?.({ block: 'nearest' });
 	}
 
-	// The highlighted row is in view. Not for the pointer: it is on it already.
-	$effect(showActive);
+	// The highlighted row is in view when a key put it there, and when rows that
+	// come or go above it move it.
+	let was = '';
+	$effect(() => {
+		const moved = active === was;
+		was = active;
+		if (at !== -1 && (follow || moved)) showActive();
+	});
 
 	// And again when the list changes height: on opening it can be at its full
 	// height, with nothing to scroll, until the menu is placed and limited (#799).
@@ -148,6 +171,43 @@
 		resized.observe(list);
 		return () => resized.disconnect();
 	});
+
+	// Where the pointer is, and whether the last pointermove moved it: when the
+	// list scrolls under a pointer that is still, WebKit sends one to the row that
+	// comes under it, and the highlight must stay where the keys put it.
+	let pointer = { x: -1, y: -1 };
+	let moved = false;
+	function track({ clientX: x, clientY: y }: MouseEvent) {
+		moved = x !== pointer.x || y !== pointer.y;
+		pointer = { x, y };
+	}
+
+	/** The list is being scrolled by the wheel, not by a key. */
+	let wheeled = false;
+
+	/**
+	 * Enter and Space act on the highlighted row: a scroll by hand must not leave
+	 * it out of view. The wheel takes it to the row under the pointer; any other
+	 * scroll (the scrollbar) to the nearest row in view. A scroll made for the
+	 * highlighted row ends with it in view, and changes nothing here.
+	 */
+	function scrolled() {
+		if (list === null) return;
+		const under = wheeled ? document.elementFromPoint(pointer.x, pointer.y)?.closest('[role="option"]') : null;
+		const area = list.getBoundingClientRect();
+		const away = (key: string) => {
+			const row = rowOf(key)?.getBoundingClientRect();
+			// A scroll position is rounded: a pixel is not out of view.
+			return row === undefined ? Infinity : row.top < area.top - 1 ? -1 : row.bottom > area.bottom + 1 ? 1 : 0;
+		};
+		const pointed = under && list.contains(under) ? rows.find((row) => rowOf(row.key) === under) : undefined;
+		if (pointed) return point(pointed.key);
+		const side = away(active);
+		if (side === 0) return;
+		const inView = rows.filter((row) => away(row.key) === 0);
+		const nearest = side < 0 ? inView[0] : inView.at(-1);
+		if (nearest) point(nearest.key);
+	}
 
 	/** Check or uncheck `of`; false, and why is said, if the set would be longer than the cluster can be asked for. */
 	function check(of: readonly string[], on: boolean): boolean {
@@ -197,8 +257,17 @@
 	}
 
 	const PAGE = 5;
+	/** The last key was an input method's: its Esc is not the menu's either. */
+	let composing = false;
 	function keydown(e: KeyboardEvent) {
-		if (e.isComposing || e.metaKey || e.ctrlKey) return;
+		// An input method's keys are its own. In WebKit the Enter that commits its
+		// text comes after the composition has ended, told only by its code.
+		composing = e.isComposing || e.keyCode === 229;
+		if (composing) return;
+		wheeled = false;
+		// A namespace name never has a space: none is typed, with any other key held too.
+		if (e.code === 'Space' || e.key === ' ') e.preventDefault();
+		if (e.metaKey || e.ctrlKey) return;
 		// Tab closes and goes on from the chip, in either direction: the menu is
 		// drawn at the end of the page, where the next control would be none.
 		// With Option too: on macOS that is the Tab that stops at buttons.
@@ -220,7 +289,6 @@
 			Home: () => highlight(0),
 			End: () => highlight(rows.length - 1),
 			Enter: once(choose),
-			// A namespace name never has a space.
 			' ': once(toggle)
 		};
 		const act = to[e.key];
@@ -247,6 +315,8 @@
 		<span class="type-data-sm shrink-0 text-text-subtle">{count}<span class="sr-only">{count === 1 ? ' pod' : ' pods'}</span></span>
 	{/if}
 {/snippet}
+
+<svelte:window onpointermovecapture={track} />
 
 <Popover.Portal>
 	<!-- As wide as its longest name, from 18 rem up, whatever the filter shows; as tall as the window leaves it. -->
@@ -275,9 +345,9 @@
 		}}
 		onEscapeKeydown={(e) => {
 			// Esc clears the field first, then closes.
-			if (text === '') return;
+			if (text === '' && !composing) return;
 			e.preventDefault();
-			clear();
+			if (!composing) clear();
 		}}
 	>
 		<div class="type-data h-0 shrink-0" style:width="calc({longest}ch + 8rem)" aria-hidden="true"></div>
@@ -335,12 +405,18 @@
 			role="listbox"
 			aria-multiselectable="true"
 			aria-label="Namespaces on {cluster}"
+			onscroll={scrolled}
+			onwheel={(e) => {
+				track(e);
+				wheeled = true;
+			}}
 			class="min-h-9 w-0 min-w-full overflow-y-auto overscroll-contain {rows.length === 0 ? 'hidden' : ''}"
 		>
 			{#each rows as row, i (row.key)}
 				{@const on = isOn(row)}
 				{#if separated(row, rows[i - 1])}
-					<div class="mx-3 my-1.5 h-px bg-outline" role="presentation"></div>
+					<!-- A border: forced colours drop a background. -->
+					<div class="mx-3 my-1.5 border-t border-outline" role="presentation"></div>
 				{/if}
 				<!-- The keys are the field's: it is where the focus is. -->
 				<!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -352,8 +428,12 @@
 					aria-describedby={row.kind === 'all' ? id('all') : undefined}
 					class="{MENU_ITEM} relative min-h-9"
 					data-highlighted={row.key === active ? '' : undefined}
-					onpointermove={() => (active = row.key)}
-					onclick={(e) => ((e.target as Element).closest('[data-box]') ? toggle(row) : choose(row))}
+					onpointermove={() => moved && point(row.key)}
+					onclick={(e) => {
+						point(row.key);
+						if ((e.target as Element).closest('[data-box]')) toggle(row);
+						else choose(row);
+					}}
 				>
 					<!-- The box and the room around it, 36 px from the row's edges, are one target. -->
 					<span
@@ -395,13 +475,15 @@
 			{/each}
 		</div>
 		{#if over !== null}
-			{@render line(limitText(over, filtering))}
+			{@render line(limitText(over, filtering, allRefused))}
 		{:else if checked.size >= MANY_NAMESPACES}
 			{@render line(manyText(checked.size, allRefused))}
 		{/if}
-		<p id={id('keys')} class="type-micro px-3 pt-0.5 pb-1 text-text-subtle {WIDE}">
-			{selectedWords(pending)} · Enter only this · Space add
+		<!-- Of the highlighted row, so not the field's description: that would be read again on each row. -->
+		<p class="type-micro truncate px-3 pt-0.5 pb-1 text-text-subtle {WIDE}" data-namespace-keys>
+			{[selectedWords(pending), ...keyWords(rows[at], at !== -1 && isOn(rows[at]))].join(' · ')}
 		</p>
+		<span id={id('keys')} class="hidden">Enter shows only the highlighted namespace, Space adds or removes it.</span>
 		<span id={id('all')} class="hidden">Clears the others</span>
 		<div class="sr-only" role="status">{aloud}</div>
 	</Popover.Content>

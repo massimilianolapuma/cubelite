@@ -76,13 +76,25 @@ export function selectedAloud(selection: NamespaceSelection): string {
   return selection.length === 1 ? "1 namespace selected" : `${selection.length} namespaces selected`;
 }
 
+/** What Enter and Space do on the highlighted row, for the footer. */
+export function keyWords(row: NamespaceRow | undefined, on: boolean): string[] {
+  if (row === undefined) return [];
+  if (row.kind === "add") return ["Enter or Space add it"];
+  if (row.kind === "shown") return [`Enter or Space ${on ? "uncheck" : "check"} them`];
+  // It is left by checking a namespace: checked, Space does nothing to it.
+  if (row.kind === "all") return ["Enter show all", ...(on ? [] : ["Space check"])];
+  return ["Enter only this", on ? "Space remove" : "Space add"];
+}
+
 /**
  * Why a change to `count` namespaces was not made. The core refuses a longer
  * set, so this is the one thing the menu does not do; it says what does.
+ * `allRefused`: all namespaces is no way out for this user.
  */
-export function limitText(count: number, filtering: boolean): string {
-  const way = filtering ? "clear the filter and choose All namespaces" : "choose All namespaces";
-  return `Not checked: that would be ${count} namespaces, and ${MAX_NAMESPACES} is the most that can be selected. To see more, ${way}.`;
+export function limitText(count: number, filtering: boolean, allRefused: boolean): string {
+  const all = filtering ? "clear the filter and choose All namespaces" : "choose All namespaces";
+  const way = allRefused ? "To see others, uncheck some first." : `To see more, ${all}.`;
+  return `Not checked: that would be ${count} namespaces, and ${MAX_NAMESPACES} is the most that can be selected. ${way}`;
 }
 
 /** What a large set costs; `allRefused`: all namespaces is no way out for this user. */

@@ -28,6 +28,7 @@
 		const open = app.namespaceMenuOpen;
 		const cluster = app.activeCluster;
 		const switching = app.connecting !== null;
+		const covered = app.preferencesOpen || app.onboardingOpen;
 		untrack(() => {
 			if (open && !wasOpen) {
 				visit = { cluster, opened: app.namespaces ?? [], typed: resources.namespacesForbidden };
@@ -37,7 +38,8 @@
 			// switch, started or done, closes the menu and drops it.
 			const left = switching || cluster !== visit.cluster;
 			if (left) change = null;
-			if (open && left) app.namespaceMenuOpen = false;
+			// A dialog opened over it: the menu would be left open under it.
+			if (open && (left || covered)) app.namespaceMenuOpen = false;
 			if (!open && wasOpen) {
 				const made = change;
 				change = null;
@@ -47,6 +49,8 @@
 		});
 	});
 
+	/** Counts the loads started here: only the last one goes on to the watches. */
+	let applied = 0;
 	async function apply({ namespaces, picked }: { namespaces: NamespaceSelection; picked: boolean }) {
 		const same = selectionKey(namespaces) === app.namespaceKey;
 		if (same && !picked) return;
@@ -54,10 +58,11 @@
 		if (!app.selectNamespaces(namespaces)) return;
 		resources.dismissFallbackToast();
 		if (same) return;
+		const turn = ++applied;
 		const [cluster, key] = [app.activeCluster, app.namespaceKey];
 		await resources.load();
-		// Changed again meanwhile, or a switch: the watches are its own.
-		if (app.connecting !== null || app.activeCluster !== cluster || app.namespaceKey !== key) return;
+		// Changed again meanwhile, also back to these, or a switch: the watches are its own.
+		if (turn !== applied || app.connecting !== null || app.activeCluster !== cluster || app.namespaceKey !== key) return;
 		await resources.startWatching();
 	}
 

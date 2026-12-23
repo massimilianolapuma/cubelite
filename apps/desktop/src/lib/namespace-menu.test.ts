@@ -67,10 +67,15 @@ describe("the words", () => {
     for (const name of twelve) expect(tooltip(twelve)).toContain(name);
   });
   it("say the limit and the way past it, where it is", () => {
-    expect(limitText(201, false)).toBe(
+    expect(limitText(201, false, false)).toBe(
       "Not checked: that would be 201 namespaces, and 200 is the most that can be selected. To see more, choose All namespaces.",
     );
-    expect(limitText(201, true)).toContain("clear the filter and choose All namespaces");
+    expect(limitText(201, true, false)).toContain("clear the filter and choose All namespaces");
+    for (const filtering of [true, false]) {
+      expect(limitText(201, filtering, true)).toBe(
+        "Not checked: that would be 201 namespaces, and 200 is the most that can be selected. To see others, uncheck some first.",
+      );
+    }
   });
   it("do not offer all namespaces to a user the cluster refuses it to", () => {
     expect(manyText(24, false)).toBe("24 namespaces are listed and watched one by one. All namespaces may be lighter here.");
