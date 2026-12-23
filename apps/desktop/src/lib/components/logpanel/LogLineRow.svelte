@@ -3,7 +3,7 @@
 	import type { KeyedLogLine } from '#lib/stores/logs.svelte.ts';
 	import type { LogLevel } from '#lib/tauri.ts';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
-	import { parseJsonLine } from '#lib/log-json.ts';
+	import { isTooDeep, MAX_JSON_DEPTH, parseJsonLine } from '#lib/log-json.ts';
 	import { ecsRow, toEcs, type LogViewMode } from '#lib/log-ecs.ts';
 	import JsonTree from './JsonTree.svelte';
 	import EcsFieldTable from './EcsFieldTable.svelte';
@@ -60,10 +60,34 @@
 	// History lines carry the stored Elasticsearch document: JSON and ECS
 	// modes render it rather than the plain message (#501).
 	const structured = $derived(line.document ?? line.message);
-	const view = $derived(mode === 'json' ? parseJsonLine(structured) : null);
-	const ecs = $derived(mode === 'ecs' ? toEcs({ ...line, message: structured }, container) : null);
-	const ecsSummary = $derived(ecs ? ecsRow(ecs) : null);
+	// Caught here, not by the boundary below: an error while a value is brought up
+	// to date reaches past it, to the list.
+	const read = $derived.by(() => {
+		try {
+			const view = mode === 'json' ? parseJsonLine(structured) : null;
+			const ecs = mode === 'ecs' ? toEcs({ ...line, message: structured }, container) : null;
+			// A line that is not shown as the mode says, for what its nesting would cost.
+			const tooDeep = mode !== 'raw' && view === null && isTooDeep(structured);
+			return { view, ecs, summary: ecs ? ecsRow(ecs) : null, tooDeep, failed: false };
+		} catch {
+			return { view: null, ecs: null, summary: null, tooDeep: false, failed: true };
+		}
+	});
+	const view = $derived(read.view);
+	const ecs = $derived(read.ecs);
+	const ecsSummary = $derived(read.summary);
 	const shownLevel = $derived(ecs?.level ?? view?.level ?? line.level);
+
+	// A row that could not be drawn tries again with another line (the log panel's
+	// rows are places in the list, which lines pass through) or in another mode.
+	let broken: { reset: () => void; id: number; mode: LogViewMode } | null = null;
+	$effect(() => {
+		const [id, current] = [line.id, mode];
+		if (broken === null || (id === broken.id && current === broken.mode)) return;
+		const { reset } = broken;
+		broken = null;
+		reset();
+	});
 
 	// Tonal §8.5: the level is a word in its own column; INFO is neutral, WARN
 	// and ERROR rows get a faint wash of their container. Written in full so
@@ -97,7 +121,7 @@
 	}
 </script>
 
-{#snippet gutter()}
+{#snippet gutter(level: LogLevel)}
 	{#if timestamps}
 		<span class="w-16 shrink-0 whitespace-nowrap text-text-muted">{clock(line.time)}</span>
 	{/if}
@@ -108,8 +132,8 @@
 			title={source.name}>{source.name}</span
 		>
 	{/if}
-	<span class="w-12 shrink-0 font-semibold uppercase {LEVEL_TONE[shownLevel]}" data-level-word>
-		{shownLevel}
+	<span class="w-12 shrink-0 font-semibold uppercase {LEVEL_TONE[level]}" data-level-word>
+		{level}
 	</span>
 {/snippet}
 
@@ -122,11 +146,15 @@
 	>
 {/snippet}
 
+{#snippet failure()}
+	{@render note(`could not be read as ${mode.toUpperCase()}, shown as text`)}
+{/snippet}
+
 {#snippet notes()}
 	{#if line.part}{@render note(
 			`part ${line.part}, ${line.continues ? 'continues' : 'end'}`,
 			'This line is over 256 KiB, so it is shown in parts.'
-		)}{/if}
+		)}{/if}{#if read.tooDeep}{@render note(`nested over ${MAX_JSON_DEPTH} levels, shown as text`)}{/if}{#if read.failed}{@render failure()}{/if}
 {/snippet}
 
 {#snippet marks(segs: { text: string; hit: boolean }[])}
@@ -146,63 +174,78 @@
 	{/each}
 {/snippet}
 
-<div class="type-log {ROW_WASH[shownLevel]}" data-level={shownLevel}>
-	{#if ecs && ecsSummary}
-		<div class="flex items-baseline gap-3 px-3 py-px">
-			{@render gutter()}
-			<button
-				type="button"
-				aria-expanded={expanded}
-				data-testid="ecs-row"
-				class="focus-ring-inset min-w-0 cursor-pointer rounded-xs text-left text-text {wrap
-					? 'break-all whitespace-pre-wrap'
-					: 'whitespace-pre'}"
-				onclick={() => ontoggle?.()}
-			>
-				<ChevronRight size={10} class="inline-block align-baseline text-text-muted {expanded ? 'rotate-90' : ''}" />
-				{@render notes()}{#if ecsSummary.service}<span
-						data-testid="ecs-service"
-						class="mr-1.5 rounded-full bg-surface-container-high px-1.5 text-text-muted"
-						>{ecsSummary.service}</span
-					>{/if}{@render marks(segmentsOf(ecsSummary.message))}{@render tail(ecsSummary.tail)}
-			</button>
-		</div>
-		{#if expanded}
-			<div class="px-3 pt-1 pb-2">
-				<div class="rounded-md bg-surface-container px-3 py-2">
-					<EcsFieldTable doc={ecs} raw={structured} />
+<!-- A line that cannot be drawn costs its own row only: without the boundary the list
+     would stop there, and newer lines of every pod with it. -->
+<svelte:boundary onerror={(_, reset) => (broken = { reset, id: line.id, mode })}>
+	<div class="type-log {ROW_WASH[shownLevel]}" data-level={shownLevel}>
+		{#if ecs && ecsSummary}
+			<div class="flex items-baseline gap-3 px-3 py-px">
+				{@render gutter(shownLevel)}
+				<button
+					type="button"
+					aria-expanded={expanded}
+					data-testid="ecs-row"
+					class="focus-ring-inset min-w-0 cursor-pointer rounded-xs text-left text-text {wrap
+						? 'break-all [line-break:anywhere] whitespace-pre-wrap'
+						: 'whitespace-pre'}"
+					onclick={() => ontoggle?.()}
+				>
+					<ChevronRight size={10} class="inline-block align-baseline text-text-muted {expanded ? 'rotate-90' : ''}" />
+					{@render notes()}{#if ecsSummary.service}<span
+							data-testid="ecs-service"
+							class="mr-1.5 rounded-full bg-surface-container-high px-1.5 text-text-muted"
+							>{ecsSummary.service}</span
+						>{/if}{@render marks(segmentsOf(ecsSummary.message))}{@render tail(ecsSummary.tail)}
+				</button>
+			</div>
+			{#if expanded}
+				<div class="px-3 pt-1 pb-2">
+					<div class="rounded-md bg-surface-container px-3 py-2">
+						<EcsFieldTable doc={ecs} raw={structured} />
+					</div>
 				</div>
+			{/if}
+		{:else if view}
+			<div class="flex items-baseline gap-3 px-3 py-px">
+				{@render gutter(shownLevel)}
+				<button
+					type="button"
+					aria-expanded={expanded}
+					data-testid="json-row"
+					class="focus-ring-inset min-w-0 cursor-pointer rounded-xs text-left text-text {wrap
+						? 'break-all [line-break:anywhere] whitespace-pre-wrap'
+						: 'whitespace-pre'}"
+					onclick={() => ontoggle?.()}
+				>
+					<ChevronRight size={10} class="inline-block align-baseline text-text-muted {expanded ? 'rotate-90' : ''}" />
+					{@render notes()}{@render marks(segmentsOf(view.message))}{@render tail(view.tail)}
+				</button>
+			</div>
+			{#if expanded}
+				<div class="px-3 pt-1 pb-2">
+					<div class="rounded-md bg-surface-container px-3 py-2">
+						<JsonTree value={view.object} raw={structured} />
+					</div>
+				</div>
+			{/if}
+		{:else}
+			<div class="flex items-baseline gap-3 px-3 py-px">
+				{@render gutter(shownLevel)}
+				<span class="text-text {wrap ? 'break-all [line-break:anywhere] whitespace-pre-wrap' : 'whitespace-pre'}"
+					>{@render notes()}{@render marks(segments)}</span
+				>
 			</div>
 		{/if}
-	{:else if view}
-		<div class="flex items-baseline gap-3 px-3 py-px">
-			{@render gutter()}
-			<button
-				type="button"
-				aria-expanded={expanded}
-				data-testid="json-row"
-				class="focus-ring-inset min-w-0 cursor-pointer rounded-xs text-left text-text {wrap
-					? 'break-all whitespace-pre-wrap'
-					: 'whitespace-pre'}"
-				onclick={() => ontoggle?.()}
-			>
-				<ChevronRight size={10} class="inline-block align-baseline text-text-muted {expanded ? 'rotate-90' : ''}" />
-				{@render notes()}{@render marks(segmentsOf(view.message))}{@render tail(view.tail)}
-			</button>
-		</div>
-		{#if expanded}
-			<div class="px-3 pt-1 pb-2">
-				<div class="rounded-md bg-surface-container px-3 py-2">
-					<JsonTree value={view.object} raw={structured} />
-				</div>
+	</div>
+
+	{#snippet failed()}
+		<div class="type-log {ROW_WASH[line.level]}" data-level={line.level}>
+			<div class="flex items-baseline gap-3 px-3 py-px">
+				{@render gutter(line.level)}
+				<span class="text-text {wrap ? 'break-all [line-break:anywhere] whitespace-pre-wrap' : 'whitespace-pre'}"
+					>{#if mode !== 'raw'}{@render failure()}{/if}{line.message}</span
+				>
 			</div>
-		{/if}
-	{:else}
-		<div class="flex items-baseline gap-3 px-3 py-px">
-			{@render gutter()}
-			<span class="text-text {wrap ? 'break-all whitespace-pre-wrap' : 'whitespace-pre'}"
-				>{@render notes()}{@render marks(segments)}</span
-			>
 		</div>
-	{/if}
-</div>
+	{/snippet}
+</svelte:boundary>

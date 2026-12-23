@@ -51,7 +51,7 @@ export function mapLevel(raw: unknown): LogLevel | null {
     const s = raw.trim().toLowerCase();
     if (s === "") return null;
     if (/^\d+$/.test(s)) n = Number(s);
-    else return LEVEL_NAMES[s] ?? null;
+    else return Object.hasOwn(LEVEL_NAMES, s) ? LEVEL_NAMES[s] : null;
   } else if (typeof raw === "number" && Number.isFinite(raw)) {
     n = raw;
   }
@@ -137,9 +137,59 @@ function findKey(
   return null;
 }
 
-export function parseJsonLine(message: string): JsonLogView | null {
+/**
+ * Most levels of nesting read as JSON or ECS; a deeper line stays text. What
+ * reads a value calls itself once per level, and a container can write enough
+ * of them to use up the stack.
+ */
+export const MAX_JSON_DEPTH = 100;
+
+/** Whether `s` has over `max` occurrences of `char`. */
+function hasOver(s: string, char: string, max: number): boolean {
+  let at = -1;
+  for (let n = 0; n <= max; n++) {
+    at = s.indexOf(char, at + 1);
+    if (at === -1) return false;
+  }
+  return true;
+}
+
+/** Whether the JSON text `s` nests over the limit, read without parsing it. */
+function nestsTooDeep(s: string): boolean {
+  // Nearly every line ends here, for a fraction of what its parse costs.
+  const half = MAX_JSON_DEPTH / 2;
+  if (s.length <= 2 * MAX_JSON_DEPTH || !(hasOver(s, "{", half) || hasOver(s, "[", half))) return false;
+  let depth = 0;
+  let deepest = 0;
+  let inString = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inString) {
+      if (c === "\\") i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{" || c === "[") deepest = Math.max(deepest, ++depth);
+    else if (c === "}" || c === "]") depth--;
+  }
+  // Left open or closed twice, it is no JSON: the parse says so.
+  return deepest > MAX_JSON_DEPTH && depth === 0;
+}
+
+/** The JSON object a line may be, or null when it cannot be one. */
+function objectText(message: string): string | null {
   const s = message.replace(/^\uFEFF/, "").trim();
-  if (!s.startsWith("{") || !s.endsWith("}")) return null;
+  return s.startsWith("{") && s.endsWith("}") ? s : null;
+}
+
+/** Whether a line is left as text because it nests over {@link MAX_JSON_DEPTH} levels. */
+export function isTooDeep(message: string): boolean {
+  const s = objectText(message);
+  return s !== null && nestsTooDeep(s);
+}
+
+export function parseJsonLine(message: string): JsonLogView | null {
+  const s = objectText(message);
+  if (s === null || nestsTooDeep(s)) return null;
 
   let parsed: unknown;
   try {

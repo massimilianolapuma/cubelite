@@ -262,3 +262,30 @@ describe("isLogViewMode", () => {
     expect(isLogViewMode("JSON")).toBe(false);
   });
 });
+
+describe("nesting limit", () => {
+  const line = (message: string) => ({
+    pod: "api-0", namespace: "default", time: null, level: "warn" as const, message,
+  });
+  const depthOf = (value: unknown): number => {
+    let depth = 0;
+    for (let v = value; typeof v === "object" && v !== null; v = Object.values(v)[0]) depth++;
+    return depth;
+  };
+  const dotted = (parts: number) => Array.from({ length: parts }, () => "k").join(".");
+
+  it("shows a line over 100 levels as its text", () => {
+    const deep = `{"level":"error","a":${"[".repeat(2000)}${"]".repeat(2000)}}`;
+    const doc = toEcs(line(deep));
+    expect(doc.level).toBe("warn");
+    expect(ecsRow(doc).message).toBe(deep);
+    expect(JSON.parse(ecsJson(doc)).message).toBe(deep);
+  });
+
+  it("keeps a key of over 100 parts dotted", () => {
+    const nestedOf = (key: string) => ecsNested(toEcs(line(JSON.stringify({ [key]: 1 }))));
+    expect(depthOf(nestedOf(dotted(100)).k)).toBe(99);
+    expect(nestedOf(dotted(101))[dotted(101)]).toBe(1);
+    expect(() => ecsNdjson([line(JSON.stringify({ [dotted(20_000)]: 1 }))])).not.toThrow();
+  });
+});

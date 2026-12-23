@@ -71,3 +71,22 @@ test("a log line over the limit is shown in marked parts, other pods between the
   await page.getByTestId("logs-lines").locator(".overflow-y-auto").evaluate((el) => el.scrollTo(0, 0));
   await expect(page.getByText("part 1, continues")).toBeInViewport();
 });
+
+for (const mode of ["JSON", "ECS"] as const) {
+  test(`a line nested past the limit stops no other line (${mode})`, async ({ page }) => {
+    await boot(page);
+    const say = await openLogs(page, mode);
+    // Each depth on its own: which one an engine's stack gives up on differs.
+    const depths = [2000, 2100, 2200, 101, 1000, 5000, 50_000];
+    for (const depth of depths) {
+      await say(`{"msg":"depth ${depth}","a":${"[".repeat(depth)}1${"]".repeat(depth)}}`);
+      await say(`{"msg":"after ${depth}"}`, { pod: "web-0" });
+      await expect(page.getByText(`after ${depth}`)).toBeVisible();
+    }
+    await expect(page.getByText("nested over 100 levels, shown as text")).toHaveCount(depths.length);
+    await expect(page.locator("[data-level]", { hasText: '{"msg":"depth 2000"' })).toHaveCount(1);
+    // The text wraps, brackets and all: none of it is past the edge.
+    const scroller = page.getByTestId("logs-lines").locator(".overflow-y-auto");
+    expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  });
+}

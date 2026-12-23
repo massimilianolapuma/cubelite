@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
+  isTooDeep,
+  MAX_JSON_DEPTH,
   parseJsonLine,
   mapLevel,
   compactValue,
@@ -181,5 +183,47 @@ describe("big integers (#455)", () => {
     const obj: JsonObject = { s: 'q"\\n', n: -0.5, b: false, z: null, a: [1, "x", { k: [] }, {}], o: {} };
     expect(prettyJson(obj)).toBe(JSON.stringify(obj, null, 2));
     expect(compactValue(obj, 1000)).toBe(JSON.stringify(obj));
+  });
+});
+
+/** A line whose arrays bring it to `levels` levels, the object included. */
+const nested = (levels: number) => `{"msg":"x","a":${"[".repeat(levels - 1)}1${"]".repeat(levels - 1)}}`;
+
+describe("nesting limit", () => {
+  it("reads a line of 100 levels and leaves a deeper one as text", () => {
+    expect(parseJsonLine(nested(MAX_JSON_DEPTH))?.message).toBe("x");
+    expect(isTooDeep(nested(MAX_JSON_DEPTH))).toBe(false);
+    for (const levels of [MAX_JSON_DEPTH + 1, 2000, 100_000]) {
+      expect(parseJsonLine(nested(levels))).toBeNull();
+      expect(isTooDeep(nested(levels))).toBe(true);
+    }
+    // Objects count as arrays do.
+    const objects = `${'{"a":'.repeat(101)}1${"}".repeat(101)}`;
+    expect(parseJsonLine(objects)).toBeNull();
+    expect(isTooDeep(objects)).toBe(true);
+  });
+
+  it("counts nesting, not brackets", () => {
+    const wide = JSON.stringify({ msg: "x", a: Array.from({ length: 500 }, () => [{}]) });
+    const text = JSON.stringify({ msg: "x", a: `\\"${"[{".repeat(500)}`, b: "\\" });
+    for (const line of [wide, text]) {
+      expect(isTooDeep(line)).toBe(false);
+      expect(parseJsonLine(line)?.message).toBe("x");
+    }
+  });
+
+  it("says nothing of a line that is no JSON object", () => {
+    expect(isTooDeep("[".repeat(500))).toBe(false);
+    expect(isTooDeep(`{${"[".repeat(500)}}`)).toBe(false);
+    expect(isTooDeep(`x ${nested(500)}`)).toBe(false);
+  });
+});
+
+describe("a level named like a property every object has", () => {
+  it("is no level", () => {
+    for (const name of ["constructor", "__proto__"]) {
+      expect(mapLevel(name)).toBeNull();
+      expect(parseJsonLine(`{"level":"${name}","msg":"x"}`)?.level).toBeNull();
+    }
   });
 });

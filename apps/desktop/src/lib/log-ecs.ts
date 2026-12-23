@@ -1,5 +1,5 @@
 import type { LogLevel, LogLine } from "#lib/tauri.ts";
-import { compactValue, displayText, jsonText, mapLevel, parseJsonLine, type JsonObject, type JsonValue } from "#lib/log-json.ts";
+import { compactValue, displayText, jsonText, mapLevel, MAX_JSON_DEPTH, parseJsonLine, type JsonObject, type JsonValue } from "#lib/log-json.ts";
 
 /** Log view modes of the log panel and the aggregated Logs view (#492). */
 export type LogViewMode = "raw" | "json" | "ecs";
@@ -183,7 +183,8 @@ export function ecsNested(doc: EcsDocument): JsonObject {
   const root = make();
   for (const { key, value } of doc.fields) {
     const parts = key.split(".");
-    if (parts.some((p) => p === "")) {
+    // Over the nesting limit the key stays dotted, as one with an empty part does.
+    if (parts.length > MAX_JSON_DEPTH || parts.some((p) => p === "")) {
       root[key] = value;
       continue;
     }
