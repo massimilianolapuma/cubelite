@@ -45,6 +45,7 @@ beforeEach(() => {
 });
 
 const field = () => screen.findByRole("combobox", { name: "Type a namespace" });
+const filter = () => screen.findByRole("combobox", { name: "Filter namespaces" });
 const options = () => screen.queryAllByRole("option").map((o) => o.textContent?.replace(/\s+/g, " ").trim());
 
 async function open() {
@@ -58,8 +59,8 @@ describe("the namespace menu without the namespace list", () => {
     namespaceAccess.remember("prod", "team-b");
     namespaceAccess.remember("other", "not-here");
     await open();
-    expect(options()).toEqual(["all namespaces", "team-a kubeconfig", "team-b"]);
-    expect(screen.getByText(/You are not allowed to list namespaces on prod/)).toBeInTheDocument();
+    expect(options()).toEqual(["All namespaces", "team-a kubeconfig", "team-b"]);
+    expect(screen.getByText("You are not allowed to list namespaces on prod. Type the ones you can use.")).toBeInTheDocument();
     expect(screen.getByRole("listbox", { name: "Namespaces on prod" })).toBeInTheDocument();
   });
 
@@ -74,19 +75,49 @@ describe("the namespace menu without the namespace list", () => {
   it("says All is not allowed once the cluster has refused it", async () => {
     namespaceAccess.setAllRefused("prod", true);
     await open();
-    expect(options()[0]).toBe("all namespaces not allowed");
+    expect(options()[0]).toBe("All namespaces not allowed");
   });
 
-  it("a typed name loads and watches that namespace only, and closes", async () => {
+  it("a typed name is added and checked, then Enter loads and watches it only, and closes", async () => {
     const input = await open();
     await fireEvent.input(input, { target: { value: "team-c" } });
     expect(options()).toEqual(["Add team-c"]);
     await fireEvent.keyDown(input, { key: "Enter" });
-    expect(app.namespaces).toEqual(["team-c"]);
+    // Listed and checked beside what was; the field is free, the highlight on the new row.
+    expect(input).toHaveValue("");
+    expect(options()).toEqual(["All namespaces", "team-a kubeconfig", "team-c"]);
+    expect(screen.getAllByRole("option", { selected: true }).map((o) => o.textContent?.trim().split(/\s/)[0])).toEqual(["team-a", "team-c"]);
+    expect(document.querySelector('[role="option"][data-highlighted]')).toHaveTextContent("team-c");
+    expect(listPods).not.toHaveBeenCalled();
+    await fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(app.namespaces).toEqual(["team-c"]));
     expect(namespaceAccess.typedOn("prod")).toEqual(["team-c"]);
     expect(listPods).toHaveBeenCalledWith("/kc", ["team-c"], "prod");
     await waitFor(() => expect(watchResources).toHaveBeenCalledWith("/kc", "pod", ["team-c"], "prod"));
     await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+  });
+
+  it.each<[string, (input: HTMLElement) => unknown]>([
+    ["Space", (input) => fireEvent.keyDown(input, { key: " " })],
+    ["a click", () => fireEvent.click(screen.getByText("team-c"))],
+  ])("%s on the add row adds the name to the others too", async (_how, act) => {
+    const input = await open();
+    await fireEvent.input(input, { target: { value: "team-c" } });
+    await act(input);
+    await fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(app.namespaces).toEqual(["team-a", "team-c"]));
+    expect(vi.mocked(listPods).mock.calls.map((c) => c[1])).toEqual([["team-a", "team-c"]]);
+  });
+
+  it("the 201st name is not added, and the menu says why", async () => {
+    app.selectNamespaces(Array.from({ length: 200 }, (_, i) => `n-${i}`));
+    const input = await open();
+    await fireEvent.input(input, { target: { value: "team-c" } });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getAllByText(/^Not checked: that would be 201 namespaces/)).toHaveLength(2);
+    // What was typed is still there, and not in the list for later.
+    expect(input).toHaveValue("team-c");
+    expect(namespaceAccess.typedOn("prod")).toEqual([]);
   });
 
   it("an invalid name is never sent: the rule is shown instead of a row", async () => {
@@ -102,14 +133,18 @@ describe("the namespace menu without the namespace list", () => {
 
   it("a list refused while the menu is open does not change it under the user", async () => {
     resources.namespacesForbidden = false;
+    resources.namespaces = [{ name: "team-a", phase: "Active" }, { name: "team-z", phase: "Active" }];
     render(NamespaceDropdown);
     await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
-    await screen.findByRole("menu");
+    await filter();
+    // As a load that is refused leaves them.
+    resources.namespaces = [];
     resources.namespacesForbidden = true;
     await Promise.resolve();
-    expect(screen.getByRole("menu")).toBeInTheDocument();
+    expect(await filter()).toBeInTheDocument();
+    expect(options()).toEqual(["All namespaces", "team-a", "team-z"]);
     app.namespaceMenuOpen = false;
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
     await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
     expect(await field()).toBeInTheDocument();
   });
@@ -118,7 +153,7 @@ describe("the namespace menu without the namespace list", () => {
     clusters.contexts = [{ name: "prod", cluster_server: "https://prod:6443", namespace: "Team_A", is_active: true }];
     app.selectNamespaces(null);
     await open();
-    expect(options()).toEqual(["all namespaces"]);
+    expect(options()).toEqual(["All namespaces"]);
   });
 
   it("a press on its text leaves the focus in the field", async () => {
@@ -137,8 +172,8 @@ describe("the namespace menu without the namespace list", () => {
     await resources.load();
     expect(toasts.items.map((t) => t.message)).toEqual([expect.stringContaining("Showing team-a")]);
     await open();
-    await fireEvent.click(screen.getByRole("option", { name: /all namespaces/ }));
-    expect(toasts.items).toEqual([]);
+    await fireEvent.click(screen.getByRole("option", { name: /All namespaces/ }));
+    await waitFor(() => expect(toasts.items).toEqual([]));
   });
 
   it.each([
@@ -148,9 +183,9 @@ describe("the namespace menu without the namespace list", () => {
     resources.namespacesForbidden = false;
     render(NamespaceDropdown);
     await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
-    await screen.findByRole("menu");
+    await filter();
     change();
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
     expect(app.namespaceMenuOpen).toBe(false);
     app.connecting = null;
     resources.namespacesForbidden = true;
@@ -164,21 +199,21 @@ describe("the namespace menu without the namespace list", () => {
     render(NamespaceDropdown);
     screen.getByRole("button", { name: /^Namespace/ }).focus();
     resources.namespacesForbidden = true;
-    await waitFor(() => expect(screen.getByRole("button", { name: /^Namespace/ })).toHaveAttribute("aria-haspopup", "dialog"));
+    await Promise.resolve();
     expect(screen.getByRole("button", { name: /^Namespace/ })).toHaveFocus();
+    await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
+    expect(await field()).toBeInTheDocument();
   });
 
-  it("refused while the plain menu is open: closing it gives the focus to the new chip", async () => {
+  it("refused while the plain menu is open: closing it gives the focus to the chip", async () => {
     resources.namespacesForbidden = false;
     render(NamespaceDropdown);
     await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
-    const menu = await screen.findByRole("menu");
-    menu.focus();
+    expect(await filter()).toHaveFocus();
     resources.namespacesForbidden = true;
     app.namespaceMenuOpen = false;
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
     await waitFor(() => expect(screen.getByRole("button", { name: /^Namespace/ })).toHaveFocus());
-    expect(screen.getByRole("button", { name: /^Namespace/ })).toHaveAttribute("aria-haspopup", "dialog");
   });
 
   it("closeMenus closes it at once, whatever is typed, and its chip has the focus", async () => {

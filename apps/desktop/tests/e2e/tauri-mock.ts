@@ -1414,12 +1414,10 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         return null;
       }
       case "list_pods":
-        if (fixtures.rbac[args.context]) return fixtures.pods.filter((p) => !args.namespace || p.namespace === args.namespace);
-        return args.namespace && args.namespace !== "default" ? [] : fixtures.pods;
+        return fixtures.pods.filter((p) => !args.namespace || p.namespace === args.namespace);
       case "list_namespaces": return fixtures.namespaces;
       case "list_deployments":
-        if (fixtures.rbac[args.context]) return fixtures.deployments.filter((d) => !args.namespace || d.namespace === args.namespace);
-        return args.namespace && args.namespace !== "default" ? [] : fixtures.deployments;
+        return fixtures.deployments.filter((d) => !args.namespace || d.namespace === args.namespace);
       case "list_events": return fixtures.events;
       case "list_pod_metrics":
         if (fixtures.podMetrics === null) throw new Error("the server could not find the requested resource");

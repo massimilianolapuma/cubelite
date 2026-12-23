@@ -637,7 +637,10 @@
 /* Checkbox (#785): the box and the tick are drawn here, not by the engine, whose
    outline is too faint in WebKit on Linux. Unchecked, an outline-strong edge, as
    a field's; checked, the primary fill with a tick in on-primary (two sides of a
-   turned box: a border survives forced colours, a gradient does not). */
+   turned box: a border survives forced colours, a gradient does not). The box of
+   a menu's option is a span with `data-checked`; `.round-mark` is the mark of an
+   option that excludes the others. On a highlighted row, a step nearer to the
+   edge's own tone, an unchecked mark takes the text colour. */
 @layer utilities {
   .checkbox {
     position: relative;
@@ -645,11 +648,11 @@
     border: 1px solid var(--color-outline-strong);
     border-radius: 4px;
   }
-  .checkbox:checked {
+  .checkbox:is(:checked, [data-checked]) {
     border-color: var(--color-primary);
     background-color: var(--color-primary);
   }
-  .checkbox:checked::before {
+  .checkbox:is(:checked, [data-checked])::before {
     content: "";
     position: absolute;
     inset: 0 0 2px;
@@ -662,6 +665,25 @@
   }
   .checkbox:disabled {
     opacity: 0.45;
+  }
+  .round-mark {
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--color-outline-strong);
+    border-radius: 50%;
+  }
+  .round-mark[data-checked] {
+    border-color: var(--color-primary);
+  }
+  .round-mark[data-checked]::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: var(--color-primary);
+  }
+  .menu-item[data-highlighted] :is(.checkbox, .round-mark):not([data-checked]) {
+    border-color: currentColor;
   }
 }
 
@@ -747,16 +769,28 @@
     padding-inline-end: 8px;
     background-image: none;
   }
-  .checkbox {
+  .checkbox,
+  .round-mark {
     border-color: CanvasText;
   }
-  .checkbox:checked {
+  .checkbox:is(:checked, [data-checked]) {
     forced-color-adjust: none;
     border-color: Highlight;
     background-color: Highlight;
   }
-  .checkbox:checked::before {
+  .checkbox:is(:checked, [data-checked])::before {
     border-color: HighlightText;
+  }
+  .round-mark[data-checked] {
+    forced-color-adjust: none;
+    border-color: Highlight;
+  }
+  .round-mark[data-checked]::before {
+    background-color: Highlight;
+  }
+  /* On a highlighted row, itself Highlight. */
+  .menu-item[data-highlighted] .round-mark[data-checked]::before {
+    background-color: HighlightText;
   }
   .checkbox:checked:focus-visible {
     outline-color: CanvasText;

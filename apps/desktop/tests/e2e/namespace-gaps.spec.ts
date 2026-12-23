@@ -153,7 +153,7 @@ test("one namespace selected and refused: today's words, no line, no count", asy
   await boot(page, cluster(["billing", "payments"], ["billing"]));
   await expect(page.getByTestId("connection-state")).toHaveText("Connected");
   await chip(page).click();
-  await page.getByRole("menuitemradio", { name: /payments/ }).click();
+  await page.getByRole("option", { name: /payments/ }).click();
   await expect(chip(page)).toContainText("payments");
   await expect(page.getByTestId("connection-state")).toHaveText("Connected");
   for (const [view, plural] of [
@@ -174,7 +174,7 @@ test("a cluster that dies with one namespace selected is unreachable, though its
   await boot(page, cluster(["billing", "shop"], ["billing", "shop"]));
   await expect(page.getByTestId("connection-state")).toHaveText("Connected");
   await chip(page).click();
-  await page.getByRole("menuitemradio", { name: /shop/ }).click();
+  await page.getByRole("option", { name: /shop/ }).click();
   await open(page, "Pods");
   await expect(page.getByText("pod-shop", { exact: true })).toBeVisible();
   // Its lists fail in the one namespace asked: an error with a Retry, not a refusal.

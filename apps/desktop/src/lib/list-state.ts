@@ -45,8 +45,8 @@ export type ListInput = {
   chips?: boolean;
 };
 
-/** Beside a refusal another namespace may not have. */
-export const CHOOSE_NAMESPACE = "Choose a namespace you can use in the top bar.";
+/** Beside a refusal other namespaces may not have. */
+export const CHOOSE_NAMESPACE = "Choose the namespaces you can use in the top bar.";
 
 /**
  * The error of the deployments of all namespaces when the namespace list is

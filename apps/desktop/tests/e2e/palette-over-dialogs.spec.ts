@@ -190,10 +190,10 @@ test("Mod+K with a menu open closes the menu; Esc then gives the focus back to t
   await boot(page);
   const trigger = page.getByRole("button", { name: /^Namespace/ });
   await trigger.click();
-  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Filter namespaces" })).toBeVisible();
 
   await openPalette(page);
-  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Filter namespaces" })).toHaveCount(0);
 
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("command-palette")).toHaveCount(0);

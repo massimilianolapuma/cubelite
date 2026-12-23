@@ -77,6 +77,11 @@ const CONTROLS: { control: string; fg: string; on: string[] }[] = [
   { control: "checkbox unchecked: edge", fg: "outline-strong", on: ["surface-overlay", "surface-container"] },
   { control: "checkbox checked", fg: "primary", on: ["surface-overlay", "surface-container"] },
   { control: "checkbox checked: tick", fg: "on-primary", on: ["primary"] },
+  // The namespace menu's boxes and round mark: the same edge and fill, on the
+  // menu. On its highlighted row an unchecked one takes the row's text colour;
+  // that row's tint is not a token, the browser checks it (namespace-menu.spec.ts).
+  { control: "menu option's box or round mark: edge", fg: "outline-strong", on: ["surface-overlay"] },
+  { control: "menu option's box or round mark, checked", fg: "primary", on: ["surface-overlay"] },
   // Selected segment: a primary ring inside the tonal fill, on the group's track.
   { control: "selected segment: ring on its fill", fg: "primary", on: ["primary-container"] },
   { control: "selected segment: ring on the track", fg: "primary", on: ["surface-container-high", "surface-overlay"] },

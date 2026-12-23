@@ -1,0 +1,565 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import "@testing-library/jest-dom/vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { flushSync } from "svelte";
+
+const ok = vi.hoisted(() => async () => ({ items: [], failed: [] }));
+vi.mock("#lib/tauri.ts", async (original) => ({
+  ...(await original<typeof import("#lib/tauri.ts")>()),
+  listPods: vi.fn(ok),
+  listEvents: vi.fn(ok),
+  listDeployments: vi.fn(ok),
+  listNamespaces: vi.fn(async () => []),
+  listPodMetrics: vi.fn(ok),
+  clusterCapacity: vi.fn(async () => []),
+  watchResources: vi.fn(async () => "w"),
+  unwatchResources: vi.fn(async () => undefined),
+}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+import { listNamespaces, listPods, watchResources, type PodInfo } from "#lib/tauri.ts";
+import { closeMenus } from "#lib/escape-key.ts";
+import { app } from "#lib/stores/app.svelte.ts";
+import { clusters } from "#lib/stores/clusters.svelte.ts";
+import { namespaceAccess } from "#lib/stores/namespace-access.svelte.ts";
+import { resources } from "#lib/stores/resources.svelte.ts";
+import NamespaceDropdown from "./NamespaceDropdown.svelte";
+
+// The namespace menu (#704): what it lists, what the keys and the two click
+// zones do, and that a change applies once, on closing. Sizes, scrolling and the
+// real focus are checked in browsers (tests/e2e/namespace-menu.spec.ts).
+
+const SHOP = ["shop-api", "shop-web", "shop-workers"];
+const NAMES = ["default", "kube-system", "payments", ...SHOP];
+const named = (names: string[]) => names.map((name) => ({ name, phase: "Active" }));
+const pod = (namespace: string, name: string) => ({ namespace, name, phase: "Running", labels: {} }) as unknown as PodInfo;
+
+beforeEach(() => {
+  resources.clear();
+  namespaceAccess.reset();
+  app.kubeconfigPath = "/kc";
+  app.activeCluster = "prod";
+  app.connecting = null;
+  app.view = "pods";
+  app.namespaceMenuOpen = false;
+  app.selectNamespaces(null);
+  clusters.contexts = [{ name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true }];
+  resources.namespaces = named(NAMES);
+  vi.clearAllMocks();
+  vi.mocked(listNamespaces).mockImplementation(async () => named(NAMES));
+});
+
+const chip = () => screen.getByRole("button", { name: /^Namespace/, hidden: true });
+const field = () => screen.getByRole<HTMLInputElement>("combobox");
+const option = (name: RegExp | string) => screen.getByRole("option", { name });
+const rows = () => screen.queryAllByRole("option").map((o) => o.textContent!.replace(/\s+/g, " ").trim());
+const checked = () =>
+  screen
+    .queryAllByRole("option", { selected: true })
+    .map((o) => o.textContent!.replace(/\s+/g, " ").trim());
+const highlighted = () => document.querySelector('[role="option"][data-highlighted]')?.textContent?.replace(/\s+/g, " ").trim();
+const box = (name: RegExp | string) => option(name).querySelector("[data-box]")!;
+const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(field(), { key, ...init });
+const type = (value: string) => fireEvent.input(field(), { target: { value } });
+const status = () => within(screen.getByRole("dialog", { name: "Namespace" })).getByRole("status").textContent;
+/** The sets asked for: one entry for each load. */
+const loads = () => vi.mocked(listPods).mock.calls.map((c) => c[1]);
+/** Gone from the page: a role query also misses it while it is being placed. */
+const closed = () => waitFor(() => expect(document.querySelector("[data-namespace-menu]")).toBeNull());
+
+async function open(selected: string[] | null = null) {
+  app.selectNamespaces(selected);
+  render(NamespaceDropdown);
+  await fireEvent.click(chip());
+  await screen.findByRole("combobox");
+}
+
+describe("the chip", () => {
+  it.each([
+    [null, "Namespace: all namespaces", "Namespace all", "All namespaces"],
+    [["shop-api"], "Namespace: shop-api", "Namespace shop-api", "shop-api"],
+    [SHOP, "Namespaces: shop-api, shop-web and shop-workers", "Namespaces shop-api +2", "shop-api, shop-web and shop-workers"],
+    [NAMES, "Namespaces: 6 selected, default, kube-system, payments and 3 more", "Namespaces default +5", "default, kube-system, payments, shop-api, shop-web and shop-workers"],
+  ])("%j", (selected, name, text, title) => {
+    app.selectNamespaces(selected);
+    render(NamespaceDropdown);
+    expect(chip()).toHaveAccessibleName(name);
+    expect(chip()).toHaveTextContent(new RegExp(`^${text.replace("+", "\\+")}$`));
+    expect(chip().querySelector("[title]")).toHaveAttribute("title", title);
+    // Not read again after the name.
+    expect(chip()).not.toHaveAccessibleDescription();
+    expect(chip()).toHaveAttribute("aria-haspopup", "listbox");
+    expect(chip()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("the down arrow opens the menu", async () => {
+    render(NamespaceDropdown);
+    await fireEvent.keyDown(chip(), { key: "ArrowDown" });
+    expect(await screen.findByRole("combobox", { name: "Filter namespaces" })).toHaveFocus();
+  });
+});
+
+describe("what it lists", () => {
+  it("all namespaces, the selected ones, then the others", async () => {
+    await open(["shop-web", "payments"]);
+    expect(rows()).toEqual(["All namespaces", "payments", "shop-web", "default", "kube-system", "shop-api", "shop-workers"]);
+    expect(checked()).toEqual(["payments", "shop-web"]);
+    expect(screen.getByRole("listbox", { name: "Namespaces on prod" })).toHaveAttribute("aria-multiselectable", "true");
+    expect(option("All namespaces")).toHaveAccessibleDescription("Clears the others");
+    expect(highlighted()).toBe("payments");
+    expect(screen.getByText(/2 selected · Enter only this · Space add/)).toBeInTheDocument();
+  });
+
+  it("the order stays while it is open: ticks, unticks and a new namespace list move no row", async () => {
+    await open(["shop-web"]);
+    await fireEvent.click(box("payments"));
+    await fireEvent.click(box("shop-web"));
+    expect(rows()).toEqual(["All namespaces", "shop-web", "default", "kube-system", "payments", "shop-api", "shop-workers"]);
+    vi.mocked(listNamespaces).mockImplementation(async () => named(["another", ...NAMES]));
+    await resources.load();
+    flushSync();
+    expect(rows()).toEqual(["All namespaces", "shop-web 0 pods", "another", "default", "kube-system", "payments", "shop-api", "shop-workers"]);
+  });
+
+  it("the highlight stays on its row by name when rows appear or go", async () => {
+    await open();
+    await press("End");
+    await press("ArrowUp");
+    expect(highlighted()).toBe("shop-web");
+    resources.namespaces = named(["aaa", "bbb", ...NAMES]);
+    flushSync();
+    expect(highlighted()).toBe("shop-web");
+    expect(field()).toHaveAttribute("aria-activedescendant", option("shop-web").id);
+    resources.namespaces = named(["shop-web", "zzz"]);
+    flushSync();
+    expect(highlighted()).toBe("shop-web");
+    // Its own row gone: the one in its place.
+    resources.namespaces = named(["zzz"]);
+    flushSync();
+    expect(highlighted()).toBe("zzz");
+  });
+
+  it("counts: live for the selected, of the last look at all for the others, none when unknown", async () => {
+    vi.mocked(listPods).mockResolvedValueOnce({ items: [pod("shop-api", "a"), pod("payments", "b")], failed: [] });
+    await resources.load();
+    vi.mocked(listNamespaces).mockImplementation(async () => named([...NAMES, "young"]));
+    vi.mocked(listPods).mockResolvedValueOnce({ items: [pod("shop-api", "a"), pod("shop-api", "c")], failed: [] });
+    app.selectNamespaces(["shop-api"]);
+    await resources.load();
+    await open(["shop-api"]);
+    expect(rows()).toEqual([
+      "All namespaces2 pods",
+      "shop-api2 pods",
+      "default0 pods",
+      "kube-system0 pods",
+      "payments1 pod",
+      "shop-web0 pods",
+      "shop-workers0 pods",
+      "young",
+    ].map((r) => r.replace(/(\d+ pods?)$/, " $1")));
+  });
+
+  it("a namespace called constructor is one like any other", async () => {
+    resources.namespaces = named(["constructor", "default"]);
+    await open();
+    expect(rows()).toEqual(["All namespaces", "constructor", "default"]);
+    await fireEvent.click(box("constructor"));
+    expect(checked()).toEqual(["constructor"]);
+  });
+
+  it("a selected namespace that is gone stays checked and says so, until it is unchecked", async () => {
+    await open(["shop-old", "shop-api"]);
+    expect(rows().slice(0, 3)).toEqual(["All namespaces", "shop-api", "shop-old not on this cluster"]);
+    expect(option(/shop-old/).querySelector('svg[data-glyph="warn"]')).not.toBeNull();
+    expect(checked()).toContain("shop-old not on this cluster");
+    await fireEvent.click(box(/shop-old/));
+    app.namespaceMenuOpen = false;
+    await closed();
+    expect(app.namespaces).toEqual(["shop-api"]);
+    await fireEvent.click(chip());
+    expect(rows()).not.toContain("shop-old not on this cluster");
+  });
+
+  it("one ticked here and deleted while the menu is open keeps its row", async () => {
+    await open();
+    await fireEvent.click(box("payments"));
+    resources.namespaces = named(NAMES.filter((n) => n !== "payments"));
+    flushSync();
+    expect(checked()).toEqual(["payments not on this cluster"]);
+    // Also once unchecked: a row does not go from under the pointer.
+    await fireEvent.click(box(/payments/));
+    expect(rows()).toContain("payments not on this cluster");
+  });
+
+  it("a namespace list that was not read says nothing is gone", async () => {
+    resources.namespaces = [];
+    await open(["shop-api"]);
+    expect(rows()).toEqual(["All namespaces", "shop-api"]);
+  });
+});
+
+describe("the two click zones", () => {
+  it("the name shows only that namespace and closes", async () => {
+    await open(["shop-web"]);
+    await fireEvent.click(within(option("payments")).getByText("payments"));
+    await closed();
+    expect(app.namespaces).toEqual(["payments"]);
+    expect(loads()).toEqual([["payments"]]);
+    await waitFor(() => expect(vi.mocked(watchResources).mock.calls.map((c) => [c[1], c[2]])).toEqual([["pod", ["payments"]], ["deployment", ["payments"]]]));
+  });
+
+  it("the box adds and removes, keeps the menu open, and the chip shows it before it applies", async () => {
+    await open(["shop-api"]);
+    await fireEvent.click(box("shop-web"));
+    await fireEvent.click(box("shop-workers"));
+    expect(checked()).toEqual(SHOP.toSorted());
+    expect(chip()).toHaveAccessibleName("Namespaces: shop-api, shop-web and shop-workers");
+    expect(chip()).toHaveTextContent("shop-api +2");
+    expect(status()).toBe("3 namespaces selected");
+    // Not yet applied.
+    expect(app.namespaces).toEqual(["shop-api"]);
+    expect(loads()).toEqual([]);
+  });
+
+  it("checking one under all namespaces starts a set of one; unchecking the last is all namespaces", async () => {
+    await open();
+    expect(checked()).toEqual(["All namespaces"]);
+    await fireEvent.click(box("payments"));
+    expect(checked()).toEqual(["payments"]);
+    expect(status()).toBe("1 namespace selected");
+    await fireEvent.click(box("payments"));
+    expect(checked()).toEqual(["All namespaces"]);
+    expect(status()).toBe("All namespaces");
+  });
+
+  it("all namespaces has one zone: it is chosen, clears the others and closes", async () => {
+    await open(SHOP);
+    await fireEvent.click(option("All namespaces").querySelector(".round-mark")!);
+    await closed();
+    expect(app.namespaces).toBeNull();
+    expect(loads()).toEqual([null]);
+  });
+
+  it("a press leaves the focus in the field", async () => {
+    await open();
+    // false: the press was prevented, and with it the move of the focus.
+    expect(await fireEvent.mouseDown(box("payments"))).toBe(false);
+    expect(await fireEvent.mouseDown(screen.getByText(/Enter only this/))).toBe(false);
+    expect(await fireEvent.mouseDown(field())).toBe(true);
+  });
+});
+
+describe("the keyboard", () => {
+  it("Space adds or removes the highlighted row and stays; Enter is only this one", async () => {
+    await open(["shop-api"]);
+    await press("End");
+    await press(" ");
+    expect(checked()).toEqual(["shop-api", "shop-workers"]);
+    await press("ArrowUp");
+    await press("Enter");
+    await closed();
+    expect(app.namespaces).toEqual(["shop-web"]);
+    expect(loads()).toEqual([["shop-web"]]);
+  });
+
+  it("Space on all namespaces clears the others and stays; it cannot be unchecked", async () => {
+    await open(SHOP);
+    await press("Home");
+    await press(" ");
+    expect(checked()).toEqual(["All namespaces"]);
+    await press(" ");
+    expect(checked()).toEqual(["All namespaces"]);
+    expect(screen.getByRole("combobox")).toBeInTheDocument();
+  });
+
+  it("a key held down does not act again: the Enter that opened the menu does not choose in it", async () => {
+    await open(["shop-api"]);
+    expect(await press("Enter", { repeat: true })).toBe(false);
+    expect(await press(" ", { repeat: true })).toBe(false);
+    expect(checked()).toEqual(["shop-api"]);
+    expect(app.namespaceMenuOpen).toBe(true);
+  });
+
+  it("pages, first and last", async () => {
+    await open();
+    await press("PageDown");
+    expect(highlighted()).toBe("shop-web");
+    await press("PageDown");
+    expect(highlighted()).toBe("shop-workers");
+    await press("PageUp");
+    expect(highlighted()).toBe("default");
+    await press("PageUp");
+    expect(highlighted()).toBe("All namespaces");
+  });
+
+  it("Tab closes and applies", async () => {
+    await open();
+    await press("End");
+    await press(" ");
+    await press("Tab");
+    await closed();
+    expect(loads()).toEqual([["shop-workers"]]);
+  });
+});
+
+describe("filtering", () => {
+  it("shows what matches, whatever the case, without all namespaces; the first row checks them all", async () => {
+    await open(["shop-web"]);
+    await type("SHOP");
+    expect(rows()).toEqual(["Check the 3 shown", "shop-web", "shop-api", "shop-workers"]);
+    expect(status()).toBe("3 namespaces match");
+    expect(highlighted()).toBe("Check the 3 shown");
+    expect(option("Check the 3 shown")).toHaveAttribute("aria-selected", "false");
+    // Enter and Space do the same here, and stay.
+    await press("Enter");
+    expect(checked()).toEqual(["Uncheck the 3 shown", "shop-web", "shop-api", "shop-workers"]);
+    expect(status()).toBe("3 namespaces selected");
+    await press(" ");
+    expect(checked()).toEqual([]);
+    expect(screen.getByText(/^All namespaces ·/)).toBeInTheDocument();
+    await press("Enter");
+    // Esc clears the field, then closes, and what was checked applies.
+    await press("Escape");
+    expect(field().value).toBe("");
+    expect(rows()[0]).toBe("All namespaces");
+    await press("Escape");
+    await closed();
+    expect(app.namespaces).toEqual(SHOP);
+    expect(loads()).toEqual([SHOP]);
+  });
+
+  it("keeps what the filter hides: it only touches what is shown", async () => {
+    await open(["payments"]);
+    await type("shop");
+    await press("Enter");
+    expect(chip()).toHaveTextContent("payments +3");
+    await press("Enter");
+    expect(chip()).toHaveAccessibleName("Namespace: payments");
+  });
+
+  it("one match is highlighted alone: Enter shows only it", async () => {
+    await open();
+    await type("pay");
+    expect(rows()).toEqual(["payments"]);
+    expect(status()).toBe("1 namespace matches");
+    await press("Enter");
+    await closed();
+    expect(app.namespaces).toEqual(["payments"]);
+  });
+
+  it("a text that is a whole name highlights it, not the first row", async () => {
+    resources.namespaces = named(["shop", ...NAMES]);
+    await open();
+    await type("shop");
+    expect(highlighted()).toBe("shop");
+  });
+
+  it("no match: says so, and Enter and Space do nothing", async () => {
+    await open(["payments"]);
+    await type("shop-x");
+    expect(rows()).toEqual([]);
+    expect(screen.getAllByText('No namespace matches "shop-x"')).toHaveLength(2);
+    expect(field()).not.toHaveAttribute("aria-activedescendant");
+    expect(field()).not.toHaveAttribute("aria-invalid");
+    await press("Enter");
+    await press(" ");
+    expect(app.namespaceMenuOpen).toBe(true);
+    // The disc clears the field.
+    await fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(rows()).toHaveLength(7);
+    expect(highlighted()).toBe("payments");
+    expect(screen.queryByRole("button", { name: "Clear filter" })).toBeNull();
+  });
+});
+
+describe("a change applies once, when the menu closes", () => {
+  it.each<[string, () => unknown]>([
+    ["Esc", () => press("Escape")],
+    ["Esc from the palette's way", () => closeMenus()],
+    ["the state set from anywhere", () => (app.namespaceMenuOpen = false)],
+    ["Tab", () => press("Tab")],
+    ["a click on the chip", () => fireEvent.click(chip())],
+    [
+      "a click outside",
+      async () => {
+        await fireEvent.pointerDown(document.body, { button: 0, clientX: 900, clientY: 900 });
+        await fireEvent.pointerUp(document.body);
+      },
+    ],
+  ])("%s", async (_how, close) => {
+    await open(["shop-api"]);
+    await fireEvent.click(box("shop-web"));
+    await fireEvent.click(box("payments"));
+    await close();
+    await closed();
+    expect(app.namespaces).toEqual(["payments", "shop-api", "shop-web"]);
+    await waitFor(() => expect(watchResources).toHaveBeenCalledTimes(2));
+    expect(loads()).toEqual([["payments", "shop-api", "shop-web"]]);
+    // And not again at the next visit.
+    await fireEvent.click(chip());
+    await press("Escape");
+    await closed();
+    expect(loads()).toHaveLength(1);
+    expect(watchResources).toHaveBeenCalledTimes(2);
+  });
+
+  it("nothing reloads for a set that is the one shown", async () => {
+    await open(["shop-api"]);
+    await fireEvent.click(box("shop-web"));
+    await fireEvent.click(box("shop-web"));
+    await press("Escape");
+    await closed();
+    await fireEvent.click(chip());
+    await press("Enter");
+    await closed();
+    expect(app.namespaces).toEqual(["shop-api"]);
+    expect(loads()).toEqual([]);
+    expect(watchResources).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => unknown]>([
+    ["the active cluster changed", () => (app.activeCluster = "other")],
+    ["a switch started", () => (app.connecting = "other")],
+    [
+      "a switch started as it closed",
+      () => {
+        app.namespaceMenuOpen = false;
+        app.connecting = "other";
+      },
+    ],
+  ])("dropped: %s", async (_when, change) => {
+    await open(["shop-api"]);
+    await fireEvent.click(box("payments"));
+    change();
+    await closed();
+    expect(app.namespaceMenuOpen).toBe(false);
+    expect(app.namespaces).toEqual(["shop-api"]);
+    expect(loads()).toEqual([]);
+  });
+
+  it("a change made while its load runs: the watches start for the last one only", async () => {
+    let answer = () => {};
+    vi.mocked(listPods).mockImplementationOnce(() => new Promise((done) => (answer = () => done({ items: [], failed: [] }))));
+    await open();
+    await fireEvent.click(screen.getByText("payments"));
+    await closed();
+    await fireEvent.click(chip());
+    await fireEvent.click(screen.getByText("default"));
+    await closed();
+    await waitFor(() => expect(watchResources).toHaveBeenCalledTimes(2));
+    answer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(vi.mocked(watchResources).mock.calls.map((c) => c[2])).toEqual([["default"], ["default"]]);
+  });
+});
+
+describe("a choice, for a cluster that refuses all namespaces (#764)", () => {
+  const settled = () => [app.openingNamespace, app.fellBackTo];
+
+  async function fellBack() {
+    await open(["shop-api"]);
+    app.openingNamespace = "shop-api";
+    app.fellBackTo = "shop-api";
+  }
+
+  it("looking is not one, nor a tick taken back", async () => {
+    await fellBack();
+    await press("Escape");
+    await closed();
+    expect(settled()).toEqual(["shop-api", "shop-api"]);
+    await fireEvent.click(chip());
+    await fireEvent.click(box("payments"));
+    await fireEvent.click(box("payments"));
+    await press("Escape");
+    await closed();
+    expect(settled()).toEqual(["shop-api", "shop-api"]);
+  });
+
+  it("choosing the one shown is: it settles, and nothing reloads", async () => {
+    await fellBack();
+    await press("Enter");
+    await closed();
+    expect(settled()).toEqual([null, null]);
+    expect(loads()).toEqual([]);
+  });
+
+  it("so is a changed set", async () => {
+    await fellBack();
+    await fireEvent.click(box("payments"));
+    await press("Escape");
+    await closed();
+    expect(settled()).toEqual([null, null]);
+  });
+
+  it("a fallback while the menu is open and untouched shows in it", async () => {
+    await open();
+    app.namespaces = ["payments"];
+    flushSync();
+    expect(checked()).toEqual(["payments"]);
+    expect(chip()).toHaveAccessibleName("Namespace: payments");
+  });
+
+  it("does not replace what the user has checked meanwhile", async () => {
+    await open();
+    await fireEvent.click(box("shop-web"));
+    app.namespaces = ["payments"];
+    flushSync();
+    expect(checked()).toEqual(["shop-web"]);
+    await press("Escape");
+    await closed();
+    expect(app.namespaces).toEqual(["shop-web"]);
+  });
+});
+
+describe("many namespaces", () => {
+  const many = Array.from({ length: 260 }, (_, i) => `team-${String(i).padStart(3, "0")}`);
+
+  beforeEach(() => (resources.namespaces = named(many)));
+
+  it("from 20 on it says what they cost, and does not block", async () => {
+    await open(many.slice(0, 19));
+    expect(screen.queryByText(/listed and watched/)).toBeNull();
+    await fireEvent.click(box("team-019"));
+    const line = screen.getByText("20 namespaces are listed and watched one by one. All namespaces may be lighter here.");
+    expect(line.closest("p")!.querySelector('svg[data-glyph="warn"]')).not.toBeNull();
+    await fireEvent.click(box("team-020"));
+    expect(checked()).toHaveLength(21);
+  });
+
+  it("does not send to all namespaces a user the cluster refuses it to", async () => {
+    namespaceAccess.setAllRefused("prod", true);
+    await open(many.slice(0, 20));
+    expect(screen.getByText("20 namespaces are listed and watched one by one.")).toBeInTheDocument();
+    expect(option(/^All namespaces/)).toHaveTextContent("not allowed");
+  });
+
+  it("the 201st is not checked, nothing is lost, and the menu says why and what to do", async () => {
+    await open(many.slice(0, 200));
+    await fireEvent.click(box("team-200"));
+    const text = /^Not checked: that would be 201 namespaces, and 200 is the most.*choose All namespaces\.$/;
+    // Seen and heard.
+    expect(screen.getAllByText(text)).toHaveLength(2);
+    expect(status()).toMatch(text);
+    expect(option("team-200")).toHaveAttribute("aria-selected", "false");
+    expect(checked()).toHaveLength(200);
+    // One less: there is room, and the line goes.
+    await fireEvent.click(box("team-000"));
+    expect(screen.queryByText(text)).toBeNull();
+    await fireEvent.click(box("team-200"));
+    await press("Escape");
+    await closed();
+    expect(app.namespaces).toEqual(many.slice(1, 201));
+  });
+
+  it("checking the shown past the limit checks none of them", async () => {
+    await open(["team-000"]);
+    await type("team");
+    await press("Enter");
+    expect(checked()).toEqual(["team-000"]);
+    expect(status()).toMatch(/^Not checked: that would be 260 namespaces.*clear the filter and choose All namespaces\.$/);
+    await type("team-1");
+    expect(screen.queryByText(/^Not checked/)).toBeNull();
+    await press("Enter");
+    expect(checked()).toHaveLength(101);
+  });
+});

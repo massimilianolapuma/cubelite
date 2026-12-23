@@ -793,7 +793,7 @@ test.describe("reduced motion (prefers-reduced-motion: reduce)", () => {
     await page.evaluate(() => ((window as unknown as HangWindow).__hang = ["list_pods"]));
     await page.getByRole("complementary").getByText("Pods", { exact: true }).click();
     await page.getByRole("button", { name: /^Namespace/ }).click();
-    await page.getByRole("menuitemradio", { name: /kube-system/ }).click();
+    await page.getByRole("option", { name: /kube-system/ }).click();
     await expect(page.locator("[data-placeholder]").first()).toBeVisible();
     expect(await moving(page), "loading list").toEqual([]);
 
