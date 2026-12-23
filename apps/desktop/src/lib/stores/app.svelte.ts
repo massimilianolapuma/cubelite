@@ -5,7 +5,7 @@
 import { untrack } from "svelte";
 import { lists, type ListsSession } from "./lists.svelte";
 import { GENERIC_VIEWS, isCustomView, type CustomView } from "#lib/resource-kinds.ts";
-import { normalize, selectionKey, single, type NamespaceSelection } from "#lib/namespace-scope.ts";
+import { fits, normalize, selectionKey, single, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import type { DeploymentInfo, KubeconfigOrigin, KubeconfigSource, PodInfo } from "#lib/tauri.ts";
 
 export const VIEWS = [
@@ -103,13 +103,15 @@ class AppState {
   #namespaces = $state.raw<NamespaceSelection>(null);
   /**
    * The namespaces shown (#704); null = all. Always normalized. Assigning the
-   * same set again changes nothing, so nothing that reads it runs again.
+   * same set again changes nothing, so nothing that reads it runs again; nor
+   * does one of more names than a command takes: `selectNamespaces` says so.
    */
   get namespaces(): NamespaceSelection {
     return this.#namespaces;
   }
   set namespaces(names: readonly string[] | null) {
     const next = normalize(names);
+    if (!fits(next)) return;
     if (selectionKey(next) !== untrack(() => this.namespaceKey)) this.#namespaces = next;
   }
   /** What identifies `namespaces` in a load and in an effect: "*" for all, else its names. */
@@ -236,11 +238,16 @@ class AppState {
   podFilter = $state("");
   deploymentFilter = $state("");
 
-  /** The user's choice of namespaces, or of all (null): nothing replaces it (#764). */
-  selectNamespaces(namespaces: readonly string[] | null): void {
+  /**
+   * The user's choice of namespaces, or of all (null): nothing replaces it
+   * (#764). False, and nothing changed, for more than `MAX_NAMESPACES`.
+   */
+  selectNamespaces(namespaces: readonly string[] | null): boolean {
+    if (!fits(normalize(namespaces))) return false;
     this.namespaces = namespaces;
     this.openingNamespace = null;
     this.fellBackTo = null;
+    return true;
   }
 
   navigate(view: View): void {

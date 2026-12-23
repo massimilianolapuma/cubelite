@@ -9,6 +9,7 @@ import type { NamespaceFailure } from "#lib/tauri.ts";
 
 /** One sentence: `before`, the names (and "N more"), `after`. */
 export interface NotShown {
+  /** The same sentence's, whatever namespaces it names: opened details and the focus stay with it. */
   key: string;
   before: string;
   /** The names said, `more` of them left to the details. */
@@ -82,11 +83,25 @@ export function notCounted(lists: readonly { plural: string; missing: readonly N
       const names = failures.map((f) => f.namespace).join(",");
       (groups[names] ??= { plurals: [], failures }).plurals.push(plural);
     }
-    for (const [names, { plurals, failures }] of Object.entries(groups)) {
+    for (const { plurals, failures } of Object.values(groups)) {
       const of = plurals.length === lists.length ? "" : `${joined(plurals, "and")} in `;
       const why = forbidden ? "not allowed" : "not loaded";
-      said.push(sentence(`${why} ${names}`, `Not counted: ${of}`, failures, ` (${why}).`));
+      said.push(sentence(`${why} ${plurals[0]}`, `Not counted: ${of}`, failures, ` (${why}).`));
     }
   }
   return said;
+}
+
+/**
+ * The lists the Overview has no fresh figures of: their load failed as a whole,
+ * and not for a refusal, which their own place says. `stale`: the figures shown
+ * are those of the last load that worked.
+ */
+export function notRead(lists: readonly { plural: string; stale: boolean }[]): NotShown[] {
+  return [false, true].flatMap((stale) => {
+    const names = lists.filter((l) => l.stale === stale).map((l) => l.plural);
+    if (names.length === 0) return [];
+    const before = stale ? "Not up to date: " : "Not loaded: ";
+    return [{ key: before, before, names, more: 0, after: ".", retry: false, details: null }];
+  });
 }

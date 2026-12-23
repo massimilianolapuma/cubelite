@@ -58,7 +58,7 @@ describe("the namespace menu without the namespace list", () => {
     namespaceAccess.remember("prod", "team-b");
     namespaceAccess.remember("other", "not-here");
     await open();
-    expect(options()).toEqual(["all namespaces", "team-a kubeconfig 0", "team-b"]);
+    expect(options()).toEqual(["all namespaces", "team-a kubeconfig", "team-b"]);
     expect(screen.getByText(/You are not allowed to list namespaces on prod/)).toBeInTheDocument();
     expect(screen.getByRole("listbox", { name: "Namespaces on prod" })).toBeInTheDocument();
   });

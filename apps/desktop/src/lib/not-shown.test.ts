@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { notCounted, notShown, spoken } from "./not-shown";
+import { notCounted, notRead, notShown, spoken } from "./not-shown";
 import type { NamespaceFailure } from "#lib/tauri.ts";
 
 const refused = (namespace: string): NamespaceFailure => ({ namespace, message: "pods is forbidden", forbidden: true });
@@ -68,6 +68,19 @@ describe("notShown: what a list says of the namespaces that did not answer (§8)
   });
 });
 
+describe("notRead: the lists the Overview has no fresh figures of", () => {
+  it("says which failed, and which show an earlier load", () => {
+    const said = notRead([
+      { plural: "pods", stale: true },
+      { plural: "deployments", stale: false },
+      { plural: "events", stale: false },
+    ]);
+    expect(said.map(spoken)).toEqual(["Not loaded: deployments and events.", "Not up to date: pods."]);
+    expect(said.some((s) => s.retry || s.details !== null)).toBe(false);
+    expect(notRead([])).toEqual([]);
+  });
+});
+
 describe("notCounted: what the Overview's figures leave out (§8)", () => {
   const of = (lists: [string, NamespaceFailure[]][]) => notCounted(lists.map(([plural, missing]) => ({ plural, missing }))).map(spoken);
 
@@ -93,5 +106,16 @@ describe("notCounted: what the Overview's figures leave out (§8)", () => {
   });
   it("counts the names after three", () => {
     expect(of([["pods", many(5)]])).toEqual(["Not counted: team-0, team-1, team-2 and 2 more (not allowed)."]);
+  });
+
+  it("a sentence keeps its key while its namespaces change, and no two share one", () => {
+    const keys = (...lists: { plural: string; missing: NamespaceFailure[] }[]) => notCounted(lists).map((s) => s.key);
+    const refusedIn = (...names: string[]) => names.map((namespace) => ({ namespace, message: "no", forbidden: true }));
+    const before = keys({ plural: "pods", missing: [] }, { plural: "deployments", missing: refusedIn("a", "b", "c", "d", "e") });
+    expect(keys({ plural: "pods", missing: [] }, { plural: "deployments", missing: refusedIn("a", "b") })).toEqual(before);
+    // Nor when a list loaded later lacks the same ones.
+    expect(keys({ plural: "deployments", missing: refusedIn("a") }, { plural: "secrets", missing: refusedIn("a") })).toEqual(before);
+    const apart = keys({ plural: "pods", missing: refusedIn("a") }, { plural: "deployments", missing: refusedIn("b") });
+    expect(new Set(apart).size).toBe(2);
   });
 });

@@ -5,7 +5,7 @@
  */
 
 import { errorMessage } from "#lib/errors.ts";
-import { includes, single, type NamespaceSelection } from "#lib/namespace-scope.ts";
+import { includes, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import { isForbiddenError, isRefusal } from "#lib/overview-summary.ts";
 import type { NamespaceFailure, ScopedList } from "#lib/tauri.ts";
 
@@ -54,17 +54,35 @@ export async function ask<T>(asked: NamespaceSelection, call: () => Promise<Scop
   return settle(asked, result);
 }
 
+/** What the rows a list holds were read for. */
+export interface HeldFor {
+  of: NamespaceSelection;
+  /** The namespaces of it that did not answer then. */
+  without: readonly string[];
+}
+
+/** No rows held: none was read, or they were dropped. */
+export const NOTHING_HELD: HeldFor = { of: [], without: [] };
+
 /**
- * The rows a list holds after `answer`. Those it got; none when it was refused
- * (they would be another namespace's, or no longer the user's to see); else
- * those of the last good load, under the error.
+ * The rows a list holds after `answer`, and what for. Those it got; none when
+ * it was refused (they would be another namespace's, or no longer the user's to
+ * see); else those of the last good load, under the error, when that load read
+ * all that is asked now: the rows of one namespace are not those of all.
  */
-export function kept<T extends { namespace: string }>(previous: T[], answer: ScopedAnswer<T>): T[] {
-  const { asked, items, failure } = answer;
-  if (failure === null) return items;
-  if (failure.forbidden && answer.answered) return [];
-  if (asked === null || single(asked) !== null) return previous;
-  return previous.filter((row) => includes(asked, row.namespace) && !failure.refusedIn.includes(row.namespace));
+export function kept<T extends { namespace: string }>(
+  previous: T[],
+  held: HeldFor,
+  answer: ScopedAnswer<T>,
+): { rows: T[]; held: HeldFor } {
+  const { asked, items, missing, failure } = answer;
+  if (failure === null) return { rows: items, held: { of: asked, without: missing.map((m) => m.namespace) } };
+  const none = { rows: [], held: NOTHING_HELD };
+  if (failure.forbidden && answer.answered) return none;
+  if (asked === null) return held.of === null ? { rows: previous, held } : none;
+  const readable = asked.filter((ns) => !failure.refusedIn.includes(ns));
+  if (!readable.every((ns) => includes(held.of, ns) && !held.without.includes(ns))) return none;
+  return { rows: previous.filter((row) => readable.includes(row.namespace)), held: { of: readable, without: [] } };
 }
 
 /** `names` in parts of at most `size`. */

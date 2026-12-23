@@ -188,9 +188,7 @@
 
 	{@render notice?.()}
 
-	{#if said.length > 0}
-		<NotShownLine {said} {busy} {onRetry} />
-	{/if}
+	<NotShownLine {said} {busy} {onRetry} />
 
 	{#if shows.kind === 'ready'}
 		<!-- At least three rows tall. The frame holds the scroller and its two edges,

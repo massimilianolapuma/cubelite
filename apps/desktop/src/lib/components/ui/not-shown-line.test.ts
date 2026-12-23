@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { flushSync } from "svelte";
 
 // The namespaces a list lacks, as the user sees them (#704 §8): through the
 // store and the views, as the app gets them.
@@ -17,6 +18,10 @@ vi.mock("#lib/tauri.ts", () => {
     listSecrets: empty(),
     listHelmReleases: empty(),
     listPodMetrics: empty(),
+    listStatefulSets: empty(),
+    listJobs: empty(),
+    listCronJobs: empty(),
+    listPvcs: empty(),
     listNamespaces: vi.fn(),
     listNodes: vi.fn(async () => []),
     clusterCapacity: vi.fn(async () => []),
@@ -26,21 +31,38 @@ vi.mock("#lib/tauri.ts", () => {
 });
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
+import ConfigMapsView from "#lib/components/views/ConfigMapsView.svelte";
+import CronJobsView from "#lib/components/views/CronJobsView.svelte";
+import HelmView from "#lib/components/views/HelmView.svelte";
+import IngressesView from "#lib/components/views/IngressesView.svelte";
+import JobsView from "#lib/components/views/JobsView.svelte";
+import PvcsView from "#lib/components/views/PvcsView.svelte";
+import SecretsView from "#lib/components/views/SecretsView.svelte";
+import StatefulSetsView from "#lib/components/views/StatefulSetsView.svelte";
 import DeploymentsView from "#lib/components/views/DeploymentsView.svelte";
 import EventsView from "#lib/components/views/EventsView.svelte";
 import GenericKindView from "#lib/components/views/GenericKindView.svelte";
 import OverviewView from "#lib/components/views/OverviewView.svelte";
 import PodsView from "#lib/components/views/PodsView.svelte";
 import ServicesView from "#lib/components/views/ServicesView.svelte";
+import NamespaceDropdown from "#lib/components/ui/NamespaceDropdown.svelte";
 import { app } from "#lib/stores/app.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
 import { scoped } from "#lib/stores/scoped-mock.ts";
 import {
+  listConfigMaps,
+  listCronJobs,
   listDeployments,
   listEvents,
+  listHelmReleases,
+  listIngresses,
+  listJobs,
   listNamespaces,
   listPods,
+  listPvcs,
   listResourceTable,
+  listSecrets,
+  listStatefulSets,
   listServices,
   type DeploymentInfo,
   type NamespaceFailure,
@@ -75,7 +97,10 @@ beforeEach(() => {
   app.selectedDeployment = null;
   app.selectedPod = null;
   app.deploymentFilter = "";
-  for (const list of [listPods, listDeployments, listEvents, listServices]) {
+  for (const list of [
+    listPods, listDeployments, listEvents, listServices, listConfigMaps, listSecrets, listIngresses, listJobs, listCronJobs,
+    listStatefulSets, listPvcs, listHelmReleases,
+  ]) {
     (vi.mocked(list) as ReturnType<typeof vi.fn>).mockReset().mockResolvedValue(scoped([]));
   }
   vi.mocked(listNamespaces).mockResolvedValue(NAMES.map((name) => ({ name, phase: "Active" })));
@@ -193,10 +218,20 @@ describe("the other lists, for a set", () => {
     expect(screen.getByRole("heading", { name: "No events in billing" })).toBeInTheDocument();
   });
 
-  it("a kind loaded on demand", async () => {
-    vi.mocked(listServices).mockResolvedValue(scoped([], [refused("payments")]));
-    render(ServicesView);
-    await waitFor(() => expect(words()).toBe("Not shown: services in payments. You are not allowed to list them."));
+  it.each([
+    ["Services", ServicesView, listServices, "services"],
+    ["ConfigMaps", ConfigMapsView, listConfigMaps, "config maps"],
+    ["Secrets", SecretsView, listSecrets, "secrets"],
+    ["Ingresses", IngressesView, listIngresses, "ingresses"],
+    ["Jobs", JobsView, listJobs, "jobs"],
+    ["CronJobs", CronJobsView, listCronJobs, "cron jobs"],
+    ["StatefulSets", StatefulSetsView, listStatefulSets, "stateful sets"],
+    ["PVCs", PvcsView, listPvcs, "persistent volume claims"],
+    ["Helm", HelmView, listHelmReleases, "Helm releases"],
+  ] as const)("a kind loaded on demand: %s", async (_kind, View, list, plural) => {
+    (vi.mocked(list) as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(scoped([], [refused("payments")]));
+    render(View as typeof ServicesView);
+    await waitFor(() => expect(words()).toBe(`Not shown: ${plural} in payments. You are not allowed to list them.`));
   });
 
   it("a kind listed through the server's Table", async () => {
@@ -223,5 +258,127 @@ describe("the Overview", () => {
     await resources.load();
     render(OverviewView);
     expect(line()).toBeNull();
+  });
+
+  const tile = (label: string) => screen.getByText(label, { selector: "[data-tone] *" }).closest<HTMLElement>("[data-tone]")!;
+  const card = (name: string) => screen.getByRole("region", { name });
+
+  it("has no figure for a list that failed everywhere for mixed reasons, and says so", async () => {
+    app.view = "overview";
+    perNamespace([], [refused("team-0"), refused("team-1"), ...NAMES.slice(2).map((n) => failed(n))]);
+    vi.mocked(listEvents).mockRejectedValue(new Error("connection reset"));
+    await resources.load();
+    render(OverviewView);
+    expect(tile("Deploys healthy")).toHaveTextContent("\u2013");
+    expect(tile("Warnings")).toHaveTextContent("\u2013");
+    expect(within(card("Deployments")).getAllByText("\u2013")).toHaveLength(3);
+    expect(within(card("Deployments")).queryByText("0")).toBeNull();
+    expect(screen.queryByText("No warning events.")).toBeNull();
+    expect(screen.getByText("Could not load events.")).toBeInTheDocument();
+    expect(words()).toBe("Not loaded: deployments and events.");
+    expect(tile("Pods running")).toHaveTextContent("0/0");
+  });
+
+  it("figures of the last load that worked say so", async () => {
+    app.view = "overview";
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "team-0")]));
+    await resources.load();
+    vi.mocked(listPods).mockRejectedValueOnce(new Error("connection reset"));
+    await resources.load();
+    render(OverviewView);
+    expect(tile("Pods running")).toHaveTextContent("1/1");
+    expect(words()).toBe("Not up to date: pods.");
+  });
+
+  it("names opened stay open, with the focus, while the namespaces that do not answer change", async () => {
+    app.view = "overview";
+    perNamespace([], NAMES.slice(3).map(refused));
+    await resources.load();
+    render(OverviewView);
+    const more = screen.getByRole("button", { name: "74 more namespaces" });
+    more.focus();
+    await fireEvent.click(more);
+    perNamespace([], NAMES.slice(4).map(refused));
+    await resources.load();
+    await waitFor(() => expect(screen.getByRole("button", { name: "73 more namespaces" })).toHaveFocus());
+    expect(screen.getByRole("region", { name: "Namespaces left out" })).toBeInTheDocument();
+
+    // Few left: the button is gone, and the focus is on the line, not on the page.
+    perNamespace([], NAMES.slice(78).map(refused));
+    await resources.load();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /more namespaces/ })).toBeNull());
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toContainElement(line());
+
+    // None left: still in its place.
+    perNamespace([], []);
+    await resources.load();
+    await waitFor(() => expect(line()).toBeNull());
+    expect(document.activeElement).not.toBe(document.body);
+  });
+});
+
+describe("the namespace menu", () => {
+  it("counts the pods of all namespaces only when they were loaded", async () => {
+    vi.mocked(listPods).mockRejectedValueOnce(new Error("connection reset"));
+    await resources.load();
+    render(NamespaceDropdown);
+    app.namespaceMenuOpen = true;
+    const all = await screen.findByRole("menuitemradio", { name: /all namespaces/ });
+    expect(all.textContent?.trim()).toBe("all namespaces");
+    await resources.load();
+    await waitFor(() => expect(all).toHaveTextContent(/all namespaces\s*0/));
+    app.namespaceMenuOpen = false;
+  });
+});
+
+describe("a screen reader", () => {
+  const region = () => screen.getByTestId("not-shown-status");
+  const spokenNow = () => region().textContent?.trim();
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  async function reload(missing: NamespaceFailure[]) {
+    perNamespace([deployment("web", "team-0")], missing);
+    await resources.load();
+    flushSync();
+  }
+
+  it("hears what is not shown, politely, once per change and without the names opened", async () => {
+    await reload([]);
+    render(DeploymentsView);
+    // There before it has anything to say.
+    const status = region();
+    expect(status).toHaveAttribute("role", "status");
+    expect(spokenNow()).toBe("");
+    const said: string[] = [];
+    const observer = new MutationObserver(() => said.push(spokenNow() ?? ""));
+    observer.observe(status, { childList: true, characterData: true, subtree: true });
+
+    await reload(NAMES.slice(3).map(refused));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(said).toEqual(["Not shown: deployments in team-3, team-4, team-5 and 74 more. You are not allowed to list them."]);
+    expect(region()).toBe(status);
+
+    // The same again, and the names opened: nothing new to say.
+    await reload(NAMES.slice(3).map(refused));
+    await fireEvent.click(screen.getByRole("button", { name: "74 more namespaces" }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(said).toHaveLength(1);
+
+    await reload([failed("team-3")]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(said.slice(1)).toEqual(["Not shown: deployments in team-3: connection reset."]);
+    observer.disconnect();
+  });
+
+  it("hears it on a list opened with namespaces already missing: the region comes first", async () => {
+    await reload([refused("team-1")]);
+    render(DeploymentsView);
+    expect(words()).toContain("team-1");
+    expect(spokenNow()).toBe("");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(spokenNow()).toContain("team-1");
   });
 });

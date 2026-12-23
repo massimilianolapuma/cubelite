@@ -119,7 +119,8 @@ describe("podCountsByNamespace", () => {
     vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("b", "empty"), pod("c", "kube-system")]));
     await resources.load();
     app.namespaces = ["default", "kube-system"];
-    resources.pods = [pod("a", "default"), pod("new", "default")];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("new", "default")]));
+    await resources.load();
     expect(resources.podCountsByNamespace).toEqual({ default: 2, "kube-system": 0, empty: 1 });
   });
 });
@@ -813,6 +814,72 @@ describe("several namespaces (#704)", () => {
     expect(resources.listError("pods")).toBe("connection reset");
     expect(resources.pods).toHaveLength(1);
     expect(resources.listMissing("pods")).toEqual([]);
+  });
+
+  it("one namespace chosen among all, which then fails: its rows, not everyone's", async () => {
+    app.namespaces = null;
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("b", "payments")]));
+    await resources.load();
+    app.namespaces = ["payments"];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([], [failed("payments")]));
+    await resources.load();
+    expect(resources.pods.map((p) => p.name)).toEqual(["b"]);
+    expect(resources.listUncounted("pods")).toBe(false);
+  });
+
+  it("all of them after one, and that fails: not the one's rows as if they were all", async () => {
+    app.namespaces = ["default"];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")]));
+    await resources.load();
+    app.namespaces = null;
+    vi.mocked(listPods).mockRejectedValueOnce(new Error("timeout"));
+    await resources.load();
+    expect(resources.pods).toEqual([]);
+    expect(resources.listUncounted("pods")).toBe(true);
+  });
+
+  it("a list that failed everywhere, for mixed reasons, is not counted", async () => {
+    vi.mocked(listDeployments).mockResolvedValueOnce(scoped([], [refused("default"), failed("payments")]));
+    await resources.load();
+    expect(resources.listRefused("deployments")).toBe(false);
+    expect(resources.listUncounted("deployments")).toBe(true);
+    expect(resources.listUncounted("pods")).toBe(false);
+    app.namespaces = ["default"];
+    expect(resources.listUncounted("deployments")).toBe(false);
+  });
+
+  it("the pods of a namespace that did not answer have no number, or the one of the last look at all", async () => {
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([], [refused("default"), failed("payments")]));
+    await resources.load();
+    expect(resources.podCountsByNamespace).toEqual({});
+
+    app.namespaces = ["payments"];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([], [failed("payments")]));
+    await resources.load();
+    expect(resources.podCountsByNamespace).toEqual({});
+
+    app.namespaces = null;
+    vi.mocked(listPods).mockRejectedValueOnce(new Error("timeout"));
+    await resources.load();
+    expect(resources.podCountsByNamespace).toEqual({});
+
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "payments"), pod("b", "payments")]));
+    await resources.load();
+    app.namespaces = ["default", "payments"];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("c", "default")], [failed("payments")]));
+    await resources.load();
+    expect(resources.podCountsByNamespace).toEqual({ default: 1, payments: 2 });
+  });
+
+  it("usage that arrives for namespaces no longer shown is dropped", async () => {
+    let answer!: (list: ScopedList<PodMetricsInfo>) => void;
+    vi.mocked(listPodMetrics).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await resources.load();
+    app.namespaces = ["default"];
+    answer(scoped([{ name: "a", namespace: "payments" } as PodMetricsInfo]));
+    await new Promise((r) => setTimeout(r));
+    expect(resources.podMetrics).toEqual({});
+    expect(resources.metricsKnown).toBe(false);
   });
 
   it("a kind loaded on demand: partial, then refused by all, then whole again", async () => {

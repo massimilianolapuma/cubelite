@@ -274,6 +274,18 @@ describe("AllClustersView", () => {
     expect(screen.getByText("metrics unavailable")).toBeInTheDocument();
   });
 
+  it("has no pod count for the active cluster when its pods could not be loaded (#704)", async () => {
+    app.kubeconfigPath = "/k";
+    vi.mocked(listNamespaces).mockResolvedValueOnce([]);
+    vi.mocked(listPods).mockRejectedValueOnce(new Error("timeout"));
+    await resources.load();
+    render(AllClustersView);
+    const prod = screen.getByText("prod").closest<HTMLElement>("[data-tint]")!;
+    for (const term of ["Pods", "Attention"]) {
+      expect(within(prod).getByText(term).nextElementSibling).toHaveTextContent(EMPTY);
+    }
+  });
+
   it("tints every card with its own cluster's colour", () => {
     render(AllClustersView);
     const card = (name: string) => screen.getByText(name).closest<HTMLElement>("[data-tint]")!;

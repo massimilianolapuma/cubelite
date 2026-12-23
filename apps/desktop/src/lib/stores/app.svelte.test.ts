@@ -359,6 +359,24 @@ describe("the namespace selection (#704)", () => {
     expect(app.namespaces).toBeNull();
   });
 
+  it("is never more than one command takes: too many are refused, and what was shown stays", () => {
+    const names = (n: number) => Array.from({ length: n }, (_, i) => `ns-${i}`);
+    expect(app.selectNamespaces(["shop-api"])).toBe(true);
+    app.openingNamespace = "team";
+    app.fellBackTo = "team";
+    expect(app.selectNamespaces(names(201))).toBe(false);
+    expect(app.namespaces).toEqual(["shop-api"]);
+    // No choice was made: what waits for one still does.
+    expect([app.openingNamespace, app.fellBackTo]).toEqual(["team", "team"]);
+    // Nor past the method.
+    app.namespaces = names(201);
+    expect(app.namespaces).toEqual(["shop-api"]);
+
+    // Counted as they are kept: once each, and names only.
+    expect(app.selectNamespaces([...names(200), ...names(200), "*"])).toBe(true);
+    expect(app.namespaces).toHaveLength(200);
+  });
+
   it("the same set again runs nothing that reads it; another set does", () => {
     app.namespaces = ["a", "b"];
     let runs = 0;

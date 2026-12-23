@@ -36,7 +36,7 @@
 	});
 
 	async function select(namespaces: NamespaceSelection) {
-		app.selectNamespaces(namespaces);
+		if (!app.selectNamespaces(namespaces)) return;
 		resources.dismissFallbackToast();
 		await resources.load();
 		await resources.startWatching();
@@ -105,7 +105,7 @@
 							<span class="flex-1 {checked ? 'font-semibold text-text' : ''}">all namespaces</span>
 							{#if allRefused}
 								<span class="type-body-sm text-text-subtle">not allowed</span>
-							{:else if checked}
+							{:else if checked && !resources.listUncounted('pods')}
 								<span class="type-data-sm text-text-subtle">{resources.pods.length}</span>
 							{/if}
 							<Check class="h-4 w-4 shrink-0 text-primary {checked ? '' : 'invisible'}" aria-hidden="true" />

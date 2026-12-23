@@ -26,6 +26,11 @@ export function normalize(names: readonly string[] | null): NamespaceSelection {
   return valid.length > 0 ? valid : null;
 }
 
+/** A selection one command can take. */
+export function fits(selection: NamespaceSelection): boolean {
+  return selection === null || selection.length <= MAX_NAMESPACES;
+}
+
 /** The identity of a selection, and so of a load for it. No name holds a comma. */
 export function selectionKey(selection: NamespaceSelection): string {
   return selection === null ? ALL_NAMESPACES_KEY : selection.join(",");

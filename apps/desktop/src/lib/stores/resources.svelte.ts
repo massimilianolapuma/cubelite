@@ -50,7 +50,7 @@ import { MAX_NAMESPACES, type NamespaceSelection } from "#lib/namespace-scope.ts
 import { fallbackText, isNamespaceName } from "#lib/namespaces.ts";
 import { isRefusal } from "#lib/overview-summary.ts";
 import { isKindView } from "#lib/resource-kinds.ts";
-import { ask, chunks, kept, settle, type ListFailure, type ScopedAnswer } from "#lib/scoped-list.ts";
+import { ask, chunks, kept, NOTHING_HELD, settle, type HeldFor, type ListFailure, type ScopedAnswer } from "#lib/scoped-list.ts";
 import { needsAttention } from "#lib/status.ts";
 import { app } from "./app.svelte";
 import { onScreen } from "./cluster-ref";
@@ -191,6 +191,8 @@ class ResourcesStore {
     deployments: NO_GAPS,
     events: NO_GAPS,
   });
+  /** What the rows of each were read for: after a failed load they are an earlier one's. */
+  #held: Record<MainList, HeldFor> = { pods: NOTHING_HELD, deployments: NOTHING_HELD, events: NOTHING_HELD };
   /**
    * Key of the namespaces pods, deployments and events were last loaded for;
    * undefined until the first load of the active cluster.
@@ -279,9 +281,15 @@ class ResourcesStore {
       // answer of the old cluster must not land under the new one's name. Nor
       // one of other namespaces: it would fill what counts the rows.
       if (!current()) return true;
-      this.pods = kept(this.pods, pods);
-      this.deployments = kept(this.deployments, deployments);
-      this.events = kept(this.events, events);
+      const now = {
+        pods: kept(this.pods, this.#held.pods, pods),
+        deployments: kept(this.deployments, this.#held.deployments, deployments),
+        events: kept(this.events, this.#held.events, events),
+      };
+      this.pods = now.pods.rows;
+      this.deployments = now.deployments.rows;
+      this.events = now.events.rows;
+      this.#held = { pods: now.pods.held, deployments: now.deployments.held, events: now.events.held };
       const allRefused = selected === null && pods.failure !== null && pods.answered;
       if (selected === null && pods.answered) namespaceAccess.setAllRefused(cluster, allRefused);
       if (selected === null && pods.items !== null) this.#allNsPodCounts = countByNamespace(pods.items);
@@ -423,20 +431,17 @@ class ResourcesStore {
 
   /**
    * Pod count per namespace. Live when viewing all namespaces; otherwise the
-   * last all-namespaces snapshot, with the selected namespaces kept live.
+   * last all-namespaces snapshot, with the selected namespaces that answered
+   * kept live. One nobody counted has no number.
    */
   get podCountsByNamespace(): Record<string, number> {
     const live = countByNamespace(this.pods);
     const selected = app.namespaces;
-    const base = selected === null ? live : this.#allNsPodCounts;
+    const base = selected === null && !this.listUncounted("pods") ? live : this.#allNsPodCounts;
     const counts: Record<string, number> = {};
     // With a full picture, namespaces without pods count as 0.
     if (base) for (const ns of this.namespaces) counts[ns.name] = base[ns.name] ?? 0;
-    // Refused is not empty: no number then.
-    if (selected !== null && !this.listRefused("pods")) {
-      const missing = this.listMissing("pods");
-      for (const ns of selected) if (!missing.some((m) => m.namespace === ns)) counts[ns] = live[ns] ?? 0;
-    }
+    for (const ns of selected ?? []) if (this.listCovers("pods", ns)) counts[ns] = live[ns] ?? 0;
     return counts;
   }
 
@@ -488,6 +493,14 @@ class ResourcesStore {
    */
   listRefused(list: MainList): boolean {
     return this.listFailure(list)?.forbidden ?? false;
+  }
+
+  /**
+   * Nobody counted this main list, for the current namespaces: its load failed
+   * and it holds no rows of an earlier one. Its figures are unknown, not zero.
+   */
+  listUncounted(list: MainList): boolean {
+    return this.listFailure(list) !== null && this[list].length === 0;
   }
 
   /** The app fell back to a namespace (#764) whose pods are refused too: another one is to be chosen. */
@@ -715,6 +728,7 @@ class ResourcesStore {
     this.#extraErrorFor = null;
     this.#extraForbidden = false;
     this.#listGaps = { key: null, pods: NO_GAPS, deployments: NO_GAPS, events: NO_GAPS };
+    this.#held = { pods: NOTHING_HELD, deployments: NOTHING_HELD, events: NOTHING_HELD };
     this.#mainLoadedFor = undefined;
     this.extraLoading = false;
   }

@@ -18,8 +18,8 @@
 	/** Live store data for the active cluster (fresher than the 60s probe). */
 	const live = $derived<LiveCluster>({
 		state: clusters.connectionState,
-		pods: resources.pods.length,
-		warnings: resources.issuePods.length,
+		pods: resources.listUncounted('pods') ? null : resources.pods.length,
+		warnings: resources.listUncounted('pods') ? null : resources.issuePods.length,
 		nodes: resources.metricsAvailable ? resources.nodes.length : null,
 		capacity: resources.capacityTotals
 			? {

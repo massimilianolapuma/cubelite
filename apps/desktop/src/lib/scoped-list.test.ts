@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ask, chunks, kept, settle } from "./scoped-list";
+import { ask, chunks, kept, NOTHING_HELD, settle, type HeldFor } from "./scoped-list";
 import type { NamespaceFailure, ScopedList } from "#lib/tauri.ts";
 
 const ok = <T>(items: T[], failed: NamespaceFailure[] = []): PromiseSettledResult<ScopedList<T>> => ({
@@ -9,7 +9,8 @@ const ok = <T>(items: T[], failed: NamespaceFailure[] = []): PromiseSettledResul
 const lost = (reason: unknown): PromiseSettledResult<ScopedList<{ namespace: string }>> => ({ status: "rejected", reason });
 const refused = (namespace: string): NamespaceFailure => ({ namespace, message: `refused in ${namespace}`, forbidden: true });
 const failed = (namespace: string, message = "connection reset"): NamespaceFailure => ({ namespace, message, forbidden: false });
-const row = (namespace: string) => ({ namespace });
+type Row = { namespace: string };
+const row = (namespace: string): Row => ({ namespace });
 /** kube's text of an answered error. */
 const api = (code: number, reason: string) =>
   `kubernetes client error: ApiError: pods: ${reason} (Status { status: Some(Failure), code: ${code}, reason: "${reason}" })`;
@@ -76,7 +77,7 @@ describe("settle: what a list command's answer means for the list", () => {
   it("a transport failure that quotes a 403 is not the cluster's answer", () => {
     const text = "kubernetes client error: ServiceError: proxy answered 403 Forbidden";
     expect(settle(null, lost(text))).toMatchObject({ failure: { forbidden: true }, answered: false });
-    expect(kept([row("a")], settle(null, lost(text)))).toEqual([row("a")]);
+    expect(kept([row("a")], { of: null, without: [] }, settle(null, lost(text))).rows).toEqual([row("a")]);
   });
 
   it("asks, and never rejects: neither for an answer that does nor for a call that throws", async () => {
@@ -96,21 +97,40 @@ describe("settle: what a list command's answer means for the list", () => {
 
 describe("kept: the rows a list holds after an answer", () => {
   const before = [row("a"), row("b"), row("z")];
+  const of = (of: HeldFor["of"], ...without: string[]): HeldFor => ({ of, without });
+  const all = of(null);
+
   it("the answer's own, never beside those of a namespace that failed", () => {
-    expect(kept(before, settle(["a", "b"], ok([row("a")], [failed("b")])))).toEqual([row("a")]);
+    const now = kept(before, all, settle(["a", "b"], ok([row("a")], [failed("b")])));
+    expect(now).toEqual({ rows: [row("a")], held: of(["a", "b"], "b") });
   });
   it("none of a refused list", () => {
-    expect(kept(before, settle(null, lost(api(403, "Forbidden"))))).toEqual([]);
-    expect(kept(before, settle(["a"], ok([], [refused("a")])))).toEqual([]);
-    expect(kept(before, settle(["a", "b"], ok([], [refused("a"), refused("b")])))).toEqual([]);
+    for (const answer of [
+      settle<Row>(null, lost(api(403, "Forbidden"))),
+      settle<Row>(["a"], ok([], [refused("a")])),
+      settle<Row>(["a", "b"], ok([], [refused("a"), refused("b")])),
+    ]) {
+      expect(kept(before, all, answer)).toEqual({ rows: [], held: NOTHING_HELD });
+    }
   });
-  it("one namespace or all, unreachable: those of the last good load", () => {
-    expect(kept(before, settle(null, lost("timeout")))).toBe(before);
-    expect(kept(before, settle(["a"], ok([], [failed("a")])))).toBe(before);
+  it("one namespace or all, unreachable: those of its last good load", () => {
+    expect(kept(before, all, settle(null, lost("timeout"))).rows).toEqual(before);
+    expect(kept([row("a")], of(["a"]), settle(["a"], ok([], [failed("a")]))).rows).toEqual([row("a")]);
+  });
+  it("one namespace chosen among all: only its own", () => {
+    expect(kept(before, all, settle(["b"], ok([], [failed("b")])))).toEqual({ rows: [row("b")], held: of(["b"]) });
   });
   it("a set of which nothing answered: those of its namespaces, without the refused", () => {
-    expect(kept(before, settle(["a", "b"], ok([], [refused("a"), failed("b")])))).toEqual([row("b")]);
-    expect(kept(before, settle(["a", "b"], lost("no client")))).toEqual([row("a"), row("b")]);
+    expect(kept(before, all, settle(["a", "b"], ok([], [refused("a"), failed("b")]))).rows).toEqual([row("b")]);
+    expect(kept(before, all, settle(["a", "b"], lost("no client"))).rows).toEqual([row("a"), row("b")]);
+  });
+  it("none when they were not read for all that is asked now: a part is not the whole", () => {
+    const some = [row("a")];
+    expect(kept(some, of(["a"]), settle(null, lost("timeout"))).rows).toEqual([]);
+    expect(kept(some, of(["a"]), settle(["a", "b"], lost("timeout"))).rows).toEqual([]);
+    // Asked for, and not answered.
+    expect(kept(some, of(null, "b"), settle(["b"], lost("timeout"))).rows).toEqual([]);
+    expect(kept(some, NOTHING_HELD, settle(null, lost("timeout"))).rows).toEqual([]);
   });
 });
 
