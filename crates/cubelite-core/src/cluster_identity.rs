@@ -698,7 +698,7 @@ mod tests {
             let refused = ask(verified, 403, refusal).await;
             assert_eq!(refused.identity.is_told(), verified);
             let reason = refused.no_uid.expect("reason").to_string();
-            assert!(reason.contains("is forbidden"), "{reason}");
+            assert!(reason.contains("is forbidden"));
             assert!(ask(verified, 200, namespace("")).await.no_uid.is_some());
         }
     }
