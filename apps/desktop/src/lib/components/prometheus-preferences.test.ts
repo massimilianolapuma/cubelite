@@ -32,15 +32,23 @@ beforeEach(() => {
 
 describe("PrometheusPreferences (#510)", () => {
   it("services found on the server the context was before a kubeconfig reload are not offered", async () => {
-    vi.mocked(prometheusDetect).mockResolvedValueOnce([
-      { kind: "prometheus", namespace: "monitoring", name: "of-the-old-one", port: 9090, https: false },
-    ]);
+    const found = [{ kind: "prometheus" as const, namespace: "monitoring", name: "of-the-old-one", port: 9090, https: false }];
+    vi.mocked(prometheusDetect).mockResolvedValueOnce(found);
     render(PrometheusPreferences);
     await fireEvent.click(screen.getByRole("radio", { name: "In cluster" }));
     await fireEvent.click(screen.getByRole("button", { name: "Detect" }));
     await screen.findByRole("button", { name: /Use prometheus/ });
     app.repointed(["prod"]);
     await waitFor(() => expect(screen.queryByRole("button", { name: /Use prometheus/ })).toBeNull());
+
+    // Nor those a Detect still running finds there.
+    let answer!: (services: typeof found) => void;
+    vi.mocked(prometheusDetect).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await fireEvent.click(screen.getByRole("button", { name: "Detect" }));
+    app.repointed(["prod"]);
+    answer(found);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Detect" })).toBeEnabled());
+    expect(screen.queryByRole("button", { name: /Use prometheus/ })).toBeNull();
   });
 
   it("detects an in-cluster Prometheus and saves it with cluster credentials", async () => {

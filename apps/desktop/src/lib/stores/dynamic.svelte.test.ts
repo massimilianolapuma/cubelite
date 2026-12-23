@@ -448,3 +448,20 @@ describe("custom kinds by vendor", () => {
     expect(dynamic.customKindCount).toBe(6);
   });
 });
+
+describe("a context that a kubeconfig reload made another server", () => {
+  it.each(["answers", "fails"])("a discovery of the old one that %s late says nothing of the new one", async (how) => {
+    const ctx = fresh();
+    app.activeCluster = ctx;
+    let resolve!: (kinds: ResourceKindInfo[]) => void;
+    let reject!: (e: unknown) => void;
+    discover.mockReturnValueOnce(new Promise((res, rej) => ([resolve, reject] = [res, rej])));
+    const old = dynamic.discover(ctx);
+    app.repointed([ctx]);
+    dynamic.forget(ctx);
+    if (how === "answers") resolve([kind("old.example.com", "v1", "widgets")]);
+    else reject(new Error("gone"));
+    await old;
+    expect([dynamic.customKnown, dynamic.discoveryFailed]).toEqual([false, false]);
+  });
+});

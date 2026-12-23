@@ -2,7 +2,7 @@
 // kubeconfig's exec plugin and sends its credentials, and a file dropped in
 // ~/.kube is merged by itself. The rail, All Clusters and the palette say so.
 import { type Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, pressMod } from "./fixtures";
 import { FIXTURES, stagingOpened, tauriMockScript } from "./tauri-mock";
 
 const probed = (page: Page) => page.evaluate(() => [...new Set(window.__probed ?? [])].sort());
@@ -98,7 +98,7 @@ test("no cluster open: every view says so and leads to All Clusters, and nothing
 
   const none = page.getByRole("heading", { level: 1, name: "No cluster open" });
   for (const view of ["Overview", "Pods", "Nodes", "Secrets", "Roles", "Logs"]) {
-    await page.keyboard.press("Control+k");
+    await pressMod(page, "KeyK");
     await page.getByRole("combobox").fill(view);
     await page.getByRole("option", { name: new RegExp(`^${view}`) }).first().click();
     await expect(none, view).toBeVisible();
@@ -112,7 +112,7 @@ test("no cluster open: every view says so and leads to All Clusters, and nothing
   expect(await probed(page)).toEqual([]);
 
   // The shortcut of a cluster opens it, as from any view.
-  await page.keyboard.press("Control+1");
+  await pressMod(page, "Digit1");
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   await expect(page.locator("[data-namespace-chip]")).toBeVisible();
 });

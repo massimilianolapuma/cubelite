@@ -107,6 +107,20 @@ describe("LogsView workload scope and history (#529)", () => {
     expect(logs.scope).toEqual({ namespace: "shop", workload: { kind: "deployment", name: "api" } });
   });
 
+  it("a context that a kubeconfig reload made another server: the stream starts again and the history is its own", async () => {
+    const page = (message: string) => ({ lines: [hit(message, "api-0")], total: 1, totalIsLowerBound: false, next: null });
+    vi.mocked(elasticSearch).mockResolvedValueOnce(page("of the old one"));
+    render(LogsView);
+    await fireEvent.click(await screen.findByRole("radio", { name: "History" }));
+    await screen.findByText("of the old one");
+    const streams = vi.mocked(streamLogs).mock.calls.length;
+    vi.mocked(elasticSearch).mockResolvedValueOnce(page("of the new one"));
+    app.repointed(["prod"]);
+    expect(await screen.findByText("of the new one")).toBeInTheDocument();
+    expect(screen.queryByText("of the old one")).toBeNull();
+    await waitFor(() => expect(vi.mocked(streamLogs).mock.calls.length).toBe(streams + 1));
+  });
+
   it("History searches the workload's pods and shows each line's pod", async () => {
     vi.mocked(elasticSearch).mockResolvedValue({
       lines: [hit("newest", "api-7d9f8b6c5-m4n5q"), hit("older", "api-7d9f8b6c5-x7k2p")],

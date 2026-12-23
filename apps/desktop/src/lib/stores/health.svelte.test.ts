@@ -91,6 +91,16 @@ describe("which contexts are probed", () => {
     expect(health.watches({ ...opened, user_source: "/k/other.yaml" })).toBe(false);
   });
 
+  it("one just connected is not asked twice when the round is asking it", async () => {
+    app.activeCluster = "prod";
+    clusters.connectionState = "connected";
+    health.start();
+    flushSync();
+    await vi.waitFor(() => expect(health.for("prod").version).toBe("v1.30.2"));
+    health.stop();
+    expect(probed()).toEqual(["prod", "staging"]);
+  });
+
   it("not one opened by the same name on another server", async () => {
     clusters.contexts = [{ ...clusters.contexts[1], cluster_server: "https://elsewhere:6443" }];
     await health.probeAll();
@@ -120,6 +130,24 @@ describe("which contexts are probed", () => {
 });
 
 describe("health.probeAll", () => {
+  it("an answer of the server a context was before a reload is not one of the new server", async () => {
+    let answer!: () => void;
+    vi.mocked(probeCluster).mockImplementation(
+      (_kc, context) =>
+        new Promise((resolve) => {
+          const info = { context, reachable: true, version: "v1.30.2", node_count: 1, pod_count: 1, issue_pod_count: 0, capacity: null, error: null };
+          if (context === "prod") answer = () => resolve(info);
+          else resolve(info);
+        }),
+    );
+    const round = health.probeAll();
+    app.repointed(["prod"]);
+    answer();
+    await round;
+    expect(health.for("prod").state).toBe("unknown");
+    expect(Object.keys(settings.lastSeen.value)).toEqual(["staging"]);
+  });
+
   it("a cluster that refuses the probe with a 403 answered: connected, with no version (#764)", async () => {
     vi.mocked(probeCluster).mockImplementation(async (_kc, context) => ({
       context,

@@ -803,6 +803,18 @@ describe("connecting by itself", () => {
     expect([app.activeCluster, nodes(), opened("lab")]).toEqual(["lab", [NEW], true]);
   });
 
+  it("the same during a switch away from it: a Cancel opens it again", async () => {
+    await clusters.switchCluster("lab");
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("default");
+    await vi.waitFor(() => expect(app.activeCluster).toBe("default"));
+    specs[BOTH].lab = { ...lab, server: NEW };
+    await clusters.reloadKubeconfig("file-change");
+    sent = [];
+    await clusters.cancelSwitch();
+    expect([app.activeCluster, nodes(), opened("lab")]).toEqual(["lab", [NEW], true]);
+  });
+
   it("the active one goes and the current one is of a file never opened: All Clusters", async () => {
     specs[BOTH] = { new: dropped };
     vi.mocked(tauri.listContexts).mockImplementation(async (spec) => contextsOf(spec ?? "").map((c) => ({ ...c, is_active: true })));

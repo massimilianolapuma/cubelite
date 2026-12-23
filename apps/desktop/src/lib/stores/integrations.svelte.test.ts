@@ -313,6 +313,20 @@ describe("a context that a kubeconfig reload made another server", () => {
     expect(integrations.enabling).toBeNull();
   });
 
+  it("nor a Prometheus whose Test was still running", async () => {
+    await detected({ ...ECK, elasticsearch: null, kibana: null, elasticsearchOneClick: false, elasticServices: [] });
+    let answer!: (info: typeof PROM_INFO) => void;
+    vi.mocked(prometheusTest).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const enabling = integrations.enable("prod");
+    app.repointed(["prod"]);
+    integrations.forget("prod");
+    answer(PROM_INFO);
+    await enabling;
+    expect(prometheusSaveAuth).not.toHaveBeenCalled();
+    expect(prometheus.endpointFor("prod")).toBeNull();
+    expect(toasts.items).toEqual([]);
+  });
+
   it("a detection still running on the old one is dropped", async () => {
     let answer!: (found: DetectedIntegrations) => void;
     vi.mocked(integrationsDetect).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
