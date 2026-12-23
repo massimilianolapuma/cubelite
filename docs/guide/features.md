@@ -21,6 +21,7 @@
 - **Resource lists** — Pods, Namespaces, Deployments, Services, Secrets, ConfigMaps, Ingresses, Nodes, Jobs, StatefulSets, CronJobs, PVCs, Helm releases (deduplicated to the latest revision).
 - **Live pod updates** — Kubernetes watch stream (`?watch=true`) with debounced reloads.
 - **RBAC-restricted clusters** — a role that covers only some namespaces is enough. When you may not list pods in every namespace, CubeLite opens on the context's own; when you may not list namespaces, you type the one you want in the namespace menu.
+- **Remembered namespaces** — with Preferences → Navigation → Remember namespaces on, each cluster reopens with the namespaces it had, after a restart and when you switch back to it. Off by default.
 
 ## Pod operations
 

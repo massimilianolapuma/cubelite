@@ -24,7 +24,7 @@ CubeLite merges every kubeconfig it lists (`KUBECONFIG`, `~/.kube/config` plus t
 CubeLite talks to the API server directly. VPN-only clusters need the VPN up. Clusters using exec credential plugins (`kubelogin`, `aws eks get-token`, `gke-gcloud-auth-plugin`) are supported: CubeLite runs the plugin exactly like kubectl does and caches the returned token until it expires. If the plugin binary isn't found, CubeLite shows which command is missing — install it or use an absolute path in the kubeconfig's `exec.command`. Legacy `auth-provider` blocks (pre-exec OIDC/GCP) are not supported; migrate them to an exec plugin.
 
 **"Your RBAC role cannot list namespaces."**
-Normal on locked-down clusters. Open the namespace menu in the top bar and type a namespace you can use; it stays in the menu until you quit the app. The context's own namespace is always there: set it with `kubectl config set-context <ctx> --namespace=<ns>`. CubeLite also opens on it when your role cannot list pods in every namespace.
+Normal on locked-down clusters. Open the namespace menu in the top bar and type a namespace you can use; it stays in the menu until you quit the app; to find the selected ones again at the next start, turn on Preferences → Navigation → Remember namespaces. The context's own namespace is always there: set it with `kubectl config set-context <ctx> --namespace=<ns>`. CubeLite also opens on it when your role cannot list pods in every namespace.
 
 **Certificate errors against self-signed clusters.**
 Settings → **Skip TLS verification** disables certificate validation for all clusters. Use only for local/dev clusters you trust.

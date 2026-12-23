@@ -619,11 +619,15 @@ beside `lists`):
   would add `except` beside `names`, so old builds read it as invalid and fall back to the default.
 - Validation on read: an entry that fails is ignored (the default applies); invalid names inside
   an otherwise valid list are dropped.
-- Written only on a user's change (menu close with a change, "Forget" in the vanished line, the
-  RBAC fallback of §9), for the cluster the change was made on, and only while the switch is on.
-  A restore never writes, except to drop a vanished name (decision 4).
-- Turning the switch on stores the active cluster's current selection. Turning it off removes
-  `byContext` entirely.
+- Written only on a user's change (menu close with a change) and on the RBAC fallback of §9, for the
+  cluster it was made on, and only while the switch is on. A restore never writes, except to drop a
+  vanished name (decision 4): the memory follows by itself, so the vanished line has no button. When
+  none of the names is left the entry is removed, and the cluster opens on the default next time. It
+  follows only as the user is told: a restore cut short (a switch, a quit) starts over the next time.
+  A fallback to a namespace that is not in the cluster's own list is not remembered.
+- Turning the switch on stores the active cluster's current selection, unless that cluster has not
+  answered yet: "all namespaces", stored then, would rule out its fallback of §9. Turning it off
+  removes `byContext` entirely.
 - No migration: both keys are new; nothing about namespaces was stored before. Absent keys read as
   off and nothing remembered.
 

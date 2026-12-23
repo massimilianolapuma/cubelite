@@ -10,11 +10,25 @@
 	import { SORT_FIELDS, type SortDir, type SortField } from '#lib/list-sort.ts';
 	import { navigation } from '#lib/stores/navigation.svelte.ts';
 	import { lists } from '#lib/stores/lists.svelte.ts';
+	import { app } from '#lib/stores/app.svelte.ts';
+	import { namespaceMemory } from '#lib/stores/namespace-memory.svelte.ts';
+	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { ACCENT_LINK_CLASS } from '#lib/integration.ts';
+	import { clusterCount } from '#lib/namespace-memory.ts';
 	import { FIELD_SELECT } from '#lib/ui-classes.ts';
 
-	// Sidebar order / visibility, the default list sort (#496) and grouping (#547).
+	// Sidebar order / visibility, the default list sort (#496), grouping (#547)
+	// and the namespaces remembered for each cluster (#704).
 	const arranged = $derived(navigation.arranged);
+
+	let memory = $state<HTMLElement | null>(null);
+	function forgetAll() {
+		const count = namespaceMemory.count;
+		// Its button goes with what it forgets: the focus stays in the section.
+		memory?.querySelector<HTMLElement>('[role="switch"]')?.focus();
+		namespaceMemory.forgetAll();
+		toasts.push(`Forgot the namespaces of ${clusterCount(count)}`, 'ok');
+	}
 
 	const dirSegments: { value: SortDir; label: string }[] = [
 		{ value: 'asc', label: 'Ascending' },
@@ -162,4 +176,28 @@
 		label="Group by namespace"
 		onChange={(on) => (lists.groupByNamespace = on)}
 	/>
+</section>
+
+<section bind:this={memory}>
+	<div class="flex items-center justify-between gap-4">
+		<div>
+			<div class="type-body text-text">Remember namespaces</div>
+			<p class="type-body-sm mt-0.5 text-text-muted">
+				Each cluster reopens with the namespaces it had, after a restart and when you switch back to it. Off: every
+				cluster opens on all namespaces.
+			</p>
+		</div>
+		<Switch
+			checked={namespaceMemory.on}
+			label="Remember namespaces"
+			onChange={(on) => app.rememberNamespaces(on)}
+		/>
+	</div>
+	<!-- Under the row, not in it: the switch does not move when the line comes or goes. -->
+	{#if namespaceMemory.count > 0}
+		<p class="type-body-sm mt-1 text-text-muted" data-remembered>
+			Remembered for {clusterCount(namespaceMemory.count)} ·
+			<button type="button" class={ACCENT_LINK_CLASS} onclick={forgetAll}>Forget all</button>
+		</p>
+	{/if}
 </section>

@@ -4,6 +4,7 @@
 
 import { untrack } from "svelte";
 import { lists, type ListsSession } from "./lists.svelte";
+import { namespaceMemory } from "./namespace-memory.svelte";
 import { GENERIC_VIEWS, isCustomView, type CustomView } from "#lib/resource-kinds.ts";
 import { fits, normalize, selectionKey, single, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import type { DeploymentInfo, KubeconfigOrigin, KubeconfigSource, PodInfo } from "#lib/tauri.ts";
@@ -72,12 +73,27 @@ export function isView(v: unknown): v is View {
   return typeof v === "string" && ((VIEWS as readonly string[]).includes(v) || isCustomView(v));
 }
 
+/**
+ * Remembered namespaces are shown, and it is not known yet which of them the
+ * cluster still has (#704 §5.6): asked once per restore, until its namespace
+ * list is read or refused, or the user chooses. Those that are gone leave the
+ * selection at once; the user is told, and the memory follows, once what is
+ * left has loaded. A restore that ends before that starts over the next time.
+ */
+export interface UnsettledRestore {
+  /** What `AppState.openingNamespace` is again if none is left. */
+  openingNamespace: string | null;
+  /** Left out already, and not told yet; empty until the namespace list is read. */
+  gone: readonly string[];
+}
+
 /** What resetForClusterSwitch() resets: a cancelled switch puts it back (#693). */
 export interface ClusterSession {
   lists: ListsSession;
   view: View;
   namespaces: NamespaceSelection;
   openingNamespace: string | null;
+  unsettledRestore: UnsettledRestore | null;
   fellBackTo: string | null;
   selectedPod: PodInfo | null;
   selectedDeployment: DeploymentInfo | null;
@@ -125,6 +141,8 @@ class AppState {
   openingNamespace: string | null = null;
   /** The namespace the app fell back to and still shows; null when it did not, or the user has chosen since. */
   fellBackTo = $state<string | null>(null);
+  /** A restore of remembered namespaces the cluster has not settled yet; null when there is none. */
+  unsettledRestore: UnsettledRestore | null = null;
   /** The top bar's namespace menu is open. */
   namespaceMenuOpen = $state(false);
   /** Lists show namespace groups: the preference is on and more than one namespace can show (#547). */
@@ -239,15 +257,46 @@ class AppState {
   deploymentFilter = $state("");
 
   /**
-   * The user's choice of namespaces, or of all (null): nothing replaces it
-   * (#764). False, and nothing changed, for more than `MAX_NAMESPACES`.
+   * The user's choice of namespaces, or of all (null), made on `cluster`:
+   * nothing replaces it (#764), and it is what is remembered there. False, and
+   * nothing changed, for more than `MAX_NAMESPACES`, or for another cluster.
    */
-  selectNamespaces(namespaces: readonly string[] | null): boolean {
-    if (!fits(normalize(namespaces))) return false;
-    this.namespaces = namespaces;
+  selectNamespaces(namespaces: readonly string[] | null, cluster: string | null = this.activeCluster): boolean {
+    const chosen = normalize(namespaces);
+    if (!fits(chosen) || cluster !== this.activeCluster) return false;
+    this.namespaces = chosen;
     this.openingNamespace = null;
+    this.unsettledRestore = null;
     this.fellBackTo = null;
+    if (cluster !== null) namespaceMemory.store(cluster, chosen);
     return true;
+  }
+
+  /**
+   * The active cluster opens, before its first load: on the namespaces
+   * remembered for it (#704), else on all, where `contextNamespace` is the way
+   * out if it refuses them (#764). What is remembered was the user's choice,
+   * all namespaces too: no fallback replaces it.
+   */
+  openNamespaces(contextNamespace: string | null): void {
+    const remembered = this.activeCluster === null ? undefined : namespaceMemory.recall(this.activeCluster);
+    this.namespaces = remembered ?? null;
+    this.openingNamespace = remembered === undefined ? contextNamespace : null;
+    this.unsettledRestore = remembered ? { openingNamespace: contextNamespace, gone: [] } : null;
+    this.fellBackTo = null;
+  }
+
+  /**
+   * The preference "Remember namespaces". On, it starts from what the active
+   * cluster shows; not while that one has yet to answer where it opens: all
+   * namespaces, stored then, would keep it from ever falling back.
+   */
+  rememberNamespaces(on: boolean): void {
+    if (!on) return namespaceMemory.turnOff();
+    namespaceMemory.turnOn();
+    if (this.activeCluster !== null && this.openingNamespace === null) {
+      namespaceMemory.store(this.activeCluster, this.namespaces);
+    }
   }
 
   navigate(view: View): void {
@@ -259,14 +308,13 @@ class AppState {
   }
 
   /**
-   * Reset per-cluster state on switch (spec: all namespaces, clear selections).
-   * `openingNamespace` is the new context's, for a cluster that refuses "all".
+   * Reset per-cluster state on switch, once `activeCluster` is the new one: its
+   * namespaces (`openNamespaces`), nothing open or filtered. `contextNamespace`
+   * is the new context's, for a cluster that refuses "all".
    */
-  resetForClusterSwitch(openingNamespace: string | null = null): void {
+  resetForClusterSwitch(contextNamespace: string | null = null): void {
     lists.resetSession();
-    this.namespaces = null;
-    this.openingNamespace = openingNamespace;
-    this.fellBackTo = null;
+    this.openNamespaces(contextNamespace);
     this.selectedPod = null;
     this.selectedDeployment = null;
     this.selectedNode = null;
@@ -283,6 +331,7 @@ class AppState {
       view: this.view,
       namespaces: this.namespaces,
       openingNamespace: this.openingNamespace,
+      unsettledRestore: this.unsettledRestore,
       fellBackTo: this.fellBackTo,
       selectedPod: this.selectedPod,
       selectedDeployment: this.selectedDeployment,
@@ -303,6 +352,7 @@ class AppState {
     this.view = session.view;
     this.namespaces = session.namespaces;
     this.openingNamespace = session.openingNamespace;
+    this.unsettledRestore = session.unsettledRestore;
     this.fellBackTo = session.fellBackTo;
     this.selectedPod = session.selectedPod;
     this.selectedDeployment = session.selectedDeployment;
