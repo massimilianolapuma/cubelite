@@ -277,7 +277,7 @@
 								{#each clusters.contexts as ctx, i (ctx.name)}
 									{@const look =
 										healthLook[ctx.name === app.activeCluster ? clusters.connectionState : health.for(ctx.name).state]}
-									{@const word = health.watches(ctx) ? look.word : 'Not opened yet'}
+									{@const checked = health.watches(ctx)}
 									<!-- The row carries its own cluster's tint (Tonal §4.1), whichever cluster is active. -->
 									<Command.Item
 										value={ctx.name}
@@ -299,10 +299,16 @@
 											{providerOf(ctx.name, ctx.cluster_server)}
 										</span>
 										<!-- Connected is the circle alone, its word kept for screen readers; a state
-										     that needs attention is written out. -->
-										<span class="flex shrink-0 items-center gap-1.5 {look.tone}" data-testid="cluster-health">
+										     that needs attention is written out. Why it is unknown goes in the
+										     tooltip: a longer word here would cut the end of the name. -->
+										<span
+											class="flex shrink-0 items-center gap-1.5 {look.tone}"
+											title={checked ? undefined : 'Not checked until you open it'}
+											data-testid="cluster-health"
+										>
 											<StatusGlyph state={look.glyph} />
-											<span class={look.glyph === 'ok' ? 'sr-only' : 'type-body-sm text-text-muted'}>{word}</span>
+											<span class={look.glyph === 'ok' ? 'sr-only' : 'type-body-sm text-text-muted'}>{look.word}</span>
+											{#if !checked}<span class="sr-only">(not checked until you open it)</span>{/if}
 										</span>
 										{#if i < 5}
 											<Kbd label="{modLabel}{i + 1}" />

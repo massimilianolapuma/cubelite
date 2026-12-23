@@ -217,9 +217,9 @@ describe("cluster rows (Tonal §8.6)", () => {
     openedContexts.record(clusters.contexts[0]);
     render(CommandPalette);
     await flush();
-    expect(clusterRow("staging")).toHaveTextContent("Not opened yet");
+    expect(clusterRow("staging")).toHaveTextContent("Not connected (not checked until you open it)");
     expect(clusterRow("staging")!.querySelector("[data-glyph]")).toHaveAttribute("data-glyph", "unknown");
-    expect(clusterRow("prod")).not.toHaveTextContent("Not opened yet");
+    expect(clusterRow("prod")).not.toHaveTextContent("not checked");
   });
 
   it("writes the health word out only when a cluster is not connected; connected keeps it for screen readers", async () => {

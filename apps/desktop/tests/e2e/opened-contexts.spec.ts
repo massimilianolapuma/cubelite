@@ -52,7 +52,7 @@ test("one never opened is not probed, says so, and is once it was opened, also a
 test("the palette names it as not opened", async ({ page }) => {
   await boot(page);
   await page.getByRole("button", { name: "Search & switch…" }).click();
-  await expect(page.locator('[data-cluster-row="staging"]')).toContainText("Not opened yet");
+  await expect(page.locator('[data-cluster-row="staging"]')).toContainText("not checked until you open it");
 });
 
 test("opened by the same name on another server: not probed", async ({ page }) => {
