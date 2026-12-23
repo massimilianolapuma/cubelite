@@ -574,8 +574,8 @@ mod tests {
         // tokio's clock is paused: it moves only when every task waits.
         let list = tokio::time::timeout(Duration::from_secs(60), client.list_pods_in(&scope));
         assert!(list.await.is_err(), "a namespace never answers");
-        let asked = asked.lock().unwrap().clone();
-        asked
+        let asked = asked.lock().unwrap();
+        asked.clone()
     }
 
     #[tokio::test(start_paused = true)]

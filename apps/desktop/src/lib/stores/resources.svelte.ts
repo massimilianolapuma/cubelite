@@ -304,7 +304,8 @@ class ResourcesStore {
       // Pods and namespaces are what "the cluster answered" means; a refusal
       // of one does not hide that the other got no answer. Of a set, one
       // namespace that answered or refused is the cluster answering.
-      this.error = pods.failure !== null && !pods.answered ? pods.failure.message : nsRefused ? null : nsError;
+      const nsLost = nsRefused ? null : nsError;
+      this.error = pods.failure !== null && !pods.answered ? pods.failure.message : nsLost;
       if (this.error !== null) return false;
       // The cluster's first answer settles where it opens (#764).
       const opening = app.openingNamespace;

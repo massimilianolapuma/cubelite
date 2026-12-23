@@ -81,7 +81,8 @@ export function notCounted(lists: readonly { plural: string; missing: readonly N
       const failures = missing.filter((f) => f.forbidden === forbidden);
       if (failures.length === 0) continue;
       const names = failures.map((f) => f.namespace).join(",");
-      (groups[names] ??= { plurals: [], failures }).plurals.push(plural);
+      groups[names] ??= { plurals: [], failures };
+      groups[names].plurals.push(plural);
     }
     for (const { plurals, failures } of Object.values(groups)) {
       const of = plurals.length === lists.length ? "" : `${joined(plurals, "and")} in `;

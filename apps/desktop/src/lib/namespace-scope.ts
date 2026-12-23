@@ -15,7 +15,11 @@ export const ALL_NAMESPACES_KEY = "*";
 export const MAX_NAMESPACES = 200;
 
 /** Not by locale: the order is part of the key. */
-const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+function byCodePoint(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
 
 /**
  * `names` as a selection: sorted, each once, without what cannot be a

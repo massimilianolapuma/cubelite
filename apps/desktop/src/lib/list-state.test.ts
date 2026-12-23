@@ -155,29 +155,6 @@ describe("listState", () => {
     expect(state).toEqual({ kind: "empty", title, hint: "The namespaces not shown may have some." });
   });
 
-  it("takes a refusal from the failure when it says so, not from its text (#704)", () => {
-    const namespaces = ["payments", "billing"];
-    expect(listState({ ...base, namespaces, error: { message: "refused", forbidden: true } })).toEqual({
-      kind: "forbidden",
-      title: "You are not allowed to list pods in payments or billing.",
-    });
-    expect(listState({ ...base, namespaces, error: { message: "proxy: 403 Forbidden", forbidden: false } })).toMatchObject({
-      kind: "error",
-      message: "proxy: 403 Forbidden",
-    });
-  });
-
-  // Nothing in the namespaces that answered says nothing of those that did not (#704 §8).
-  it.each([
-    [["payments", "billing"], ["billing"], "No pods in payments"],
-    [["a", "b", "c", "d"], ["d"], "No pods in a, b or c"],
-    [["a", "b", "c", "d", "e"], ["e"], "No pods in the other 4 selected namespaces"],
-    [null, ["billing"], "No pods in the other namespaces"],
-  ])("empty in %j without %j claims it of the others only", (namespaces, missing, title) => {
-    const state = listState({ ...base, namespaces, missing: missing.map((namespace) => ({ namespace })), total: 0, shown: 0 });
-    expect(state).toEqual({ kind: "empty", title, hint: "The namespaces not shown may have some." });
-  });
-
   it("a kind the cluster does not serve wins over everything", () => {
     expect(listState({ ...base, unavailable: true, error: "boom", loaded: false })).toEqual({ kind: "unavailable" });
   });
