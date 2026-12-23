@@ -123,8 +123,42 @@ for (const mode of ["JSON", "ECS"] as const) {
     }
     await expect(page.getByText("nested over 100 levels, shown as text")).toHaveCount(depths.length);
     await expect(page.locator("[data-level]", { hasText: '{"msg":"depth 2000"' })).toHaveCount(1);
+    // At the smallest window the note takes two lines, between its words.
+    const usual = page.viewportSize()!;
+    await page.setViewportSize({ width: 800, height: 600 });
+    const note = page.getByText("nested over 100 levels, shown as text").last();
+    const { lines, split } = await note.evaluate((el) => {
+      const text = el.firstChild!;
+      const pieces = (from: number, to: number) => {
+        const range = document.createRange();
+        range.setStart(text, from);
+        range.setEnd(text, to);
+        return range.getClientRects().length;
+      };
+      const words = [...text.textContent!.matchAll(/\S+/g)];
+      return {
+        lines: pieces(0, text.textContent!.length),
+        split: words.filter((w) => pieces(w.index, w.index + w[0].length) > 1).map((w) => w[0]),
+      };
+    });
+    expect(split).toEqual([]);
+    expect(lines).toBeGreaterThan(1);
+    await page.setViewportSize(usual);
     // The text wraps, brackets and all: none of it is past the edge.
     expect(await pastTheEdge(page)).toEqual([0, 0]);
+  });
+
+  test(`a line of five hundred objects of a hundred fields opens at once (${mode})`, async ({ page }) => {
+    await boot(page);
+    const say = await openLogs(page, mode);
+    const objects = Object.fromEntries(
+      Array.from({ length: 500 }, (_, i) => [`o${i}`, Array.from({ length: 100 }, (_, n) => ({ n }))]),
+    );
+    await say(JSON.stringify({ msg: "objects", ...objects }));
+    const row = page.locator("[data-level]", { hasText: "objects" });
+    await row.getByRole("button", { expanded: false }).first().click();
+    await expect(row.getByTestId(mode === "ECS" ? "ecs-table" : "json-tree")).toBeVisible();
+    expect(await row.locator("*").count()).toBeLessThan(6000);
   });
 
   test(`a line of forty thousand fields is a row like the others (${mode})`, async ({ page }) => {

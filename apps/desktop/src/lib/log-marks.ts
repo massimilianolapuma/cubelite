@@ -82,7 +82,7 @@ export function markRow(texts: string[], query: string, max = MAX_MARKS): Segmen
 }
 
 /** Punctuation a browser does not break a line in, even with `break-all`. */
-const UNBROKEN = /[!"#$%&'()*,./:;?@[\\\]{}\p{Ps}\p{Pe}\p{Pi}\p{Pf}…\u2013\u2014、。！？·•]{20,}/u;
+const UNBROKEN = /[!"#$%&'()*,./:;?@[\\\]{}\p{Ps}\p{Pe}\p{Pi}\p{Pf}…\u2013\u2014、。！？¡¿：；´々※§\u00a0·•]{20,}/u;
 
 /** Whether `text` has a run that would not wrap and would push the row past the edge. */
 export function hasUnbrokenRun(text: string): boolean {

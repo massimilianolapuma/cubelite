@@ -62,6 +62,7 @@ describe("markRow", () => {
 describe("hasUnbrokenRun", () => {
   it("finds a run that does not wrap, and nothing in ordinary lines", () => {
     for (const run of ["[".repeat(20), "x" + "]}".repeat(10), "」".repeat(30)]) expect(hasUnbrokenRun(run)).toBe(true);
+    for (const char of "¡¿：；´々※§\u00a0") expect(hasUnbrokenRun(char.repeat(20)), char).toBe(true);
     for (const line of [
       'GET /api/v1/items?limit=50 HTTP/1.1 200 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"',
       '{"items":[1,2,3,[4,5,[6]]],"ok":true,"a":{"b":{"c":[]}}}',

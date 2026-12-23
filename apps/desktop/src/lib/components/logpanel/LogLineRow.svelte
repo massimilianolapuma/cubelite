@@ -89,10 +89,13 @@
 
 	// `break-all` alone leaves a run of brackets on one line, past the edge; the
 	// property that breaks it moves the breaks of any text, so it is for those lines.
+	const drawn = $derived(
+		[summary?.message ?? line.message, ...(summary?.tail ?? []).flatMap((f) => [f.key, f.value]), restMatch ?? ''].join(' ')
+	);
 	const wrapping = $derived(
 		!wrap
 			? 'whitespace-pre'
-			: hasUnbrokenRun(structured)
+			: hasUnbrokenRun(drawn)
 				? 'break-all [line-break:anywhere] whitespace-pre-wrap'
 				: 'break-all whitespace-pre-wrap'
 	);
@@ -163,7 +166,7 @@
 <!-- What the row says of its line, before the text. Not part of a copied selection. -->
 {#snippet note(text: string, title?: string)}
 	<span
-		class="mr-1.5 rounded-full bg-surface-container-high box-decoration-clone px-1.5 text-text-muted select-none"
+		class="mr-1.5 rounded-full bg-surface-container-high box-decoration-clone px-1.5 break-normal [line-break:auto] text-text-muted select-none"
 		data-note
 		{title}>{text}</span
 	>
@@ -199,8 +202,7 @@
 			><span class="text-text-muted">{item.key}</span>=<span class="text-text">{@render marks(marked[n + 1])}</span
 			></span
 		>
-	{/each}
-	{#if rest.count > 0}<span class="whitespace-pre">{MORE_GAP}</span><span data-more class="text-text-muted"
+	{/each}{#if rest.count > 0}<span class="whitespace-pre">{MORE_GAP}{MORE_GAP}</span><span data-more class="text-text-muted"
 			>… and {count(rest.count, 'more field')}{#if restMatch}{MORE_GAP}({@render hit(restMatch)}){/if}</span
 		>{/if}
 {/snippet}

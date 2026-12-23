@@ -120,3 +120,30 @@ it("only a very long line that wraps is given places to break, for WebKit", asyn
   await rerender({ wrap: false });
   expect(places()).toBe(0);
 });
+
+it("the text that is drawn decides whether a line breaks anywhere", async () => {
+  const props = { timestamps: false, wrap: true };
+  const run = "[".repeat(40);
+  const { container, rerender } = render(LogLineRow, { props: { ...props, mode: "raw", line: line(1, "short") } });
+  const anywhere = () => container.querySelectorAll('[class*="line-break:anywhere"]').length;
+  // A stored document is not what Raw mode shows, and a message is.
+  await rerender({ line: { ...line(2, "short"), document: JSON.stringify({ message: "short", other: run }) } });
+  expect(anywhere()).toBe(0);
+  await rerender({ line: { ...line(3, run), document: '{"message":"short"}' } });
+  expect(anywhere()).toBe(1);
+  // In JSON mode the fields are drawn too, but only the first of them.
+  const fields = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, i]));
+  await rerender({ mode: "json", line: line(4, JSON.stringify({ msg: "m", a: run })) });
+  expect(anywhere()).toBe(1);
+  await rerender({ line: line(5, JSON.stringify({ msg: "m", ...fields, a: run })) });
+  expect(anywhere()).toBe(0);
+});
+
+it.each(["json", "ecs"] as const)("a row ends with its last field (%s)", async (mode) => {
+  const props = { timestamps: false, wrap: true, mode, line: line(1, '{"msg":"m","a":1,"b":2}') };
+  const { container, rerender } = render(LogLineRow, { props });
+  const text = () => container.querySelector(`[data-testid="${mode}-row"]`)!.textContent!;
+  expect(text().endsWith("m a=1  b=2")).toBe(true);
+  await rerender({ line: line(2, '{"msg":"m"}') });
+  expect(text().endsWith("m")).toBe(true);
+});
