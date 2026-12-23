@@ -148,6 +148,8 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("start_port_forward", Kind::Read),
     ("stop_port_forward", Kind::Read),
     ("export_log", Kind::Read),
+    // Closes the log pop-out that asks.
+    ("close_log_window", Kind::Read),
     // The cluster settings themselves.
     ("cluster_settings", Kind::Read),
     ("set_cluster_environment", Kind::Read),
@@ -171,6 +173,8 @@ pub const POPOUT_COMMANDS: &[&str] = &[
     "elastic_close_cursor",
     "kibana_port_forward",
     "open_kibana_discover",
+    // Its own end.
+    "close_log_window",
 ];
 
 /// Whether the window labelled `label` may call `command`: the main window

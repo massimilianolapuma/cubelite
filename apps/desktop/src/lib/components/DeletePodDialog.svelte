@@ -31,6 +31,9 @@
 		restart?: boolean;
 	} = $props();
 
+	const ids = $props.id();
+	const whyId = `${ids}-why`;
+
 	// What is deleted, and where (Tonal §8.6): the pod, its namespace and the
 	// cluster, since the same pod name can live on several clusters.
 	const facts = $derived<[string, string][]>([
@@ -40,8 +43,8 @@
 	]);
 </script>
 
-<Modal title="Delete Pod" width={420} onClose={onCancel}>
-	<div class="type-body flex flex-col gap-2 text-text-muted" data-testid="delete-consequence">
+<Modal title="Delete Pod" width={420} onClose={onCancel} describedBy={whyId}>
+	<div id={whyId} class="type-body flex flex-col gap-2 text-text-muted" data-testid="delete-consequence">
 		{#if pod.has_controller}
 			<p>This deletes the pod. Its workload controller may create it again.</p>
 		{:else}

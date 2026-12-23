@@ -15,6 +15,7 @@
 	import { logPanel } from '#lib/stores/logPanel.svelte.ts';
 	import { isSessionTransfer, serializeSession } from '#lib/stores/sessionTransfer.ts';
 	import { settings } from '#lib/stores/settings.svelte.ts';
+	import { closeLogWindow } from '#lib/tauri.ts';
 
 	let { windowKey }: { windowKey: string } = $props();
 
@@ -29,7 +30,7 @@
 	}
 
 	/** Set when close-all arrived or a re-attach is in flight: the
-	 * close-requested handler must destroy without re-attaching (again). */
+	 * close-requested handler must close without re-attaching (again). */
 	let leaving = false;
 
 	async function reattach(): Promise<void> {
@@ -38,7 +39,7 @@
 		const transfer = serializeSession(session); // serialize BEFORE closing streams
 		await session.close();
 		await emit('log-window-reattach', transfer);
-		await getCurrentWindow().destroy();
+		await closeLogWindow();
 	}
 
 	onMount(() => {
@@ -60,12 +61,14 @@
 					// aborts them. Safe here: this window's onCloseAll is null,
 					// so no re-broadcast loop.
 					await logPanel.closeAll();
-					await getCurrentWindow().destroy();
+					await closeLogWindow();
 				}),
 				await getCurrentWindow().onCloseRequested(async (event) => {
-					if (leaving) return; // let the close proceed
+					// Always: not prevented, the page would destroy the window
+					// itself, which a pop-out may not (it could name any window).
 					event.preventDefault();
-					await reattach();
+					if (leaving) await closeLogWindow();
+					else await reattach();
 				})
 			);
 			await emit(`log-window-ready:${windowKey}`);

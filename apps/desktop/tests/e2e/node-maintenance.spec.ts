@@ -298,7 +298,7 @@ test("the cluster made read-only mid-drain: the drain stops, and the toast, the 
   await page.getByRole("button", { name: "Show", exact: true }).click();
   await expect(drainModal(page).getByRole("heading", { level: 2 })).toHaveText("Drain of aks-pool1-0 not finished");
   await expect(modal.getByTestId("drain-status")).toHaveText(
-    /The drain stopped because prod-aks became read-only: \d of 9 pods (was|were) evicted(, \d (is|are) still terminating)?\. aks-pool1-0 is still cordoned\.$/,
+    /The drain stopped because prod-aks became read-only: \d of 9 pods (is|are) gone(, \d (more )?(is|are) still terminating)?\. aks-pool1-0 is still cordoned\.$/,
   );
   await expect(modal.getByTestId("read-only-notice")).toContainText("prod-aks is read-only");
   await expect(modal.locator("footer").getByRole("button", { name: "Uncordon" })).toHaveAttribute("aria-disabled", "true");

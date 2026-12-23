@@ -19,7 +19,8 @@
 		placement = 'center',
 		pinned,
 		pinnedLabel,
-		scrollLabel
+		scrollLabel,
+		describedBy
 	}: {
 		title: string;
 		width?: number;
@@ -53,6 +54,8 @@
 		 * could not scroll a body whose controls are all out of view or disabled.
 		 */
 		scrollLabel?: string;
+		/** The id of what describes the dialog, read after its title when it opens. */
+		describedBy?: string;
 	} = $props();
 
 	// Esc closes the topmost overlay: register so app.closeTopOverlay() reaches
@@ -120,6 +123,7 @@
 	role="dialog"
 	aria-modal="true"
 	aria-label={title}
+	aria-describedby={describedBy}
 >
 	<header class="flex shrink-0 items-center justify-between gap-3 px-6 pt-5 pb-3">
 		<!-- -1: the title takes focus from script only (on open), never from Tab. -->

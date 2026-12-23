@@ -204,6 +204,8 @@ It also tells every window when an unlock ends, and the interface follows:
   A change to the file holds a lock across the instances, for which it waits two seconds at most;
   past them it goes ahead without it. A cluster made read-only that way is read-only in memory at
   once and is saved again when the lock is free, so the other instance's save cannot undo it.
+  Only the change waits: write checks go on, and a cluster being made read-only refuses its writes
+  from the moment it is asked.
 - An access this version does not know, written by a newer one, reads as read-only.
 
 ## 5. What the user sees

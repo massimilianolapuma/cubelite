@@ -72,7 +72,7 @@ Detach ordering: spawn window → `ready` → `seed` → `logPanel.closeSession(
 
 ## Lifecycle & edge cases
 
-- **Window closed by any path** (X, ⌘W): `onCloseRequested` → prevent default → serialize → emit `log-window-reattach` → destroy window. `⏷` runs the same flow.
+- **Window closed by any path** (X, ⌘W): `onCloseRequested` → prevent default → serialize → emit `log-window-reattach` → `close_log_window`, which closes the window that calls it (Tauri's own `destroy` takes the label of any window, so a pop-out has no permission for it). `⏷` runs the same flow.
 - **Cluster switch** (`logPanel.closeAll` in main): `logWindows.closeAll()` broadcasts first; pop-outs close without re-attach.
 - **Main window close**: main's `onCloseRequested` broadcasts close-all, then exits the app — no orphan log windows without a shell.
 - **Pod dies while detached**: streams go error/reconnecting with the standard banner — same behavior as the panel; the window stays open.

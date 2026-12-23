@@ -119,6 +119,13 @@ describe("DeletePodDialog", () => {
     );
   });
 
+  it("is described by what it says, so opening it reads why it asks", () => {
+    render(DeletePodDialog, { props: { pod: { ...pod, has_controller: false }, cluster: "prod", onCancel: vi.fn(), onConfirm: vi.fn() } });
+    expect(screen.getByRole("dialog", { name: "Delete Pod" })).toHaveAccessibleDescription(
+      "This deletes the pod for good. It has no controller: it will not come back.",
+    );
+  });
+
   it("says that a controller may create the pod again", () => {
     render(DeletePodDialog, { props: { pod, cluster: "prod", onCancel: vi.fn(), onConfirm: vi.fn() } });
     const words = screen.getByTestId("delete-consequence");

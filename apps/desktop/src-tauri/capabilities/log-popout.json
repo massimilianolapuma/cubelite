@@ -1,12 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "log-popout",
-  "description": "What a log pop-out may do: follow events, answer the main window, close itself",
+  "description": "What a log pop-out may do: follow events and answer the main window. It closes itself through close_log_window: window:allow-destroy would let it close any window",
   "windows": ["logs-*"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "core:event:allow-emit",
-    "core:window:allow-destroy"
+    "core:event:allow-emit"
   ]
 }

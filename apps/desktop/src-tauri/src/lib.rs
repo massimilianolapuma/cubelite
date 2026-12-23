@@ -34,6 +34,7 @@ use commands::kubernetes::{
 use commands::limits::{
     apply_resources, clear_resources_override, evaluate_resources, resource_facts,
 };
+use commands::log_window::close_log_window;
 use commands::nodes::{
     drain_plan, list_drains, set_node_schedulable, start_drain, stop_drain, DrainState,
 };
@@ -66,6 +67,8 @@ fn cluster_access_state(config_dir: tauri::Result<std::path::PathBuf>) -> Cluste
         );
         return ClusterAccessState::in_memory();
     }
+    #[cfg(unix)]
+    commands::cluster_access::close_to_others(&dir);
     // An unreadable file is set aside and logged by `load`; the webview is
     // told with its first answer.
     let (state, _) = ClusterAccessState::load(dir.join(commands::cluster_access::FILE_NAME));
@@ -78,18 +81,23 @@ fn context<R: tauri::Runtime>() -> tauri::Context<R> {
     tauri::generate_context!()
 }
 
+/// The app's plugins, in one place for [`run`] and its test.
+fn with_plugins<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(navigation::stay_in_app())
+}
+
 /// Entry point for the Tauri application.
 pub fn run() {
     // Must run before anything can spawn kubeconfig exec plugins.
     env::fix_path();
     env::import_kubeconfig();
 
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(navigation::stay_in_app())
+    let app = with_plugins(tauri::Builder::default())
         .manage(WatchState::default())
         .manage(KubeconfigWatchState::default())
         .manage(LogState::default())
@@ -204,6 +212,7 @@ pub fn run() {
             start_port_forward,
             stop_port_forward,
             export_log,
+            close_log_window,
             cluster_settings,
             set_cluster_environment,
             set_environment_variants,
@@ -227,6 +236,81 @@ pub fn run() {
             eprintln!("error while running tauri application: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod config_dir_tests {
+    use std::fs;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::path::Path;
+
+    use super::cluster_access_state;
+    use crate::commands::cluster_access::FILE_NAME;
+
+    fn mode(path: &Path) -> u32 {
+        let meta = fs::metadata(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        meta.permissions().mode() & 0o777
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+    }
+
+    #[test]
+    fn a_new_config_directory_and_what_is_missing_above_it_are_the_user_s_alone() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let dir = home.path().join("config").join("app");
+        cluster_access_state(Ok(dir.clone()));
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&home.path().join("config")), 0o700);
+    }
+
+    #[test]
+    fn what_an_earlier_version_left_open_is_closed_at_start() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let dir = home.path().join("app");
+        fs::create_dir(&dir).expect("dir");
+        let files = [FILE_NAME.to_string(), format!("{FILE_NAME}.lock")].map(|f| dir.join(f));
+        for file in &files {
+            fs::write(file, "{}").expect("file");
+            set_mode(file, 0o644);
+        }
+        let other = dir.join("other.json");
+        fs::write(&other, "{}").expect("file");
+        set_mode(&other, 0o644);
+        set_mode(&dir, 0o755);
+        cluster_access_state(Ok(dir.clone()));
+        assert_eq!(mode(&dir), 0o700);
+        for file in &files {
+            assert_eq!(mode(file), 0o600, "{}", file.display());
+        }
+        assert_eq!(mode(&other), 0o644, "not the settings'");
+    }
+
+    #[test]
+    fn no_link_is_followed_to_close_it() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let outside = home.path().join("outside");
+        fs::create_dir(&outside).expect("dir");
+        let target = outside.join(FILE_NAME);
+        fs::write(&target, "{}").expect("file");
+        set_mode(&target, 0o644);
+        set_mode(&outside, 0o755);
+
+        // A link to the settings file inside the app's directory.
+        let dir = home.path().join("app");
+        fs::create_dir(&dir).expect("dir");
+        symlink(&target, dir.join(FILE_NAME)).expect("link");
+        cluster_access_state(Ok(dir));
+        assert_eq!(mode(&target), 0o644);
+
+        // The app's directory itself is a link.
+        let link = home.path().join("linked");
+        symlink(&outside, &link).expect("link");
+        cluster_access_state(Ok(link));
+        assert_eq!(mode(&outside), 0o755);
+        assert_eq!(mode(&target), 0o644);
     }
 }
 
@@ -279,14 +363,13 @@ mod capability_tests {
     }
 
     #[test]
-    fn a_log_pop_out_listens_emits_and_closes_itself_and_nothing_else() {
+    fn a_log_pop_out_listens_and_emits_and_nothing_else() {
         let app = app();
         let popout = |cmd: &str| allowed(&app, "logs-shop/api-0", cmd);
         for cmd in [
             "plugin:event|listen",
             "plugin:event|unlisten",
             "plugin:event|emit",
-            "plugin:window|destroy",
         ] {
             assert!(popout(cmd), "{cmd}");
         }
@@ -300,9 +383,25 @@ mod capability_tests {
             "plugin:dialog|open",
             "plugin:event|emit_to",
             "plugin:window|set_focus",
+            // Both take the label of any window.
+            "plugin:window|destroy",
+            "plugin:window|close",
             "plugin:app|version",
         ] {
             assert!(!popout(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_app_runs_with_its_plugins_the_one_that_holds_every_window_included() {
+        let mut context = super::context::<MockRuntime>();
+        context.config_mut().app.windows.clear();
+        let app = super::with_plugins(mock_builder())
+            .build(context)
+            .expect("app");
+        for plugin in ["stay-in-app", "updater", "process", "dialog", "opener"] {
+            // Answers whether it was there.
+            assert!(app.handle().remove_plugin(plugin), "{plugin}");
         }
     }
 

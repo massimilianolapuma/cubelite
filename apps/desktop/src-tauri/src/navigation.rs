@@ -12,8 +12,9 @@ use tauri::{Manager, Runtime, Url};
 pub fn stay_in_app<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("stay-in-app")
         .on_navigation(|webview, url| {
-            // The dev server serves the page only in a debug build.
-            let dev_server = if cfg!(debug_assertions) {
+            // The dev server serves the page under `tauri dev` only, whatever
+            // the profile: `--release` there, or a package built `--debug`.
+            let dev_server = if tauri::is_dev() {
                 webview.config().build.dev_url.as_ref()
             } else {
                 None
@@ -116,6 +117,23 @@ mod tests {
             assert!(is_own_page(&page, windows, Some(&dev)));
             assert!(!is_own_page(&page, windows, None), "a release build");
         }
+    }
+
+    #[test]
+    fn the_plugin_takes_the_dev_server_where_tauri_loads_the_page_from_it() {
+        // Fails on `debug_assertions` in a test build without them.
+        let mut context = mock_context(noop_assets());
+        context.config_mut().build.dev_url = Some(url("http://localhost:5173"));
+        let app = mock_builder().build(context).expect("app");
+        let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("window");
+        let mut plugin = stay_in_app::<MockRuntime>();
+        let page = url("http://localhost:5173/");
+        assert_eq!(
+            plugin.on_navigation(window.as_ref(), &page),
+            tauri::is_dev()
+        );
     }
 
     #[test]

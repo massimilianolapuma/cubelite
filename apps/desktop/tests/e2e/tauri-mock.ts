@@ -1866,7 +1866,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       return id;
     },
     async invoke(cmd, args) {
-      if (popout && !cmd.startsWith("plugin:event|") && cmd !== "plugin:window|destroy" && !POPOUT_COMMANDS.includes(cmd)) {
+      if (popout && !cmd.startsWith("plugin:event|") && !POPOUT_COMMANDS.includes(cmd)) {
         (window.__wrongWindow ??= []).push(cmd);
         throw { kind: "wrong_window", message: "This window cannot do that. Do it in the main window." };
       }

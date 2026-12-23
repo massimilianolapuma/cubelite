@@ -1515,6 +1515,11 @@ export function stopLogs(streamId: string): Promise<void> {
   return invoke("stop_logs", { streamId });
 }
 
+/** Close the log pop-out this is called from; the backend closes no other window for it. */
+export function closeLogWindow(): Promise<void> {
+  return invoke("close_log_window");
+}
+
 /** Write exported log contents to ~/Downloads; resolves to the written path. */
 export function exportLog(filename: string, contents: string): Promise<string> {
   return invoke<string>("export_log", { filename, contents });

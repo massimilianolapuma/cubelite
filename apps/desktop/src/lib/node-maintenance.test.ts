@@ -341,6 +341,13 @@ describe("an unlock that may end before the drain", () => {
       "prod-aks is writable for 5 min more, and a drain can take up to 10 minutes. If it becomes read-only first, the drain stops: the pods not evicted yet stay, and the node stays cordoned.",
     );
     expect(unlockWarning(plan(), "prod-aks", 40_000)).toMatch(/^prod-aks is writable for 40 s more/);
+    // Rounded up it would read "10 min more, and a drain can take up to 10 minutes".
+    for (const left of [10 * MIN - 1, 9 * MIN + 1]) {
+      expect(unlockWarning(plan(), "prod-aks", left)).toMatch(
+        /^prod-aks is writable for less than 10 min more, and a drain can take up to 10 minutes\./,
+      );
+    }
+    expect(unlockWarning(plan(), "prod-aks", 9 * MIN)).toMatch(/^prod-aks is writable for 9 min more/);
     expect(unlockWarning(plan(), "prod-aks", 10 * MIN)).toBeNull();
   });
 
@@ -485,18 +492,27 @@ describe("the drain's progress", () => {
       "read_only",
     );
     expect(drainEndSentence(plan(), locked, "prod-aks")).toBe(
-      "The drain stopped because prod-aks became read-only: 1 of 4 pods was evicted, 1 is still terminating. aks-pool1-1 is still cordoned.",
+      "The drain stopped because prod-aks became read-only: 1 of 4 pods is gone, 1 more is still terminating. aks-pool1-1 is still cordoned.",
     );
     expect(progressContext("prod-aks", locked, null)).toBe("prod-aks · cordoned · 1 of 4 evicted");
     expect(drainEndSentence(plan(), progress([progressPod("a", "waiting")], "read_only", { state: "already" }), "prod-aks")).toBe(
-      "The drain stopped because prod-aks became read-only: 0 of 1 pod was evicted. aks-pool1-1 is still cordoned.",
+      "The drain stopped because prod-aks became read-only: 0 of 1 pod is gone. aks-pool1-1 is still cordoned.",
     );
     expect(drainTitle("aks-pool1-1", locked)).toBe("Drain of aks-pool1-1 not finished");
     expect(drainToast(locked, "", "prod-aks")).toEqual({
       tone: "warn",
       message: "Drain of aks-pool1-1 stopped: prod-aks became read-only. 1 of 4 pods evicted, 1 still terminating; the node is still cordoned.",
     });
-    expect(drainLine(locked)).toEqual({ glyph: "warn", text: "Drain stopped, cluster read-only: 1 of 4 evicted" });
+    expect(drainLine(locked)).toEqual({ glyph: "warn", text: "Drain stopped, cluster read-only: 1 of 4 evicted, 1 still terminating" });
+    const many = progress(
+      [..."abcde"].map((n) => progressPod(n, "gone")).concat([..."fgh"].map((n) => progressPod(n, "terminating")), progressPod("i", "waiting")),
+      "read_only",
+    );
+    expect(drainEndSentence(plan(), many, "prod-aks")).toContain("5 of 9 pods are gone, 3 more are still terminating.");
+    const none = progress([progressPod("a", "terminating"), progressPod("b", "waiting")], "read_only");
+    expect(drainEndSentence(plan(), none, "prod-aks")).toContain("0 of 2 pods are gone, 1 is still terminating.");
+    const settled = progress([progressPod("a", "gone"), progressPod("b", "waiting")], "read_only");
+    expect(drainLine(settled).text).toBe("Drain stopped, cluster read-only: 1 of 2 evicted");
   });
 
   it("read-only before the cordon: nothing was changed, and the node is not said to be cordoned", () => {

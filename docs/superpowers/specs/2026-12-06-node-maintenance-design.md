@@ -252,7 +252,7 @@ prod-aks · cordoned · 12 of 18 evicted · 1 refused · 1 held by a budget · 1
     or a lock made by another instance. The drain stops before its next eviction: the access is asked
     again right before the cordon and before each eviction, and the lock also presses the drain's
     stop, so one that only waits for a budget ends at once. "The drain stopped because prod-aks
-    became read-only: 7 of 18 pods were evicted, 2 are still terminating. aks-pool1-1 is still
+    became read-only: 7 of 18 pods are gone, 2 more are still terminating. aks-pool1-1 is still
     cordoned." The toast and the panel's line say
     the same. Offered: Retry, Uncordon with the lock reason, Close, and the notice that offers to
     make the cluster writable. Read-only before the cordon: "nothing was evicted, and aks-pool1-1 was
