@@ -48,6 +48,7 @@ use crate::resources::{
     PodInfo, PvcInfo, QuantityInfo, ResourcePairInfo, SecretInfo, SecretKeyInfo, ServiceInfo,
     StatefulSetInfo, TaintInfo, TemplateContainerInfo,
 };
+use crate::scope::NamespaceScope;
 
 /// Selects which Kubernetes resource type to watch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +233,38 @@ impl ResourceWatcher {
                 )
             }
         }
+    }
+
+    /// [`watch_resources`](Self::watch_resources) over `scope`, as one stream.
+    ///
+    /// All namespaces is one cluster-wide watch. A set has one watch per
+    /// namespace, each with a connection, a list and a pause of its own: a
+    /// namespace that is refused waits longer and longer by itself, and the
+    /// others go on. Its [`WatchEvent::Error`] starts with its name. Dropping
+    /// the stream stops them all.
+    ///
+    /// Namespaces themselves are cluster-scoped: a set of them is watched as
+    /// all.
+    pub fn watch_scope(
+        &self,
+        scope: &NamespaceScope,
+        resource_type: ResourceType,
+    ) -> Pin<Box<dyn Stream<Item = WatchEvent> + Send>> {
+        let names = match scope {
+            NamespaceScope::Only(names) if resource_type != ResourceType::Namespace => names,
+            _ => return self.watch_resources(None, resource_type),
+        };
+        let watches = names.iter().map(|name| {
+            let namespace = name.clone();
+            self.watch_resources(Some(name), resource_type.clone())
+                .map(move |event| match event {
+                    WatchEvent::Error(reason) => {
+                        WatchEvent::Error(format!("Namespace {namespace}: {reason}"))
+                    }
+                    other => other,
+                })
+        });
+        Box::pin(futures::stream::select_all(watches))
     }
 }
 
@@ -1146,6 +1179,136 @@ mod tests {
         assert!(stopped_at.elapsed() < Duration::from_millis(10));
         tokio::time::sleep(Duration::from_secs(300)).await;
         assert_eq!(*asked.lock().unwrap(), 3);
+    }
+
+    // ------------------------------------------------------------------
+    // Several namespaces in one stream
+    // ------------------------------------------------------------------
+
+    fn only(names: &[&str]) -> NamespaceScope {
+        NamespaceScope::new(Some(names.iter().map(|n| n.to_string()).collect())).expect("scope")
+    }
+
+    fn is_for(uri: &str, namespace: &str) -> bool {
+        uri.contains(&format!("/namespaces/{namespace}/"))
+    }
+
+    /// `team-a` is refused for ever. `team-b` lists, then its watch gives a
+    /// change and is refused, over and over: progress about once a second.
+    #[tokio::test(start_paused = true)]
+    async fn each_namespace_of_a_set_has_a_pause_of_its_own() {
+        for kind in KINDS {
+            if kind == ResourceType::Namespace {
+                continue;
+            }
+            let asked = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+            let seen = Arc::clone(&asked);
+            let (client, _server) = crate::test_support::mock_client(move |_, uri| {
+                let mut seen = seen.lock().unwrap();
+                if is_for(uri, "team-a") {
+                    seen.0.push(Instant::now());
+                    return refusal();
+                }
+                assert!(is_for(uri, "team-b"), "{uri}");
+                seen.1.push(Instant::now());
+                match seen.1.len() {
+                    1 => listed(serde_json::json!([]), None),
+                    n if n % 2 == 0 => (
+                        StatusCode::OK,
+                        serde_json::json!({ "type": "MODIFIED", "object": {
+                            "metadata": { "name": "b", "namespace": "team-b", "resourceVersion": n.to_string() },
+                            "spec": { "selector": {}, "template": {}, "containers": [], "schedule": "" },
+                        } }),
+                    ),
+                    _ => refusal(),
+                }
+            });
+            let mut stream = ResourceWatcher::new(client.client())
+                .watch_scope(&only(&["team-a", "team-b"]), kind.clone());
+            let (mut changes, mut refusals) = (0, Vec::new());
+            while asked.lock().unwrap().0.len() < 9 {
+                match stream.next().await.expect("a watch never ends by itself") {
+                    WatchEvent::Applied(_) => changes += 1,
+                    WatchEvent::Error(text) => refusals.push(text),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            let (a, b) = asked.lock().unwrap().clone();
+            assert_growing(&gaps(&a), &format!("{kind:?} in team-a"));
+            // Not held up by team-a, whose last pauses are 30 s and more.
+            let longest = gaps(&b).into_iter().fold(0.0, f64::max);
+            assert!(longest <= 1.61, "{kind:?} in team-b waited {longest:.2} s");
+            assert!(changes > 40, "{kind:?}: {changes} changes in team-b");
+            // Each error says where it comes from.
+            for ns in ["team-a", "team-b"] {
+                let named = format!("Namespace {ns}: ");
+                assert!(
+                    refusals.iter().any(|text| text.starts_with(&named)),
+                    "{kind:?} in {ns}: {refusals:?}"
+                );
+            }
+            assert!(refusals
+                .iter()
+                .all(|text| text.starts_with("Namespace team-")));
+        }
+    }
+
+    /// One of them waits after a refusal, one has a watch open and one a list
+    /// not answered yet: the app stops them all with an abort.
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_set_stops_every_namespace() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        let (client, server) = crate::test_support::mock_client_or_hang(move |_, uri| {
+            seen.lock().unwrap().push(uri.to_string());
+            if is_for(uri, "team-a") {
+                Some(refusal())
+            } else if is_for(uri, "team-b") && !uri.contains("watch=true") {
+                Some(listed(serde_json::json!([]), None))
+            } else {
+                None
+            }
+        });
+        let mut stream = ResourceWatcher::new(client.client())
+            .watch_scope(&only(&["team-a", "team-b", "team-c"]), ResourceType::Pod);
+        let task = tokio::spawn(async move { while stream.next().await.is_some() {} });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let before = asked.lock().unwrap().clone();
+        assert_eq!(before.len(), 4, "{before:?}");
+
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert_eq!(*asked.lock().unwrap(), before);
+        // The mock ends when nothing holds a client any more.
+        let ended = crate::test_support::requests(client, server);
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .expect("no watch is left");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn all_namespaces_and_a_cluster_scoped_kind_are_one_watch() {
+        for (scope, kind) in [
+            (NamespaceScope::All, ResourceType::Pod),
+            (only(&["team-a", "team-b"]), ResourceType::Namespace),
+        ] {
+            let (client, server) = crate::test_support::mock_client(|_, _| refusal());
+            let mut stream = ResourceWatcher::new(client.client()).watch_scope(&scope, kind);
+            match stream.next().await {
+                Some(WatchEvent::Error(text)) => {
+                    assert!(
+                        text.starts_with("failed to perform initial object list"),
+                        "{text}"
+                    );
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+            drop(stream);
+            let seen = crate::test_support::requests(client, server).await;
+            assert_eq!(seen.len(), 1);
+            assert!(!seen[0].uri.contains("/namespaces/"), "{}", seen[0].uri);
+        }
     }
 
     // ------------------------------------------------------------------

@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::scope::NamespaceScope;
+
 /// Where the Prometheus HTTP API lives (shared with the other integrations).
 pub use crate::integration::Target as PromTarget;
 
@@ -524,12 +526,18 @@ pub const SPARKLINE_RANGE: u64 = 3_600;
 /// Sparkline step.
 pub const SPARKLINE_STEP: u64 = 120;
 
-/// The two sparkline queries (CPU, memory) of a namespace, or of every
-/// namespace with `None`, `by (namespace, pod)`.
-pub fn sparkline_queries(namespace: Option<&str>, cluster: Option<&str>) -> (String, String) {
+/// The two sparkline queries (CPU, memory) of the namespaces of `scope`,
+/// `by (namespace, pod)`.
+pub fn sparkline_queries(scope: &NamespaceScope, cluster: Option<&str>) -> (String, String) {
     let mut matchers = vec![r#"container!="", container!="POD""#.to_string()];
-    if let Some(ns) = namespace {
-        matchers.insert(0, format!("namespace={}", escape(ns)));
+    match scope {
+        NamespaceScope::All => {}
+        NamespaceScope::Only(names) => match names.as_slice() {
+            [name] => matchers.insert(0, format!("namespace={}", escape(name))),
+            // The names hold only letters, digits and `-`, nothing a regular
+            // expression reads, and Prometheus matches the whole label.
+            names => matchers.insert(0, format!("namespace=~{}", escape(&names.join("|")))),
+        },
     }
     if let Some(c) = cluster.map(str::trim).filter(|c| !c.is_empty()) {
         matchers.push(format!("cluster={}", escape(c)));

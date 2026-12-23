@@ -457,6 +457,25 @@ export function setContext(contextName: string, kubeconfigPath?: string): Promis
   return invoke("set_context", { contextName, kubeconfigPath: kubeconfigPath ?? null });
 }
 
+/** A namespace of a chosen set that did not answer a list. */
+export type NamespaceFailure = {
+  namespace: string;
+  /** The text the list would fail with for this namespace alone. */
+  message: string;
+  /** The API server refused it (a 403). */
+  forbidden: boolean;
+};
+
+/**
+ * What a list command answers: the items of the namespaces that did, and those
+ * that did not. `failed` is always empty for all namespaces, whose failure
+ * rejects the call. A Table comes with its `columns` beside the two.
+ */
+export type ScopedList<T> = {
+  items: T[];
+  failed: NamespaceFailure[];
+};
+
 export function listPods(
   kubeconfigPath: string,
   namespace?: string,

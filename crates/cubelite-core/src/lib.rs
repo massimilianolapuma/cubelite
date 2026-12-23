@@ -16,6 +16,7 @@
 //! | [`error`]      | Error types: [`KubeconfigError`], [`ContextError`] |
 //! | [`watcher`]    | Watch streaming for Kubernetes resources |
 //! | [`limits`]     | Check and apply a change of a Deployment's requests and limits |
+//! | [`scope`]      | The namespaces a list or a watch is asked for |
 //! | [`rollout`]    | A Deployment's revisions and the comparison of two of them |
 //! | [`nodes`]      | Node maintenance: cordon, uncordon and drain |
 //!
@@ -53,6 +54,7 @@ pub mod portforward;
 pub mod prometheus;
 pub mod resources;
 pub mod rollout;
+pub mod scope;
 pub mod secret_env;
 pub mod secrets;
 pub mod types;
@@ -79,6 +81,7 @@ pub use resources::{
     IngressInfo, JobInfo, NamespaceInfo, NodeInfo, PodInfo, PvcInfo, SecretInfo, SecretKeyInfo,
     ServiceInfo, StatefulSetInfo, TaintInfo, WorkloadRef,
 };
+pub use scope::{NamespaceFailure, NamespaceScope, ScopedList, ScopedTable, MAX_NAMESPACES};
 pub use secret_env::{EnvFile, LeftOut, LeftOutKey};
 pub use secrets::{NotOffered, RevealedSecret, SecretValue, MAX_SHOWN_BYTES};
 pub use types::{

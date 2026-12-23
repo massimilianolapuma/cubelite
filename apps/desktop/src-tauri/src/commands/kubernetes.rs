@@ -9,13 +9,14 @@ use cubelite_core::{
         JobInfo, NamespaceInfo, NodeInfo, PodInfo, PvcInfo, SecretInfo, ServiceInfo,
         StatefulSetInfo, WorkloadRef,
     },
-    ResourceKindInfo, ResourceRef, ResourceTable, ResourceType, ResourceWatcher, WatchEvent,
+    NamespaceScope, ResourceKindInfo, ResourceRef, ResourceType, ResourceWatcher, ScopedList,
+    ScopedTable, WatchEvent,
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -278,21 +279,33 @@ pub struct WatchState {
     handles: Mutex<HashMap<String, JoinHandle<()>>>,
 }
 
-/// List pods in the given namespace for the specified kubeconfig context.
+/// The one client a list or a watch uses, whatever the size of the set, and
+/// the scope it is asked for: `namespaces` as the window sends them, `None` for
+/// all namespaces. A set that is not valid is refused before anything is read.
+///
+/// A list over the scope answers `Ok` for a set even when every namespace
+/// failed (`failed`); a failure of all namespaces is the command's error.
+async fn scoped(
+    kubeconfig_path: &str,
+    namespaces: Option<Vec<String>>,
+    context: Option<&str>,
+) -> Result<(KubeClient, NamespaceScope), String> {
+    let scope = NamespaceScope::new(namespaces).map_err(|e| e.to_string())?;
+    let client = KubeClient::new(kubeconfig_path, context)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((client, scope))
+}
+
+/// List the pods of `namespaces` (all namespaces when `None`).
 #[tauri::command]
 pub async fn list_pods(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<PodInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
-    client
-        .list_pods(namespace.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+) -> Result<ScopedList<PodInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
+    client.list_pods_in(&scope).await.map_err(|e| e.to_string())
 }
 
 /// List all namespaces accessible from the specified kubeconfig context.
@@ -308,109 +321,91 @@ pub async fn list_namespaces(
     client.list_namespaces().await.map_err(|e| e.to_string())
 }
 
-/// List all deployments in the given namespace for the specified kubeconfig context.
+/// List the deployments of `namespaces` (all namespaces when `None`).
 #[tauri::command]
 pub async fn list_deployments(
     kubeconfig_path: String,
-    namespace: String,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<DeploymentInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+) -> Result<ScopedList<DeploymentInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_deployments(&namespace)
+        .list_deployments_in(&scope)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// List services in the given namespace (all namespaces when `None`).
+/// List the services of `namespaces` (all namespaces when `None`).
 #[tauri::command]
 pub async fn list_services(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<ServiceInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+) -> Result<ScopedList<ServiceInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_services(namespace.as_deref())
+        .list_services_in(&scope)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// List ingresses in the given namespace (all namespaces when `None`).
+/// List the ingresses of `namespaces` (all namespaces when `None`).
 #[tauri::command]
 pub async fn list_ingresses(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<IngressInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+) -> Result<ScopedList<IngressInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_ingresses(namespace.as_deref())
+        .list_ingresses_in(&scope)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// List config maps in the given namespace (all namespaces when `None`): key
+/// List the config maps of `namespaces` (all namespaces when `None`): key
 /// names and sizes, not the values (#668). One value is read only when the
 /// user asks for it (`read_configmap_value`).
 #[tauri::command]
 pub async fn list_configmaps(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<ConfigMapInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+) -> Result<ScopedList<ConfigMapInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_configmaps(namespace.as_deref())
+        .list_configmaps_in(&scope)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// List secrets in the given namespace (all namespaces when `None`): key
+/// List the secrets of `namespaces` (all namespaces when `None`): key
 /// names, sizes and marks, never the values (#661). One value is read only
 /// when the user asks for it (`reveal_secret_value`).
 #[tauri::command]
 pub async fn list_secrets(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<SecretInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+) -> Result<ScopedList<SecretInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_secrets(namespace.as_deref())
+        .list_secrets_in(&scope)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// List events in the given namespace (all namespaces when `None`),
+/// List the events of `namespaces` (all namespaces when `None`),
 /// sorted most-recent first.
 #[tauri::command]
 pub async fn list_events(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<EventInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+) -> Result<ScopedList<EventInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_events(namespace.as_deref())
+        .list_events_in(&scope)
         .await
         .map_err(|e| e.to_string())
 }
@@ -422,27 +417,27 @@ pub async fn list_events(
 /// Returns a unique watch ID that can be passed to [`unwatch_resources`] to stop
 /// the stream.
 ///
+/// `namespaces` is all of them when `None`. A set is watched one namespace at
+/// a time under the one ID: an error of one names it and stops no other.
+///
 /// Emitted events:
 /// - `"resource-updated"` — resource created or updated
 /// - `"resource-deleted"` — resource deleted
 /// - `"watch-error"`     — watcher encountered an error
 #[tauri::command]
-pub async fn watch_resources(
-    app: AppHandle,
+pub async fn watch_resources<R: Runtime>(
+    app: AppHandle<R>,
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     resource_type: String,
     context: Option<String>,
 ) -> Result<String, String> {
     let rt: ResourceType = serde_json::from_value(serde_json::Value::String(resource_type))
         .map_err(|e| format!("invalid resource_type: {e}"))?;
 
-    let kube_client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+    let (kube_client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     let watcher = ResourceWatcher::new(kube_client.client());
-    let mut stream = watcher.watch_resources(namespace.as_deref(), rt);
+    let mut stream = watcher.watch_scope(&scope, rt);
 
     let watch_id = WATCH_COUNTER.fetch_add(1, Ordering::SeqCst).to_string();
 
@@ -468,37 +463,33 @@ pub async fn watch_resources(
     Ok(watch_id)
 }
 
-/// List Helm v3 releases (latest revision per release) in the given
-/// namespace (all namespaces when `None`).
+/// List the Helm v3 releases of `namespaces` (all namespaces when `None`),
+/// latest revision per release.
 #[tauri::command]
 pub async fn list_helm_releases(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<HelmReleaseInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+) -> Result<ScopedList<HelmReleaseInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_helm_releases(namespace.as_deref())
+        .list_helm_releases_in(&scope)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// Fetch pod CPU/memory usage from metrics-server (404 when absent).
+/// Pod CPU/memory usage of `namespaces` (all namespaces when `None`) from
+/// metrics-server. Without it, a 404: the command's error for all namespaces,
+/// a failure of each namespace for a set.
 #[tauri::command]
 pub async fn list_pod_metrics(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<PodMetricsInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+) -> Result<ScopedList<PodMetricsInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_pod_metrics(namespace.as_deref())
+        .list_pod_metrics_in(&scope)
         .await
         .map_err(|e| e.to_string())
 }
@@ -704,88 +695,69 @@ mod probe_tests {
     }
 }
 
-/// List jobs in the given namespace (all namespaces when `None`).
+/// List the jobs of `namespaces` (all namespaces when `None`).
 #[tauri::command]
 pub async fn list_jobs(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<JobInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
-    client
-        .list_jobs(namespace.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+) -> Result<ScopedList<JobInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
+    client.list_jobs_in(&scope).await.map_err(|e| e.to_string())
 }
 
-/// List cron jobs in the given namespace (all namespaces when `None`).
+/// List the cron jobs of `namespaces` (all namespaces when `None`).
 #[tauri::command]
 pub async fn list_cronjobs(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<CronJobInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+) -> Result<ScopedList<CronJobInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_cronjobs(namespace.as_deref())
+        .list_cronjobs_in(&scope)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// List stateful sets in the given namespace (all namespaces when `None`).
+/// List the stateful sets of `namespaces` (all namespaces when `None`).
 #[tauri::command]
 pub async fn list_statefulsets(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<StatefulSetInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
+) -> Result<ScopedList<StatefulSetInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_statefulsets(namespace.as_deref())
+        .list_statefulsets_in(&scope)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// DaemonSets by name in the given namespace (all namespaces when `None`),
+/// The DaemonSets of `namespaces` by name (all namespaces when `None`),
 /// for the Logs view's workload picker (#529).
 #[tauri::command]
 pub async fn list_daemonsets(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<WorkloadRef>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref()).await;
-    let list = client
-        .map_err(|e| e.to_string())?
-        .list_daemonsets(namespace.as_deref())
-        .await;
-    list.map_err(|e| e.to_string())
+) -> Result<ScopedList<WorkloadRef>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
+    client
+        .list_daemonsets_in(&scope)
+        .await
+        .map_err(|e| e.to_string())
 }
 
-/// List persistent volume claims in the given namespace (all namespaces when `None`).
+/// List the persistent volume claims of `namespaces` (all namespaces when `None`).
 #[tauri::command]
 pub async fn list_pvcs(
     kubeconfig_path: String,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<Vec<PvcInfo>, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-
-    client
-        .list_pvcs(namespace.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+) -> Result<ScopedList<PvcInfo>, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
+    client.list_pvcs_in(&scope).await.map_err(|e| e.to_string())
 }
 
 /// List cluster nodes (read-only inventory).
@@ -837,20 +809,18 @@ pub async fn discover_resource_kinds(
     client.discover_kinds().await.map_err(|e| e.to_string())
 }
 
-/// Any resource kind as the API server's Table (the `kubectl get` columns),
-/// in `namespace` (all namespaces when `None`; cluster-scoped kinds ignore it).
+/// Any resource kind of `namespaces` as the API server's Table (the
+/// `kubectl get` columns); cluster-scoped kinds ignore them.
 #[tauri::command]
 pub async fn list_resource_table(
     kubeconfig_path: String,
     resource: ResourceRef,
-    namespace: Option<String>,
+    namespaces: Option<Vec<String>>,
     context: Option<String>,
-) -> Result<ResourceTable, String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
+) -> Result<ScopedTable, String> {
+    let (client, scope) = scoped(&kubeconfig_path, namespaces, context.as_deref()).await?;
     client
-        .list_table(&resource, namespace.as_deref())
+        .list_table_in(&resource, &scope)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1092,7 +1062,10 @@ pub async fn stop_logs(app: AppHandle, stream_id: String) -> Result<(), String> 
 /// The spawned task is aborted and the handle is removed from managed state.
 /// Silently succeeds if `watch_id` is not found.
 #[tauri::command]
-pub async fn unwatch_resources(app: AppHandle, watch_id: String) -> Result<(), String> {
+pub async fn unwatch_resources<R: Runtime>(
+    app: AppHandle<R>,
+    watch_id: String,
+) -> Result<(), String> {
     if let Some(handle) = app
         .state::<WatchState>()
         .handles
@@ -1615,5 +1588,237 @@ mod exec_session_tests {
         assert_eq!(contexts.get("s1"), None);
         // A session never started: nothing to forget, no error.
         assert!(forget_session(&sessions, &contexts, "s2").await.is_none());
+    }
+}
+
+#[cfg(test)]
+mod scoped_command_tests {
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{json, Value};
+    use tauri::ipc::{CallbackFn, InvokeResponseBody};
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+    use tauri::webview::InvokeRequest;
+    use tauri::{Listener, WebviewWindowBuilder};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+    use crate::commands::prometheus::{self, PrometheusState};
+    use crate::commands::ts_parity::{keys, ts_fields};
+    use crate::commands::write_guard::{Kind, COMMANDS};
+
+    /// An API server that refuses `team-b` and has one empty list for any
+    /// other request; the paths asked for, and the kubeconfig that leads to it.
+    async fn api_server() -> (Arc<Mutex<Vec<String>>>, tempfile::NamedTempFile) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buf).await {
+                            Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+                            _ => return,
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    let uri = text.split(' ').nth(1).unwrap_or_default();
+                    let path = uri.split('?').next().unwrap_or_default().to_string();
+                    let (status, body) = if path.contains("/namespaces/team-b/") {
+                        (
+                            403,
+                            json!({ "kind": "Status", "apiVersion": "v1", "status": "Failure", "message": "no", "reason": "Forbidden", "code": 403 }),
+                        )
+                    } else {
+                        (
+                            200,
+                            json!({ "metadata": { "resourceVersion": "1" }, "items": [{ "metadata": { "name": "web", "namespace": "team-a" } }] }),
+                        )
+                    };
+                    seen.lock().unwrap().push(path);
+                    let body = body.to_string();
+                    let head = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len());
+                    let _ = socket.write_all((head + &body).as_bytes()).await;
+                });
+            }
+        });
+        let kubeconfig = tempfile::NamedTempFile::new().unwrap();
+        let config = json!({
+            "apiVersion": "v1", "kind": "Config", "current-context": "test",
+            "clusters": [{ "name": "test", "cluster": { "server": format!("http://{address}") } }],
+            "users": [{ "name": "test", "user": {} }],
+            "contexts": [{ "name": "test", "context": { "cluster": "test", "user": "test" } }],
+        });
+        std::fs::write(kubeconfig.path(), config.to_string()).unwrap();
+        (asked, kubeconfig)
+    }
+
+    fn path_of(kubeconfig: &tempfile::NamedTempFile) -> String {
+        kubeconfig.path().display().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_set_gives_the_items_and_the_failures_and_all_namespaces_is_one_request() {
+        let (asked, kubeconfig) = api_server().await;
+        let set = Some(vec!["team-b".to_string(), "team-a".to_string()]);
+        let pods = list_pods(path_of(&kubeconfig), set, None).await.unwrap();
+        let wire = serde_json::to_value(&pods).unwrap();
+        assert_eq!(wire["items"].as_array().unwrap().len(), 1);
+        assert_eq!(wire["items"][0]["name"], "web");
+        let failed = &wire["failed"];
+        assert_eq!(failed.as_array().unwrap().len(), 1);
+        assert_eq!(failed[0]["namespace"], "team-b");
+        assert_eq!(failed[0]["forbidden"], true);
+        assert!(failed[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ApiError: no"));
+
+        asked.lock().unwrap().clear();
+        let all = list_deployments(path_of(&kubeconfig), None, None)
+            .await
+            .unwrap();
+        assert_eq!((all.items.len(), all.failed.len()), (1, 0));
+        assert_eq!(*asked.lock().unwrap(), ["/apis/apps/v1/deployments"]);
+    }
+
+    /// Every command that takes `namespaces`. Each refuses an empty set, before
+    /// it reads the kubeconfig: an argument of another name would be left out
+    /// and read as all namespaces.
+    const SCOPED: [&str; 17] = [
+        "list_pods",
+        "list_deployments",
+        "list_services",
+        "list_ingresses",
+        "list_configmaps",
+        "list_secrets",
+        "list_events",
+        "list_helm_releases",
+        "list_pod_metrics",
+        "list_jobs",
+        "list_cronjobs",
+        "list_statefulsets",
+        "list_daemonsets",
+        "list_pvcs",
+        "list_resource_table",
+        "watch_resources",
+        "prometheus_sparklines",
+    ];
+
+    fn app() -> tauri::App<tauri::test::MockRuntime> {
+        mock_builder()
+            .manage(PrometheusState::default())
+            .manage(WatchState::default())
+            .invoke_handler(tauri::generate_handler![
+                list_pods,
+                list_deployments,
+                list_services,
+                list_ingresses,
+                list_configmaps,
+                list_secrets,
+                list_events,
+                list_helm_releases,
+                list_pod_metrics,
+                list_jobs,
+                list_cronjobs,
+                list_statefulsets,
+                list_daemonsets,
+                list_pvcs,
+                list_resource_table,
+                watch_resources,
+                prometheus::prometheus_sparklines,
+            ])
+            .build(mock_context(noop_assets()))
+            .expect("app")
+    }
+
+    #[test]
+    fn the_scoped_commands_take_namespaces_and_only_read() {
+        let app = app();
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("webview");
+        for cmd in SCOPED {
+            let args = json!({
+                "kubeconfigPath": "/nowhere", "context": "test", "namespaces": [],
+                "resource": { "group": "", "version": "v1", "plural": "pods", "namespaced": true },
+                "resourceType": "pod",
+                "endpoint": { "target": { "kind": "external", "url": "http://127.0.0.1:1" } },
+            });
+            let request = InvokeRequest {
+                cmd: cmd.to_string(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "tauri://localhost".parse().expect("url"),
+                body: args.into(),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            };
+            match get_ipc_response(&webview, request) {
+                Err(Value::String(text)) => {
+                    assert!(text.ends_with("No namespace was chosen"), "{cmd}: {text}")
+                }
+                Err(other) => panic!("{cmd}: {other}"),
+                Ok(InvokeResponseBody::Json(text)) => panic!("{cmd} answered {text}"),
+                Ok(_) => panic!("{cmd} answered"),
+            }
+            assert!(COMMANDS.contains(&(cmd, Kind::Read)), "{cmd}");
+        }
+    }
+
+    /// One watch ID for the set; the error event names the namespace refused.
+    #[tokio::test]
+    async fn a_set_is_watched_under_one_id_and_unwatched_with_it() {
+        let (_asked, kubeconfig) = api_server().await;
+        let app = app();
+        let (send, mut errors) = tokio::sync::mpsc::unbounded_channel();
+        app.listen_any("watch-error", move |event| {
+            let _ = send.send(event.payload().to_string());
+        });
+        let id = watch_resources(
+            app.handle().clone(),
+            path_of(&kubeconfig),
+            Some(vec!["team-b".to_string(), "team-c".to_string()]),
+            "pod".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let mut refused = Value::Null;
+        while !refused["payload"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Namespace team-b: "))
+        {
+            let text = tokio::time::timeout(std::time::Duration::from_secs(10), errors.recv())
+                .await
+                .expect("an error of team-b")
+                .expect("the app listens");
+            refused = serde_json::from_str(&text).unwrap();
+        }
+        assert_eq!(refused["event"], "Error");
+
+        let state = app.state::<WatchState>();
+        assert_eq!(state.handles.lock().await.keys().collect::<Vec<_>>(), [&id]);
+        unwatch_resources(app.handle().clone(), id).await.unwrap();
+        assert!(state.handles.lock().await.is_empty());
+    }
+
+    #[test]
+    fn the_scoped_typescript_types_have_the_serde_fields() {
+        use cubelite_core::NamespaceFailure;
+        let list = ScopedList::<PodInfo> {
+            items: Vec::new(),
+            failed: Vec::new(),
+        };
+        assert_eq!(ts_fields("ScopedList"), keys(&list));
+        assert_eq!(
+            ts_fields("NamespaceFailure"),
+            keys(&NamespaceFailure::default())
+        );
     }
 }

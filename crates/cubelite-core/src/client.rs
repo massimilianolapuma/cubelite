@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::{
-    error::KubeconfigError,
+    error::{api_error, KubeconfigError},
     helm::{latest_releases, parse_release_secret, HelmReleaseInfo},
     kubeconfig::split_kubeconfig_spec,
     metrics::{
@@ -165,7 +165,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_pods(
         &self,
         namespace: Option<&str>,
@@ -176,12 +178,7 @@ impl KubeClient {
             None => Api::all(self.inner.clone()),
         };
 
-        let pod_list =
-            api.list(&Default::default())
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })?;
+        let pod_list = api.list(&Default::default()).await.map_err(api_error)?;
 
         Ok(pod_list.items.into_iter().filter_map(pod_to_info).collect())
     }
@@ -230,24 +227,24 @@ impl KubeClient {
             .collect())
     }
 
-    /// List all deployments in the given `namespace`.
+    /// List deployments in `namespace`, or across all namespaces when `None`.
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_deployments(
         &self,
-        namespace: &str,
+        namespace: Option<&str>,
     ) -> Result<Vec<DeploymentInfo>, KubeconfigError> {
-        crate::names::check_namespace(namespace)?;
-        let api: Api<Deployment> = Api::namespaced(self.inner.clone(), namespace);
+        crate::names::check_scope(namespace)?;
+        let api: Api<Deployment> = match namespace {
+            Some(ns) => Api::namespaced(self.inner.clone(), ns),
+            None => Api::all(self.inner.clone()),
+        };
 
-        let deploy_list =
-            api.list(&Default::default())
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })?;
+        let deploy_list = api.list(&Default::default()).await.map_err(api_error)?;
 
         Ok(deploy_list
             .items
@@ -260,7 +257,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_services(
         &self,
         namespace: Option<&str>,
@@ -270,12 +269,7 @@ impl KubeClient {
             Some(ns) => Api::namespaced(self.inner.clone(), ns),
             None => Api::all(self.inner.clone()),
         };
-        let list =
-            api.list(&Default::default())
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })?;
+        let list = api.list(&Default::default()).await.map_err(api_error)?;
         Ok(list.items.into_iter().filter_map(service_to_info).collect())
     }
 
@@ -283,7 +277,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_ingresses(
         &self,
         namespace: Option<&str>,
@@ -293,12 +289,7 @@ impl KubeClient {
             Some(ns) => Api::namespaced(self.inner.clone(), ns),
             None => Api::all(self.inner.clone()),
         };
-        let list =
-            api.list(&Default::default())
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })?;
+        let list = api.list(&Default::default()).await.map_err(api_error)?;
         Ok(list.items.into_iter().filter_map(ingress_to_info).collect())
     }
 
@@ -306,7 +297,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_configmaps(
         &self,
         namespace: Option<&str>,
@@ -316,12 +309,7 @@ impl KubeClient {
             Some(ns) => Api::namespaced(self.inner.clone(), ns),
             None => Api::all(self.inner.clone()),
         };
-        let list =
-            api.list(&Default::default())
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })?;
+        let list = api.list(&Default::default()).await.map_err(api_error)?;
         Ok(list
             .items
             .into_iter()
@@ -358,7 +346,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_helm_releases(
         &self,
         namespace: Option<&str>,
@@ -369,12 +359,7 @@ impl KubeClient {
             None => Api::all(self.inner.clone()),
         };
         let params = ListParams::default().labels("owner=helm");
-        let list = api
-            .list(&params)
-            .await
-            .map_err(|e| KubeconfigError::ClientError {
-                reason: e.to_string(),
-            })?;
+        let list = api.list(&params).await.map_err(api_error)?;
         let releases = list
             .items
             .iter()
@@ -476,16 +461,16 @@ impl KubeClient {
         self.inner
             .request::<serde_json::Value>(request)
             .await
-            .map_err(|e| KubeconfigError::ClientError {
-                reason: e.to_string(),
-            })
+            .map_err(api_error)
     }
 
     /// List jobs in `namespace`, or across all namespaces when `None`.
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_jobs(
         &self,
         namespace: Option<&str>,
@@ -495,12 +480,7 @@ impl KubeClient {
             Some(ns) => Api::namespaced(self.inner.clone(), ns),
             None => Api::all(self.inner.clone()),
         };
-        let list =
-            api.list(&Default::default())
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })?;
+        let list = api.list(&Default::default()).await.map_err(api_error)?;
         Ok(list.items.into_iter().filter_map(job_to_info).collect())
     }
 
@@ -508,7 +488,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_cronjobs(
         &self,
         namespace: Option<&str>,
@@ -518,12 +500,7 @@ impl KubeClient {
             Some(ns) => Api::namespaced(self.inner.clone(), ns),
             None => Api::all(self.inner.clone()),
         };
-        let list =
-            api.list(&Default::default())
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })?;
+        let list = api.list(&Default::default()).await.map_err(api_error)?;
         Ok(list.items.into_iter().filter_map(cronjob_to_info).collect())
     }
 
@@ -531,7 +508,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_statefulsets(
         &self,
         namespace: Option<&str>,
@@ -541,12 +520,7 @@ impl KubeClient {
             Some(ns) => Api::namespaced(self.inner.clone(), ns),
             None => Api::all(self.inner.clone()),
         };
-        let list =
-            api.list(&Default::default())
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })?;
+        let list = api.list(&Default::default()).await.map_err(api_error)?;
         Ok(list
             .items
             .into_iter()
@@ -559,7 +533,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_daemonsets(
         &self,
         namespace: Option<&str>,
@@ -569,11 +545,10 @@ impl KubeClient {
             Some(ns) => Api::namespaced(self.inner.clone(), ns),
             None => Api::all(self.inner.clone()),
         };
-        let list = api.list_metadata(&Default::default()).await.map_err(|e| {
-            KubeconfigError::ClientError {
-                reason: e.to_string(),
-            }
-        })?;
+        let list = api
+            .list_metadata(&Default::default())
+            .await
+            .map_err(api_error)?;
         Ok(list
             .items
             .into_iter()
@@ -590,7 +565,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_pvcs(
         &self,
         namespace: Option<&str>,
@@ -600,12 +577,7 @@ impl KubeClient {
             Some(ns) => Api::namespaced(self.inner.clone(), ns),
             None => Api::all(self.inner.clone()),
         };
-        let list =
-            api.list(&Default::default())
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })?;
+        let list = api.list(&Default::default()).await.map_err(api_error)?;
         Ok(list.items.into_iter().filter_map(pvc_to_info).collect())
     }
 
@@ -710,7 +682,9 @@ impl KubeClient {
     ///
     /// # Errors
     ///
-    /// Returns [`KubeconfigError::ClientError`] when the API call fails.
+    /// Returns [`KubeconfigError::Api`] when the API server refuses (a 403
+    /// keeps its code), or [`KubeconfigError::ClientError`] when it cannot be
+    /// reached or its answer read.
     pub async fn list_events(
         &self,
         namespace: Option<&str>,
@@ -720,14 +694,9 @@ impl KubeClient {
             Some(ns) => Api::namespaced(self.inner.clone(), ns),
             None => Api::all(self.inner.clone()),
         };
-        let list =
-            api.list(&Default::default())
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })?;
+        let list = api.list(&Default::default()).await.map_err(api_error)?;
         let mut events: Vec<EventInfo> = list.items.into_iter().map(event_to_info).collect();
-        events.sort_by(|a, b| b.last_timestamp.cmp(&a.last_timestamp));
+        sort_events(&mut events);
         Ok(events)
     }
 
@@ -920,6 +889,11 @@ pub(crate) fn to_clean_yaml<T: serde::Serialize>(obj: &T) -> Result<String, Kube
     serde_yaml::to_string(&value).map_err(|e| KubeconfigError::ClientError {
         reason: e.to_string(),
     })
+}
+
+/// The most recent event first, one without a time last.
+pub(crate) fn sort_events(events: &mut [EventInfo]) {
+    events.sort_by(|a, b| b.last_timestamp.cmp(&a.last_timestamp));
 }
 
 /// Convert a raw [`Event`] object into an [`EventInfo`].
@@ -1498,6 +1472,58 @@ users:
         assert!(matches!(err, KubeconfigError::ClientError { .. }));
         assert!(err.to_string().contains("not found"), "{err}");
         requests(client, server).await;
+    }
+
+    /// The text the window reads (`lib/overview-summary.ts`): the code of the
+    /// Status at its end tells a refusal from a cluster that does not answer.
+    #[tokio::test]
+    async fn a_refused_list_says_what_kube_says_with_the_status() {
+        let (client, _server) = mock_client(|_, _| {
+            (
+                StatusCode::FORBIDDEN,
+                serde_json::json!({
+                    "kind": "Status", "apiVersion": "v1", "status": "Failure",
+                    "message": "it is refused", "reason": "Forbidden", "code": 403,
+                }),
+            )
+        });
+        let table = crate::ResourceRef {
+            group: String::new(),
+            version: "v1".into(),
+            plural: "pods".into(),
+            namespaced: true,
+        };
+        let said = [
+            client.list_pods(None).await.map(drop),
+            client.list_services(None).await.map(drop),
+            client.list_ingresses(None).await.map(drop),
+            client.list_configmaps(None).await.map(drop),
+            client.list_events(None).await.map(drop),
+            client.list_helm_releases(None).await.map(drop),
+            client.list_pod_metrics(None).await.map(drop),
+            client.list_jobs(None).await.map(drop),
+            client.list_cronjobs(None).await.map(drop),
+            client.list_statefulsets(None).await.map(drop),
+            client.list_daemonsets(None).await.map(drop),
+            client.list_pvcs(None).await.map(drop),
+            client.list_table(&table, None).await.map(drop),
+        ]
+        .map(|result| result.expect_err("refused").to_string());
+        for text in said {
+            assert_eq!(
+                text,
+                "kubernetes client error: ApiError: it is refused: Forbidden (Status { status: Some(Failure), code: 403, message: \"it is refused\", metadata: None, reason: \"Forbidden\", details: None })"
+            );
+        }
+        // The Secrets' own text (#661): the message alone.
+        assert_eq!(
+            client
+                .list_secrets(None)
+                .await
+                .expect_err("refused")
+                .to_string(),
+            "kubernetes client error: it is refused"
+        );
     }
 
     #[tokio::test]

@@ -82,6 +82,21 @@ pub enum KubeconfigError {
     },
 }
 
+/// A failed API call as an error with kube's own text: the API server's
+/// refusal with its code, so a caller tells a 403 by the code and never by the
+/// text, and any other failure (transport, an unreadable answer) as a client
+/// error. Both are shown the same way.
+pub(crate) fn api_error(error: kube::Error) -> KubeconfigError {
+    let reason = error.to_string();
+    match error {
+        kube::Error::Api(status) => KubeconfigError::Api {
+            code: status.code,
+            reason,
+        },
+        _ => KubeconfigError::ClientError { reason },
+    }
+}
+
 /// Errors that can occur during context selection or switching operations.
 #[derive(Debug, Error)]
 pub enum ContextError {
