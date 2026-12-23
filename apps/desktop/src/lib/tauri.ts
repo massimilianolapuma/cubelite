@@ -687,6 +687,8 @@ export type HelmReleaseInfo = {
   chart: string | null;
   app_version: string | null;
   updated: string | null;
+  /** The release's data is over the size limit: its chart was not read. */
+  too_large: boolean;
 };
 
 export type PodMetricsInfo = {

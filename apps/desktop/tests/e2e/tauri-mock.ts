@@ -14,6 +14,7 @@ import type {
   DrainPod,
   FieldChange,
   Finding,
+  HelmReleaseInfo,
   NodeInfo,
   ResourceFacts,
   RevisionComparison,
@@ -672,6 +673,7 @@ export const CONFIGMAPS: ConfigMapInfo[] = [
 export const FIXTURES = {
   /** `list_configmaps` (#668); empty by default, see CONFIGMAPS. */
   configmaps: [] as ConfigMapInfo[],
+  helmReleases: [] as HelmReleaseInfo[],
   /** `read_configmap_value` answers from here; a missing text key is a vanished key. */
   configMapValues: CONFIGMAP_VALUES,
   /** `list_secrets` (#661); empty by default, see SECRETS. */
@@ -1450,12 +1452,13 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       }
       case "list_services":
       case "list_ingresses":
-      case "list_helm_releases":
       case "list_jobs":
       case "list_cronjobs":
       case "list_statefulsets":
       case "list_pvcs":
         return [];
+      case "list_helm_releases":
+        return fixtures.helmReleases.filter((r) => !args.namespace || r.namespace === args.namespace);
       case "list_secrets":
         return fixtures.secrets.filter((s) => !args.namespace || s.namespace === args.namespace);
       case "reveal_secret_value": {

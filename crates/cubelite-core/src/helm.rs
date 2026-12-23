@@ -5,13 +5,26 @@
 //! `data.release`: base64 text wrapping a gzip-compressed JSON document.
 //! [`parse_release_secret`] reads the cheap metadata from labels and
 //! decodes the payload for chart/app-version/updated details.
+//!
+//! Anyone who can write a Secret chooses that payload, and gzip makes a
+//! gigabyte of a Secret's 1 MiB: the document is read as a stream, up to
+//! [`MAX_RELEASE_BYTES`], and only the four texts shown are kept.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::fmt;
+use std::io::{self, BufReader, Read};
 
 use base64::Engine;
 use k8s_openapi::api::core::v1::Secret;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
+
+/// Most JSON read of one release. The largest releases that fit a Secret
+/// inflate to under 10 MiB.
+pub const MAX_RELEASE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Longest text kept of a release: a chart name, a version, a time.
+const MAX_TEXT_BYTES: usize = 1024;
 
 /// Lightweight representation of a Helm release (latest revision).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -30,18 +43,204 @@ pub struct HelmReleaseInfo {
     pub app_version: Option<String>,
     /// RFC 3339 last-deployed timestamp (falls back to secret creation).
     pub updated: Option<String>,
+    /// The release's data is over [`MAX_RELEASE_BYTES`]: its chart was not read.
+    #[serde(default)]
+    pub too_large: bool,
 }
 
-/// Decode the double-encoded Helm payload: base64 text → gzip → JSON.
-fn decode_release_payload(raw: &[u8]) -> Option<serde_json::Value> {
-    let compressed = base64::engine::general_purpose::STANDARD
-        .decode(raw.strip_suffix(b"\n").unwrap_or(raw))
-        .ok()?;
-    let mut json = String::new();
-    flate2::read::GzDecoder::new(compressed.as_slice())
-        .read_to_string(&mut json)
-        .ok()?;
-    serde_json::from_str(&json).ok()
+/// What a release's document says of itself, as far as the lists show it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ReleaseTexts {
+    chart_name: Option<String>,
+    chart_version: Option<String>,
+    app_version: Option<String>,
+    last_deployed: Option<String>,
+}
+
+/// The release's document is over the limit.
+#[derive(Debug, PartialEq, Eq)]
+struct TooLarge;
+
+/// A place in the release's document that leads to a text the lists show.
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    Root,
+    Chart,
+    Metadata,
+    Info,
+    ChartName,
+    ChartVersion,
+    AppVersion,
+    LastDeployed,
+}
+
+impl Place {
+    fn child(self, key: &str) -> Option<Place> {
+        match (self, key) {
+            (Place::Root, "chart") => Some(Place::Chart),
+            (Place::Root, "info") => Some(Place::Info),
+            (Place::Chart, "metadata") => Some(Place::Metadata),
+            (Place::Metadata, "name") => Some(Place::ChartName),
+            (Place::Metadata, "version") => Some(Place::ChartVersion),
+            (Place::Metadata, "appVersion") => Some(Place::AppVersion),
+            (Place::Info, "last_deployed") => Some(Place::LastDeployed),
+            _ => None,
+        }
+    }
+}
+
+/// Reads the value at `place` into `texts`. Whatever else is there, a value
+/// of another type included, is read past and not kept.
+struct ReadInto<'a> {
+    place: Place,
+    texts: &'a mut ReleaseTexts,
+}
+
+impl<'de> DeserializeSeed<'de> for ReadInto<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ReadInto<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(child) = map.next_key_seed(ChildOf(self.place))? {
+            match child {
+                Some(place) => map.next_value_seed(ReadInto {
+                    place,
+                    texts: &mut *self.texts,
+                })?,
+                None => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<(), E> {
+        let slot = match self.place {
+            Place::ChartName => &mut self.texts.chart_name,
+            Place::ChartVersion => &mut self.texts.chart_version,
+            Place::AppVersion => &mut self.texts.app_version,
+            Place::LastDeployed => &mut self.texts.last_deployed,
+            Place::Root | Place::Chart | Place::Metadata | Place::Info => return Ok(()),
+        };
+        *slot = (text.len() <= MAX_TEXT_BYTES).then(|| text.to_string());
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+}
+
+/// Reads an object's key as the place it leads to, without keeping the key.
+struct ChildOf(Place);
+
+impl<'de> DeserializeSeed<'de> for ChildOf {
+    type Value = Option<Place>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for ChildOf {
+    type Value = Option<Place>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a key")
+    }
+
+    fn visit_str<E>(self, key: &str) -> Result<Self::Value, E> {
+        Ok(self.0.child(key))
+    }
+}
+
+/// Gives at most `left` bytes of `inner`, then fails; `over` says that this,
+/// and not the end of the data, is why it stopped.
+struct Capped<R> {
+    inner: R,
+    left: u64,
+    over: bool,
+}
+
+impl<R: Read> Read for Capped<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left == 0 {
+            // Asked again after the failure, the answer stays the same.
+            self.over = self.over || self.inner.read(&mut [0])? > 0;
+            return if self.over {
+                Err(io::Error::other("over the limit"))
+            } else {
+                Ok(0)
+            };
+        }
+        let most = usize::try_from(self.left).map_or(buf.len(), |left| left.min(buf.len()));
+        let read = self.inner.read(&mut buf[..most])?;
+        self.left -= read as u64;
+        Ok(read)
+    }
+}
+
+/// Decode the double-encoded Helm payload (base64 text → gzip → JSON),
+/// reading at most `cap` bytes of JSON. A payload that cannot be read gives
+/// the texts found before the fault.
+fn decode_release_payload(raw: &[u8], cap: u64) -> Result<ReleaseTexts, TooLarge> {
+    let mut texts = ReleaseTexts::default();
+    let Ok(compressed) =
+        base64::engine::general_purpose::STANDARD.decode(raw.strip_suffix(b"\n").unwrap_or(raw))
+    else {
+        return Ok(texts);
+    };
+    let mut json = Capped {
+        inner: flate2::read::GzDecoder::new(compressed.as_slice()),
+        left: cap,
+        over: false,
+    };
+    let root = ReadInto {
+        place: Place::Root,
+        texts: &mut texts,
+    };
+    // A fault is not an error of the list: the row shows what its labels say.
+    let _ = root.deserialize(&mut serde_json::Deserializer::from_reader(BufReader::new(
+        &mut json,
+    )));
+    if json.over {
+        Err(TooLarge)
+    } else {
+        Ok(texts)
+    }
 }
 
 /// Parse a Helm release secret into a [`HelmReleaseInfo`].
@@ -52,34 +251,24 @@ pub fn parse_release_secret(secret: &Secret) -> Option<HelmReleaseInfo> {
     let labels: &BTreeMap<String, String> = secret.metadata.labels.as_ref()?;
     let name = labels.get("name")?.clone();
     let namespace = secret.metadata.namespace.clone().unwrap_or_default();
-    let revision = labels
-        .get("version")
-        .and_then(|v| v.parse::<i32>().ok())
-        .unwrap_or(0);
+    let revision = revision_of(secret);
     let status = labels.get("status").cloned();
 
-    let payload = secret
+    let read = secret
         .data
         .as_ref()
         .and_then(|d| d.get("release"))
-        .and_then(|bs| decode_release_payload(&bs.0));
+        .map(|bs| decode_release_payload(&bs.0, MAX_RELEASE_BYTES))
+        .unwrap_or_else(|| Ok(ReleaseTexts::default()));
+    let too_large = read.is_err();
+    let texts = read.unwrap_or_default();
 
-    let (chart, app_version, updated) = match &payload {
-        Some(doc) => {
-            let meta = &doc["chart"]["metadata"];
-            let chart = match (meta["name"].as_str(), meta["version"].as_str()) {
-                (Some(n), Some(v)) => Some(format!("{n}-{v}")),
-                (Some(n), None) => Some(n.to_string()),
-                _ => None,
-            };
-            let app_version = meta["appVersion"].as_str().map(str::to_string);
-            let updated = doc["info"]["last_deployed"].as_str().map(str::to_string);
-            (chart, app_version, updated)
-        }
-        None => (None, None, None),
+    let chart = match (texts.chart_name, texts.chart_version) {
+        (Some(n), Some(v)) => Some(format!("{n}-{v}")),
+        (name, _) => name,
     };
 
-    let updated = updated.or_else(|| {
+    let updated = texts.last_deployed.or_else(|| {
         secret
             .metadata
             .creation_timestamp
@@ -93,24 +282,42 @@ pub fn parse_release_secret(secret: &Secret) -> Option<HelmReleaseInfo> {
         revision,
         status,
         chart,
-        app_version,
+        app_version: texts.app_version,
         updated,
+        too_large,
     })
 }
 
-/// Keep only the latest revision per (namespace, release name), sorted by name.
-pub fn latest_releases(mut releases: Vec<HelmReleaseInfo>) -> Vec<HelmReleaseInfo> {
-    let mut latest: BTreeMap<(String, String), HelmReleaseInfo> = BTreeMap::new();
-    for release in releases.drain(..) {
-        let key = (release.namespace.clone(), release.name.clone());
-        match latest.get(&key) {
-            Some(existing) if existing.revision >= release.revision => {}
+/// The releases of `secrets`, latest revision each, sorted by namespace and
+/// name. The revision is a label, so only the payloads shown are decoded.
+pub fn latest_releases<'a>(secrets: impl IntoIterator<Item = &'a Secret>) -> Vec<HelmReleaseInfo> {
+    let mut latest: BTreeMap<(&str, &str), (i32, &Secret)> = BTreeMap::new();
+    for secret in secrets {
+        let Some(name) = secret.metadata.labels.as_ref().and_then(|l| l.get("name")) else {
+            continue;
+        };
+        let namespace = secret.metadata.namespace.as_deref().unwrap_or_default();
+        let revision = revision_of(secret);
+        match latest.get(&(namespace, name.as_str())) {
+            Some((newest, _)) if *newest >= revision => {}
             _ => {
-                latest.insert(key, release);
+                latest.insert((namespace, name), (revision, secret));
             }
         }
     }
-    latest.into_values().collect()
+    latest
+        .into_values()
+        .filter_map(|(_, secret)| parse_release_secret(secret))
+        .collect()
+}
+
+/// The revision a release Secret's `version` label gives, 0 without one.
+fn revision_of(secret: &Secret) -> i32 {
+    let labels = secret.metadata.labels.as_ref();
+    labels
+        .and_then(|l| l.get("version"))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -183,15 +390,75 @@ mod tests {
 
     #[test]
     fn latest_releases_keeps_max_revision_per_release() {
-        let mk = |name: &str, rev: i32| HelmReleaseInfo {
-            name: name.to_string(),
-            namespace: "default".to_string(),
-            revision: rev,
-            ..Default::default()
+        let secrets = [("web", "1"), ("web", "10"), ("db", "2"), ("web", "9")]
+            .map(|(name, revision)| helm_secret(name, revision, "deployed", None));
+        let out = latest_releases(&secrets);
+        let shown: Vec<_> = out.iter().map(|r| (r.name.as_str(), r.revision)).collect();
+        assert_eq!(shown, [("db", 2), ("web", 10)]);
+    }
+
+    /// The payload of a release Secret whose JSON is `json`.
+    fn payload(json: &str) -> Vec<u8> {
+        let secret = helm_secret("web", "1", "deployed", Some(json));
+        secret.data.expect("data")["release"].0.clone()
+    }
+
+    #[test]
+    fn a_field_of_another_type_loses_only_itself() {
+        let texts = |json: &str| decode_release_payload(&payload(json), 4096).expect("small");
+        for odd in ["7", "-7", "1.5", "true", "null", "[[1],{}]", r#"{"a":[1]}"#] {
+            let read = texts(&format!(
+                r#"{{"info":{{"last_deployed":"then"}},
+                    "chart":{{"metadata":{{"appVersion":{odd},"name":"nginx","version":"1.0.0"}}}}}}"#
+            ));
+            assert_eq!(read.app_version, None, "{odd}");
+            assert_eq!(read.chart_name.as_deref(), Some("nginx"), "{odd}");
+            assert_eq!(read.chart_version.as_deref(), Some("1.0.0"), "{odd}");
+            assert_eq!(read.last_deployed.as_deref(), Some("then"), "{odd}");
+            // A whole branch of another type.
+            let read = texts(&format!(
+                r#"{{"chart":{odd},"info":{{"last_deployed":"then"}}}}"#
+            ));
+            assert_eq!(read.last_deployed.as_deref(), Some("then"), "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_text_over_1_kib_is_dropped() {
+        let read = |len: usize| {
+            let json = format!(
+                r#"{{"chart":{{"metadata":{{"name":"{}","version":"1.0.0"}}}}}}"#,
+                "n".repeat(len)
+            );
+            decode_release_payload(&payload(&json), 4096).expect("small")
         };
-        let out = latest_releases(vec![mk("web", 1), mk("web", 3), mk("db", 2), mk("web", 2)]);
-        assert_eq!(out.len(), 2);
-        let web = out.iter().find(|r| r.name == "web").expect("web");
-        assert_eq!(web.revision, 3);
+        assert_eq!(read(1024).chart_name.map(|n| n.len()), Some(1024));
+        assert_eq!(read(1025).chart_name, None);
+        assert_eq!(read(1025).chart_version.as_deref(), Some("1.0.0"));
+    }
+
+    #[test]
+    fn the_limit_is_on_the_inflated_document() {
+        let json = r#"{"chart":{"metadata":{"name":"nginx"}},"pad":"aaaaaaaaaaaaaaaaaaaa"}"#;
+        let len = json.len() as u64;
+        let whole = decode_release_payload(&payload(json), len).expect("exactly the limit");
+        assert_eq!(whole.chart_name.as_deref(), Some("nginx"));
+        assert_eq!(
+            decode_release_payload(&payload(json), len - 1),
+            Err(TooLarge)
+        );
+    }
+
+    #[test]
+    fn nesting_costs_no_stack() {
+        let deep = format!(
+            r#"{{"pad":{}{}}}"#,
+            "[".repeat(200_000),
+            "]".repeat(200_000)
+        );
+        assert_eq!(
+            decode_release_payload(&payload(&deep), MAX_RELEASE_BYTES),
+            Ok(ReleaseTexts::default())
+        );
     }
 }

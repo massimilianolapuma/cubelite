@@ -243,6 +243,16 @@ describe("HelmView", () => {
     expect(screen.getByText("nginx-15.1.2")).toBeInTheDocument();
   });
 
+  it("says why a release over the size limit has no chart", async () => {
+    const { default: HelmView } = await import("./HelmView.svelte");
+    const release = (name: string, too_large: boolean) => ({ name, namespace: "default", revision: 1, status: "deployed", chart: null, app_version: null, updated: null, too_large });
+    await renderList(HelmView, "listHelmReleases", [release("huge", true), release("odd", false)]);
+    const cell = screen.getByText("too large to read");
+    expect(cell).toHaveAttribute("title", "This release holds over 64 MiB of data, so CubeLite did not read its chart.");
+    expect(cell.closest('[role="button"]') ?? cell.parentElement).toHaveTextContent("huge");
+    expect(screen.getAllByText("too large to read")).toHaveLength(1);
+  });
+
   it("offers a status chip per state present, worst first", async () => {
     const { default: HelmView } = await import("./HelmView.svelte");
     const release = (name: string, status: string) => ({ name, namespace: "default", revision: 1, status, chart: null, app_version: null, updated: null });
