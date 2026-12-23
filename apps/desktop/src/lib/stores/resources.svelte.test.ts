@@ -848,6 +848,19 @@ describe("several namespaces (#704)", () => {
     expect(resources.listUncounted("deployments")).toBe(false);
   });
 
+  it("a list read as empty stays read when a refresh fails", async () => {
+    app.namespaces = null;
+    await resources.load();
+    vi.mocked(listEvents).mockRejectedValueOnce(new Error("timeout"));
+    await resources.load();
+    expect(resources.listError("events")).toBe("timeout");
+    expect(resources.listUncounted("events")).toBe(false);
+    resources.clear();
+    vi.mocked(listEvents).mockRejectedValueOnce(new Error("timeout"));
+    await resources.load();
+    expect(resources.listUncounted("events")).toBe(true);
+  });
+
   it("the pods of a namespace that did not answer have no number, or the one of the last look at all", async () => {
     vi.mocked(listPods).mockResolvedValueOnce(scoped([], [refused("default"), failed("payments")]));
     await resources.load();
@@ -946,6 +959,20 @@ describe("several namespaces (#704)", () => {
       expect(resources.deployments.map((d) => d.name)).toEqual(["web"]);
       expect(resources.listMissing("deployments")).toEqual([refused("payments")]);
       expect(resources.listError("deployments")).toBeNull();
+    });
+
+    it("read per namespace, then a refresh that does not answer: the figures stay, and who they lack", async () => {
+      vi.mocked(listDeployments)
+        .mockRejectedValueOnce(new Error("deployments.apps is forbidden"))
+        .mockResolvedValueOnce(scoped([deployment("web", "default")], [refused("payments")]));
+      await resources.load();
+      vi.mocked(listDeployments).mockRejectedValueOnce(new Error("timeout"));
+      await resources.load();
+      expect(resources.deployments.map((d) => d.name)).toEqual(["web"]);
+      expect(resources.listUncounted("deployments")).toBe(false);
+      expect(resources.figuresLack("deployments")).toEqual([refused("payments")]);
+      // The list itself shows its error, not rows.
+      expect(resources.listMissing("deployments")).toEqual([]);
     });
 
     it("refused in every namespace: refused", async () => {

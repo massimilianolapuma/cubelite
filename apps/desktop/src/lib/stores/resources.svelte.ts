@@ -192,7 +192,7 @@ class ResourcesStore {
     events: NO_GAPS,
   });
   /** What the rows of each were read for: after a failed load they are an earlier one's. */
-  #held: Record<MainList, HeldFor> = { pods: NOTHING_HELD, deployments: NOTHING_HELD, events: NOTHING_HELD };
+  #held = $state.raw<Record<MainList, HeldFor>>({ pods: NOTHING_HELD, deployments: NOTHING_HELD, events: NOTHING_HELD });
   /**
    * Key of the namespaces pods, deployments and events were last loaded for;
    * undefined until the first load of the active cluster.
@@ -282,9 +282,9 @@ class ResourcesStore {
       // one of other namespaces: it would fill what counts the rows.
       if (!current()) return true;
       const now = {
-        pods: kept(this.pods, this.#held.pods, pods),
-        deployments: kept(this.deployments, this.#held.deployments, deployments),
-        events: kept(this.events, this.#held.events, events),
+        pods: kept(this.pods, this.#held.pods, selected, pods),
+        deployments: kept(this.deployments, this.#held.deployments, selected, deployments),
+        events: kept(this.events, this.#held.events, selected, events),
       };
       this.pods = now.pods.rows;
       this.deployments = now.deployments.rows;
@@ -497,10 +497,19 @@ class ResourcesStore {
 
   /**
    * Nobody counted this main list, for the current namespaces: its load failed
-   * and it holds no rows of an earlier one. Its figures are unknown, not zero.
+   * and nothing of an earlier one is held (one that found none is). Its figures
+   * are unknown, not zero.
    */
   listUncounted(list: MainList): boolean {
-    return this.listFailure(list) !== null && this[list].length === 0;
+    return this.listFailure(list) !== null && this.#held[list] === NOTHING_HELD;
+  }
+
+  /**
+   * The namespaces the figures of a main list leave out, for the current ones:
+   * of the last load, or after a failed one of the load they are from.
+   */
+  figuresLack(list: MainList): readonly NamespaceFailure[] {
+    return this.listFailure(list) === null ? this.listMissing(list) : this.#held[list].without;
   }
 
   /** The app fell back to a namespace (#764) whose pods are refused too: another one is to be chosen. */

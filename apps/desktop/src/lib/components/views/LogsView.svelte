@@ -64,8 +64,9 @@
 		});
 		void retries;
 		// Asked again for the same: what is there stays until the answer.
-		if (daemonsetsFor !== `${cluster}/${key}`) {
-			daemonsetsFor = `${cluster}/${key}`;
+		const shownFor = JSON.stringify([app.kubeconfigPath, cluster, key]);
+		if (daemonsetsFor !== shownFor) {
+			daemonsetsFor = shownFor;
 			daemonsets = [];
 			daemonsetsMissing = [];
 		}
@@ -295,7 +296,7 @@
 								: 'No lines match the filter.'}
 					{:else if resources.listRefused('pods')}
 						{forbiddenTitle('pods', app.namespaces)}
-					{:else if several && resources.listUncounted('pods')}
+					{:else if several && resources.listError('pods') !== null && resources.pods.length === 0}
 						Could not load pods: {resources.listError('pods')}
 					{:else}
 						{logs.lines.length === 0 ? 'Waiting for log lines…' : 'No lines match the filter.'}

@@ -18,7 +18,7 @@ export interface ListFailure {
 
 export interface WholeFailure extends ListFailure {
   /** Of a set, the namespaces whose rows are not the user's to see. */
-  refusedIn: readonly string[];
+  refused: readonly NamespaceFailure[];
 }
 
 export type ScopedAnswer<T> = {
@@ -37,15 +37,15 @@ export function settle<T>(asked: NamespaceSelection, result: PromiseSettledResul
   if (result.status === "rejected") {
     // All namespaces, or a call that never got to ask: only the text says why.
     const message = errorMessage(result.reason);
-    const failure = { message, forbidden: isForbiddenError(message), refusedIn: [] };
+    const failure = { message, forbidden: isForbiddenError(message), refused: [] };
     return { asked, items: null, missing: [], failure, answered: isRefusal(message) };
   }
   const { items, failed } = result.value;
   if (asked === null || failed.length < asked.length) return { asked, items, missing: failed, failure: null, answered: true };
-  const refusedIn = failed.filter((f) => f.forbidden).map((f) => f.namespace);
+  const refused = failed.filter((f) => f.forbidden);
   const other = failed.find((f) => !f.forbidden);
-  const failure = { message: (other ?? failed[0]).message, forbidden: other === undefined, refusedIn };
-  return { asked, items: null, missing: [], failure, answered: refusedIn.length > 0 };
+  const failure = { message: (other ?? failed[0]).message, forbidden: other === undefined, refused };
+  return { asked, items: null, missing: [], failure, answered: refused.length > 0 };
 }
 
 /** Asks a list command for `asked` and reads its answer, however it ends. Never rejects. */
@@ -54,11 +54,12 @@ export async function ask<T>(asked: NamespaceSelection, call: () => Promise<Scop
   return settle(asked, result);
 }
 
-/** What the rows a list holds were read for. */
+/** What the rows a list holds were read for; no rows there is a reading too. */
 export interface HeldFor {
+  /** The selection. */
   of: NamespaceSelection;
-  /** The namespaces of it that did not answer then. */
-  without: readonly string[];
+  /** The namespaces of it the rows lack: they did not answer, or refused since. */
+  without: readonly NamespaceFailure[];
 }
 
 /** No rows held: none was read, or they were dropped. */
@@ -67,22 +68,31 @@ export const NOTHING_HELD: HeldFor = { of: [], without: [] };
 /**
  * The rows a list holds after `answer`, and what for. Those it got; none when
  * it was refused (they would be another namespace's, or no longer the user's to
- * see); else those of the last good load, under the error, when that load read
- * all that is asked now: the rows of one namespace are not those of all.
+ * see); else those of the last good load, under the error, when that load was
+ * for all that is selected now: the rows of one namespace are not those of all.
+ * `selected` is what the list is for: all namespaces may be asked one by one.
  */
 export function kept<T extends { namespace: string }>(
   previous: T[],
   held: HeldFor,
+  selected: NamespaceSelection,
   answer: ScopedAnswer<T>,
 ): { rows: T[]; held: HeldFor } {
-  const { asked, items, missing, failure } = answer;
-  if (failure === null) return { rows: items, held: { of: asked, without: missing.map((m) => m.namespace) } };
+  const { items, missing, failure } = answer;
+  if (failure === null) return { rows: items, held: { of: selected, without: missing } };
   const none = { rows: [], held: NOTHING_HELD };
   if (failure.forbidden && answer.answered) return none;
-  if (asked === null) return held.of === null ? { rows: previous, held } : none;
-  const readable = asked.filter((ns) => !failure.refusedIn.includes(ns));
-  if (!readable.every((ns) => includes(held.of, ns) && !held.without.includes(ns))) return none;
-  return { rows: previous.filter((row) => readable.includes(row.namespace)), held: { of: readable, without: [] } };
+  const covered = selected === null ? held.of === null : selected.every((ns) => includes(held.of, ns));
+  if (!covered) return none;
+  const isRefused = (ns: string) => failure.refused.some((f) => f.namespace === ns);
+  const without = [
+    ...held.without.filter((f) => includes(selected, f.namespace) && !isRefused(f.namespace)),
+    ...failure.refused,
+  ];
+  // Nothing of what is selected was ever read.
+  if (selected?.every((ns) => without.some((f) => f.namespace === ns))) return none;
+  const rows = previous.filter((row) => includes(selected, row.namespace) && !isRefused(row.namespace));
+  return { rows, held: { of: selected, without } };
 }
 
 /** `names` in parts of at most `size`. */

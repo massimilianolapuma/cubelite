@@ -290,6 +290,23 @@ describe("the Overview", () => {
     expect(words()).toBe("Not up to date: pods.");
   });
 
+  it("figures kept from before a failed refresh say so, and what they left out still", async () => {
+    app.view = "overview";
+    perNamespace([deployment("web", "team-0")], [refused("team-1")]);
+    await resources.load();
+    render(OverviewView);
+    await waitFor(() => expect(resources.kindLoaded("services")).toBe(true));
+    vi.mocked(listDeployments).mockRejectedValue(new Error("timeout"));
+    vi.mocked(listEvents).mockRejectedValue(new Error("timeout"));
+    await resources.load();
+    await waitFor(() =>
+      expect(words()).toBe("Not up to date: deployments and events. Not counted: deployments in team-1 (not allowed)."),
+    );
+    expect(tile("Deploys healthy")).toHaveTextContent("1/1");
+    // None, as far as was read: not unknown.
+    expect(tile("Warnings")).toHaveTextContent("0");
+  });
+
   it("names opened stay open, with the focus, while the namespaces that do not answer change", async () => {
     app.view = "overview";
     perNamespace([], NAMES.slice(3).map(refused));

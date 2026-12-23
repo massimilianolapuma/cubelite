@@ -87,9 +87,9 @@
 			}))
 		),
 		...notCounted([
-			...MAIN.filter((list) => resources.listError(list) === null).map((list) => ({
+			...MAIN.filter((list) => !resources.listUncounted(list)).map((list) => ({
 				plural: list,
-				missing: resources.listMissing(list)
+				missing: resources.figuresLack(list)
 			})),
 			...OVERVIEW_KINDS.filter((kind) => kind !== 'nodes' && resources.kindLoaded(kind)).map((kind) => ({
 				plural: PLURALS[kind] ?? kind,

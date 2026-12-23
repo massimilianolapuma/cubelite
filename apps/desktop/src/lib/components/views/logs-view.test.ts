@@ -156,13 +156,26 @@ describe("LogsView, namespaces that did not answer (#704)", () => {
     expect(words()).toBe("Not shown: pods in b. You are not allowed to list them.");
   });
 
-  it("all of a set, for mixed reasons: the failure, not a wait for lines", async () => {
+  it("all of a set, for mixed reasons: the failure, not a wait for lines, after a load that found no pods too", async () => {
+    await resources.load();
     vi.mocked(listPods).mockResolvedValue(scoped([], [refused("a"), refused("b"), failed("c")]));
     vi.mocked(listDaemonSets).mockResolvedValue(scoped([], [refused("a"), refused("b"), failed("c")]));
     await resources.load();
     render(LogsView);
     await new Promise((r) => setTimeout(r));
     expect(screen.getByText("Could not load pods: connection reset")).toBeInTheDocument();
+    expect(line()).toBeNull();
+  });
+
+  it("DaemonSets of another kubeconfig are gone, with a context of the same name", async () => {
+    vi.mocked(listDaemonSets).mockResolvedValue(scoped([{ name: "fluentd", namespace: "c" } as WorkloadRef], [failed("b")]));
+    render(LogsView);
+    expect(await screen.findByRole("option", { name: "DaemonSet c/fluentd" })).toBeInTheDocument();
+    vi.mocked(listDaemonSets).mockRejectedValue(new Error("no client"));
+    app.kubeconfigPath = "/other";
+    await vi.waitFor(() => expect(listDaemonSets).toHaveBeenLastCalledWith("/other", expect.anything(), "prod"));
+    await new Promise((r) => setTimeout(r));
+    expect(screen.queryByRole("option", { name: "DaemonSet c/fluentd" })).toBeNull();
     expect(line()).toBeNull();
   });
 
