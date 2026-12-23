@@ -40,7 +40,6 @@ const pod = (namespace: string, name: string) => ({ namespace, name, phase: "Run
 beforeEach(() => {
   installLocalStorageMock();
   namespaceMemory.turnOff();
-  app.leftOut = [];
   resources.clear();
   namespaceAccess.reset();
   app.kubeconfigPath = "/kc";
@@ -575,7 +574,7 @@ describe("the remembered namespaces that are gone (#704)", () => {
   const line = () => document.querySelector("[data-left-out]");
 
   it("one line says which, above the list, and the field is described by it", async () => {
-    app.leftOut = ["shop-old"];
+    namespaceAccess.addLeftOut("prod", ["shop-old"]);
     await open(["shop-api"]);
     expect(line()).toHaveTextContent("shop-old is no longer on this cluster, so it was left out.");
     expect(line()!.querySelector('svg[data-glyph="warn"]')).not.toBeNull();
@@ -604,11 +603,11 @@ describe("the remembered namespaces that are gone (#704)", () => {
     await press("Escape");
     await closed();
     expect(told()).toHaveLength(0);
-    expect(app.leftOut).toEqual(["shop-old"]);
+    expect(namespaceAccess.leftOutOn("prod")).toEqual(["shop-old"]);
   });
 
   it("stays after a choice and at the next visit", async () => {
-    app.leftOut = ["shop-old"];
+    namespaceAccess.addLeftOut("prod", ["shop-old"]);
     await open(["shop-api"]);
     await fireEvent.click(box("payments"));
     expect(line()).toBeInTheDocument();
@@ -618,21 +617,105 @@ describe("the remembered namespaces that are gone (#704)", () => {
     expect(line()).toHaveTextContent("shop-old");
   });
 
-  it("of many it names three, and has them all in its tooltip", async () => {
-    app.leftOut = Array.from({ length: 30 }, (_, i) => `old-${i + 10}`);
+  it("of many it names three; the tooltip and a screen reader have them all", async () => {
+    namespaceAccess.addLeftOut("prod", Array.from({ length: 30 }, (_, i) => `old-${i + 10}`));
     await open();
-    expect(line()).toHaveTextContent("old-10, old-11, old-12 and 27 more are no longer on this cluster, so they were left out.");
-    expect(line()!.closest("[title]")).toHaveAttribute("title", expect.stringContaining("old-38 and old-39"));
+    const [seen, heard] = [line()!.querySelector("[data-seen]"), line()!.querySelector(".sr-only")];
+    expect(seen).toHaveTextContent("old-10, old-11, old-12 and 27 more are no longer on this cluster, so they were left out.");
+    // Said once: the short one is for the eye.
+    expect(seen).toHaveAttribute("aria-hidden", "true");
+    expect(heard).toHaveTextContent(/^old-10, old-11, old-12, old-13, .*, old-38 and old-39 are no longer on this cluster, so they were left out\.$/);
+    expect(field()).toHaveAccessibleDescription(expect.stringContaining("old-38 and old-39 are no longer"));
+    expect(line()).toHaveAttribute("title", expect.stringContaining("old-38 and old-39"));
   });
 
   it("does not say it of one that is back, or that the user has checked again", async () => {
-    app.leftOut = ["shop-new", "shop-old"];
+    namespaceAccess.addLeftOut("prod", ["shop-new", "shop-old"]);
     await open(["shop-old"]);
     expect(line()).toHaveTextContent("shop-new is no longer on this cluster");
     resources.namespaces = named([...NAMES, "shop-new"]);
     flushSync();
     expect(line()).toBeNull();
     expect(field()).toHaveAccessibleDescription(/^Enter shows only/);
+  });
+});
+
+describe("a remembered namespace found gone while the menu is open (#704)", () => {
+  /** The menu open on `remembered`, before the cluster has said what it still has; the answer to give it. */
+  async function openBeforeAnswer(remembered: string[]) {
+    namespaceMemory.turnOn();
+    namespaceMemory.store("prod", remembered);
+    app.openNamespaces("default");
+    let answer = () => {};
+    vi.mocked(listPods).mockImplementationOnce(() => new Promise((done) => (answer = () => done({ items: [], failed: [] }))));
+    const loading = resources.load();
+    render(NamespaceDropdown);
+    await fireEvent.click(chip());
+    await screen.findByRole("combobox");
+    return async () => {
+      answer();
+      await loading;
+      flushSync();
+    };
+  }
+  const shut = async () => {
+    await press("Escape");
+    await closed();
+  };
+
+  it("goes from what is checked: closing does not select it again, nor remember it", async () => {
+    const answer = await openBeforeAnswer(["shop-api", "shop-old"]);
+    await fireEvent.click(box("payments"));
+    await answer();
+    expect(chip()).toHaveAccessibleName("Namespaces: payments and shop-api");
+    await shut();
+    expect(app.namespaces).toEqual(["payments", "shop-api"]);
+    expect(namespaceMemory.recall("prod")).toEqual(["payments", "shop-api"]);
+  });
+
+  it("stays if the user ticked it in this visit", async () => {
+    const answer = await openBeforeAnswer(["shop-api", "shop-old"]);
+    await fireEvent.click(box(/shop-old/));
+    await fireEvent.click(box(/shop-old/));
+    await fireEvent.click(box("payments"));
+    await answer();
+    await shut();
+    expect(app.namespaces).toEqual(["payments", "shop-api", "shop-old"]);
+  });
+
+  it("was all that was left checked: what the app shows stays, not all namespaces", async () => {
+    const answer = await openBeforeAnswer(["shop-api", "shop-old"]);
+    await fireEvent.click(box("shop-api"));
+    await answer();
+    expect(chip()).toHaveAccessibleName("Namespace: shop-api");
+    await shut();
+    expect(app.namespaces).toEqual(["shop-api"]);
+    expect(namespaceMemory.recall("prod")).toEqual(["shop-api"]);
+  });
+
+  it("was all that was remembered: only what the user checked", async () => {
+    const answer = await openBeforeAnswer(["shop-old"]);
+    await fireEvent.click(box("payments"));
+    await answer();
+    await shut();
+    expect(app.namespaces).toEqual(["payments"]);
+  });
+
+  it("all namespaces chosen meanwhile stays the choice", async () => {
+    const answer = await openBeforeAnswer(["shop-api", "shop-old"]);
+    await press("Home");
+    await press(" ");
+    await answer();
+    await shut();
+    expect(app.namespaces).toBeNull();
+  });
+
+  it("one checked again on an earlier visit is not taken away", async () => {
+    namespaceAccess.addLeftOut("prod", ["shop-old"]);
+    await open(["shop-old"]);
+    await fireEvent.click(box("payments"));
+    await shut();
+    expect(app.namespaces).toEqual(["payments", "shop-old"]);
   });
 });
 

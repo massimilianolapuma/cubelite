@@ -93,7 +93,7 @@
 	 * Remembered for this cluster and left out when it opened (#704 §5.6): said for
 	 * the rest of the session, but not of one that is back or checked again.
 	 */
-	const leftOut = $derived(app.leftOut.filter((name) => !onCluster.has(name) && !pending?.includes(name)));
+	const leftOut = $derived(namespaceAccess.leftOutOn(cluster).filter((name) => !onCluster.has(name) && !pending?.includes(name)));
 
 	const names = $derived(
 		visit.typed
@@ -405,9 +405,12 @@
 			{@render line(`You are not allowed to list namespaces on ${cluster}. Type the ones you can use.`, id('note'))}
 		{/if}
 		{#if leftOut.length > 0}
-			<!-- The tooltip has every name: of many, the line says three. -->
-			<div class={WIDE} title={joined(leftOut, 'and')} data-left-out>
-				{@render line(leftOutText(leftOut), id('left-out'))}
+			<!-- Of many, the line says three: the tooltip has every name, and so does what a
+			     screen reader hears with the field. Not names to open, as in NotShownLine:
+			     Tab leaves the menu, so no key would reach the button. -->
+			<div class="relative {WIDE}" title={joined(leftOut, 'and')} data-left-out>
+				<div aria-hidden="true" data-seen>{@render line(leftOutText(leftOut))}</div>
+				<p id={id('left-out')} class="sr-only">{leftOutText(leftOut, undefined, true)}</p>
 			</div>
 		{/if}
 		{#if invalid}

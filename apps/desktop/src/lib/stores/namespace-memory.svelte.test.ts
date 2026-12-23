@@ -134,6 +134,8 @@ function remember(entries: Record<string, NamespaceSelection>) {
   namespaceMemory.turnOn();
   for (const [context, selected] of Object.entries(entries)) namespaceMemory.store(context, selected);
 }
+/** The names the active cluster's menu says were left out. */
+const leftOut = () => (app.activeCluster === null ? [] : namespaceAccess.leftOutOn(app.activeCluster));
 const toastTexts = () => toasts.items.map((t) => t.message);
 const podCalls = (cluster: string) =>
   vi
@@ -226,7 +228,7 @@ describe("what is saved", () => {
     expect(next.count).toBe(3);
     expect(next.recall("constructor")).toEqual(["constructor"]);
     expect(next.recall("__proto__")).toEqual(["proto"]);
-    next.leaveOut("__proto__", null);
+    next.leaveOut("__proto__", ["proto"]);
     expect([next.recall("__proto__"), next.count]).toEqual([undefined, 2]);
   });
 
@@ -235,7 +237,7 @@ describe("what is saved", () => {
     namespaceMemory.turnOff();
     expect(window.localStorage.getItem(MAP)).toBeNull();
     namespaceMemory.store("prod", ["b"]);
-    namespaceMemory.leaveOut("prod", ["b"]);
+    namespaceMemory.leaveOut("prod", ["a"]);
     expect(window.localStorage.getItem(MAP)).toBeNull();
     // Left there by hand: off is off.
     window.localStorage.setItem(MAP, JSON.stringify({ prod: names(["a"]) }));
@@ -249,7 +251,7 @@ describe("what is saved", () => {
     expect([namespaceMemory.on, namespaceMemory.count]).toEqual([true, 0]);
     expect(saved()).toBeNull();
     // What a restore finds gone does not bring an entry back.
-    namespaceMemory.leaveOut("prod", ["b"]);
+    namespaceMemory.leaveOut("prod", ["a"]);
     expect(namespaceMemory.count).toBe(0);
   });
 });
@@ -379,7 +381,7 @@ describe("when it comes back", () => {
     }
     expect(vi.mocked(watchResources).mock.calls.map(([, , ns]) => ns)).toEqual([["a", "b"], ["a", "b"]]);
     expect(toasts.items).toEqual([]);
-    expect(app.leftOut).toEqual([]);
+    expect(leftOut()).toEqual([]);
   });
 
   it("on a switch, each cluster its own; one without an entry opens on all", async () => {
@@ -447,7 +449,7 @@ describe("a remembered namespace that is gone", () => {
     remember({ prod: ["a", "b", "old"], lab: ["x"] });
     await clusters.connectFirst("prod");
     expect(app.namespaces).toEqual(["a", "b"]);
-    expect(app.leftOut).toEqual(["old"]);
+    expect(leftOut()).toEqual(["old"]);
     expect(saved()).toEqual({ prod: names(["a", "b"]), lab: names(["x"]) });
     expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([[GONE, "warn"]]);
     expect(podCalls("prod")).toEqual([["a", "b", "old"], ["a", "b"]]);
@@ -489,7 +491,7 @@ describe("a remembered namespace that is gone", () => {
     remember({ prod: ["old", "tmp"] });
     await clusters.connectFirst("prod");
     expect(app.namespaces).toBeNull();
-    expect(app.leftOut).toEqual(["old", "tmp"]);
+    expect(leftOut()).toEqual(["old", "tmp"]);
     expect(saved()).toEqual({});
     expect(toastTexts()).toEqual([
       "None of the namespaces remembered for prod exist any more (old and tmp). Showing all namespaces.",
@@ -502,16 +504,16 @@ describe("a remembered namespace that is gone", () => {
     await clusters.switchCluster("scoped");
     expect(podCalls("scoped")).toEqual([["old"], null, ["team-a"]]);
     expect([app.namespaces, app.fellBackTo]).toEqual([["team-a"], "team-a"]);
-    expect(app.leftOut).toEqual(["old"]);
+    expect(leftOut()).toEqual(["old"]);
     expect(saved()).toEqual({ scoped: names(["team-a"]) });
     // Neither toast says that all are shown.
     expect(toastTexts()).toEqual([
-      expect.stringContaining("Showing team-a"),
       "The namespace remembered for scoped no longer exists (old).",
+      expect.stringContaining("Showing team-a"),
     ]);
   });
 
-  it("none left, and the fallback comes with a later load: it takes away the toast that says all are shown", async () => {
+  it("none left, and the fallback comes with a later load: nothing says that all are shown", async () => {
     allowed = { scoped: ["team-a"] };
     remember({ scoped: ["old"] });
     const overtaken = deferred<ScopedList<PodInfo>>();
@@ -525,11 +527,124 @@ describe("a remembered namespace that is gone", () => {
     const timer = resources.load();
     overtaken.reject(forbidden("pods"));
     await switching;
-    expect(toastTexts()).toEqual([expect.stringContaining("Showing all namespaces.")]);
+    expect(toasts.items).toEqual([]);
     refresh.reject(forbidden("pods"));
     await timer;
-    expect(app.namespaces).toEqual(["team-a"]);
-    expect(toastTexts()).toEqual([expect.stringContaining("Showing team-a")]);
+    expect(saved()).toEqual({ scoped: names(["team-a"]) });
+    expect(toastTexts()).toEqual([
+      "The namespace remembered for scoped no longer exists (old).",
+      expect.stringContaining("Showing team-a"),
+    ]);
+  });
+
+  /** The load of what is left, held: `connect` has pruned what is shown and waits for it. */
+  async function heldWhileLeftLoads(connect: () => Promise<void>, left: NamespaceSelection) {
+    const second = deferred<ScopedList<PodInfo>>();
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([])).mockReturnValueOnce(second.promise);
+    const connecting = connect();
+    await vi.waitFor(() => expect(vi.mocked(listPods).mock.calls.at(-1)?.[1]).toEqual(left));
+    return { second, connecting };
+  }
+  const XGONE = "old is no longer on lab, so it was left out. Showing x.";
+
+  it("cancelled while what is left loads: nothing is lost, and the next visit says it", async () => {
+    remember({ prod: ["a"], lab: ["old", "x"] });
+    await clusters.connectFirst("prod");
+    const { second, connecting } = await heldWhileLeftLoads(() => clusters.switchCluster("lab"), ["x"]);
+    await clusters.cancelSwitch();
+    second.resolve(scoped([]));
+    await connecting;
+    expect(toasts.items).toEqual([]);
+    expect(saved()).toEqual({ prod: names(["a"]), lab: names(["old", "x"]) });
+    await clusters.switchCluster("lab");
+    expect(toastTexts()).toEqual([XGONE]);
+    expect(saved()).toEqual({ prod: names(["a"]), lab: names(["x"]) });
+  });
+
+  it("left and come back to while what is left loads, on the same set: told once, by the second visit", async () => {
+    remember({ prod: ["a", "old"] });
+    const { second, connecting } = await heldWhileLeftLoads(() => clusters.connectFirst("prod"), ["a"]);
+    await clusters.switchCluster("lab");
+    expect(saved()).toEqual({ prod: names(["a", "old"]) });
+    const again = await heldWhileLeftLoads(() => clusters.switchCluster("prod"), ["a"]);
+    // The first visit's answer: same cluster, same set, and not the one waited for.
+    second.resolve(scoped([]));
+    await connecting;
+    expect(toasts.items).toEqual([]);
+    expect(saved()).toEqual({ prod: names(["a", "old"]) });
+    again.second.resolve(scoped([]));
+    await again.connecting;
+    expect(toastTexts()).toEqual(["old is no longer on prod, so it was left out. Showing a."]);
+    expect(saved()).toEqual({ prod: names(["a"]) });
+  });
+
+  it("a switch started and not landed when what is left answers: said when its Cancel brings the cluster back", async () => {
+    remember({ prod: ["a", "old"] });
+    const { second, connecting } = await heldWhileLeftLoads(() => clusters.connectFirst("prod"), ["a"]);
+    const stopping = deferred<void>();
+    vi.spyOn(resources, "stopWatching").mockReturnValueOnce(stopping.promise);
+    void clusters.switchCluster("lab");
+    second.resolve(scoped([]));
+    await connecting;
+    expect(app.activeCluster).toBe("prod");
+    expect(toasts.items).toEqual([]);
+    expect(saved()).toEqual({ prod: names(["a", "old"]) });
+    await clusters.cancelSwitch();
+    stopping.resolve();
+    expect(toastTexts()).toEqual(["old is no longer on prod, so it was left out. Showing a."]);
+    expect(saved()).toEqual({ prod: names(["a"]) });
+  });
+
+  it("no answer while what is left loads: said and pruned on the Retry that gets one", async () => {
+    remember({ lab: ["old", "x"] });
+    const { second, connecting } = await heldWhileLeftLoads(() => clusters.switchCluster("lab"), ["x"]);
+    second.reject(TIMEOUT);
+    await connecting;
+    expect(clusters.connectionState).toBe("unreachable");
+    expect(toasts.items).toEqual([]);
+    expect(saved()).toEqual({ lab: names(["old", "x"]) });
+    await clusters.retry();
+    expect(toastTexts()).toEqual([XGONE]);
+    expect(saved()).toEqual({ lab: names(["x"]) });
+    // Once.
+    await clusters.retry();
+    expect(toasts.items).toHaveLength(1);
+  });
+
+  it("the context's own namespace is the one that is gone: no fallback to it, and it is not remembered again", async () => {
+    present.scoped = ["team-b"];
+    allowed = { scoped: ["team-b"] };
+    remember({ scoped: ["team-a"] });
+    await clusters.switchCluster("scoped");
+    expect(podCalls("scoped")).toEqual([["team-a"], null]);
+    expect([app.namespaces, app.fellBackTo]).toEqual([null, null]);
+    expect(resources.listRefused("pods")).toBe(true);
+    expect(toastTexts()).toEqual(["The namespace remembered for scoped no longer exists (team-a). Showing all namespaces."]);
+    expect(saved()).toEqual({});
+    // The next time it is a cluster with nothing remembered, whose fallback the list does not have.
+    await clusters.switchCluster("lab");
+    await clusters.switchCluster("scoped");
+    expect(app.fellBackTo).toBe("team-a");
+    expect(saved()).toEqual({});
+  });
+
+  it("stays said for the session on its cluster only, and a later one joins it", async () => {
+    remember({ prod: ["a", "b", "old"], lab: ["x"] });
+    await clusters.connectFirst("prod");
+    await clusters.switchCluster("lab");
+    expect(leftOut()).toEqual([]);
+    await clusters.switchCluster("prod");
+    expect(leftOut()).toEqual(["old"]);
+    await clusters.switchCluster("lab");
+    present.prod = ["b"];
+    await clusters.switchCluster("prod");
+    expect(app.namespaces).toEqual(["b"]);
+    expect(leftOut()).toEqual(["a", "old"]);
+    // What was forgotten is what is saved, not what happened.
+    namespaceMemory.forgetAll();
+    app.rememberNamespaces(false);
+    expect(leftOut()).toEqual(["a", "old"]);
+    expect(Object.keys(namespaceAccess.leftOutOn("constructor"))).toEqual([]);
   });
 
   it.each<[string, () => void]>([
@@ -541,9 +656,9 @@ describe("a remembered namespace that is gone", () => {
     fail();
     await clusters.switchCluster("lab");
     expect(clusters.connectionState).toBe("unreachable");
-    expect([app.namespaces, app.leftOut]).toEqual([["old", "x"], []]);
+    expect([app.namespaces, leftOut()]).toEqual([["old", "x"], []]);
     await clusters.retry();
-    expect([app.namespaces, app.leftOut]).toEqual([["x"], ["old"]]);
+    expect([app.namespaces, leftOut()]).toEqual([["x"], ["old"]]);
     expect(toasts.items).toHaveLength(1);
   });
 
@@ -551,7 +666,7 @@ describe("a remembered namespace that is gone", () => {
     remember({ prod: ["a", "old"] });
     vi.mocked(listNamespaces).mockRejectedValueOnce(forbidden("namespaces"));
     await clusters.connectFirst("prod");
-    expect([app.namespaces, app.leftOut]).toEqual([["a", "old"], []]);
+    expect([app.namespaces, leftOut()]).toEqual([["a", "old"], []]);
     await resources.load();
     expect(app.namespaces).toEqual(["a", "old"]);
     expect(saved()).toEqual({ prod: names(["a", "old"]) });
@@ -574,7 +689,7 @@ describe("a remembered namespace that is gone", () => {
     void clusters.switchCluster("lab");
     await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
     await clusters.cancelSwitch();
-    expect([app.activeCluster, app.namespaces, app.leftOut]).toEqual(["prod", ["a"], ["old"]]);
+    expect([app.activeCluster, app.namespaces, leftOut()]).toEqual(["prod", ["a"], ["old"]]);
     expect(toasts.items).toHaveLength(1);
   });
 
@@ -626,7 +741,7 @@ describe("a remembered namespace that is gone", () => {
     expect(toasts.items).toEqual([]);
     expect(saved()).toEqual({ prod: names(["b"]) });
     // Still true, whatever is chosen.
-    expect(app.leftOut).toEqual(["old"]);
+    expect(leftOut()).toEqual(["old"]);
   });
 
   it("an answer that comes after a switch prunes neither cluster", async () => {
@@ -637,7 +752,7 @@ describe("a remembered namespace that is gone", () => {
     await clusters.switchCluster("lab");
     late.resolve(scoped([]));
     await connecting;
-    expect([app.namespaces, app.leftOut]).toEqual([["a", "x"], []]);
+    expect([app.namespaces, leftOut()]).toEqual([["a", "x"], []]);
     expect(saved()).toEqual({ prod: names(["a", "old"]), lab: names(["a", "x"]) });
   });
 
@@ -679,9 +794,9 @@ describe("a remembered namespace that is gone", () => {
     void clusters.switchCluster("lab");
     await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
     expect(toasts.items).toEqual([]);
-    expect(app.leftOut).toEqual([]);
+    expect(leftOut()).toEqual([]);
     await clusters.cancelSwitch();
-    expect(app.leftOut).toEqual(["old"]);
+    expect(leftOut()).toEqual(["old"]);
     expect(toasts.items).toEqual([]);
   });
 });

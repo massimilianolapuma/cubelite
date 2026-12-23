@@ -133,7 +133,7 @@ test("a remembered namespace that is gone: a toast, a line in the menu, the set 
   await expect(page.getByText(/^pod-/)).toHaveText(["pod-shop-api", "pod-shop-web"]);
 
   await chip(page).click();
-  await expect(line(page)).toHaveText("shop-old is no longer on this cluster, so it was left out.");
+  await expect(line(page).locator("[data-seen]")).toHaveText("shop-old is no longer on this cluster, so it was left out.");
   await expect(field(page)).toHaveAccessibleDescription(/^shop-old is no longer on this cluster/);
   // The keys go through the rows as without it.
   await expect(field(page)).toBeFocused();
@@ -153,6 +153,12 @@ test("a remembered namespace that is gone: a toast, a line in the menu, the set 
   await expect(field(page)).toBeFocused();
   await expect(line(page)).toHaveCount(0);
   await page.keyboard.press("Escape");
+  // Back there, the menu still says it; the toast was once.
+  await switchTo(page, PROD.name);
+  await chip(page).click();
+  await expect(line(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(told).toHaveCount(0);
   // Said once: the memory has followed.
   await page.reload();
   await connected(page);
@@ -177,6 +183,8 @@ for (const [what, gone] of [
     expect(whole.x + whole.width).toBeLessThanOrEqual(800);
     expect(whole.y + whole.height).toBeLessThanOrEqual(600);
     expect(await line(page).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    // Read with the field, whole, though the line itself names three.
+    await expect(field(page)).toHaveAccessibleDescription(new RegExp(`${gone.toSorted().at(-1)} are no longer on this cluster`));
     expect((await page.getByRole("listbox").boundingBox())!.height).toBeGreaterThanOrEqual(3 * 36);
     for (const key of ["End", "Home"]) {
       await page.keyboard.press(key);

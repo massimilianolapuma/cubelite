@@ -4,8 +4,9 @@
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import NamespaceMenu, { type MenuVisit } from './NamespaceMenu.svelte';
 	import { tooltip } from '#lib/namespace-menu.ts';
-	import { describe, selectionKey, type NamespaceSelection } from '#lib/namespace-scope.ts';
+	import { describe, normalize, selectionKey, type NamespaceSelection } from '#lib/namespace-scope.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { namespaceAccess } from '#lib/stores/namespace-access.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 
 	// The namespace chip and its menu (#704). What is checked in the menu is
@@ -16,12 +17,38 @@
 	/** What the menu was opened on: its cluster, its order and its kind do not change under the user. */
 	let visit = $state.raw<MenuVisit>({ cluster: null, opened: [], typed: false });
 	/**
-	 * The user's change in this visit; null when they made none. `picked`: a row
-	 * alone was asked for (Enter, or a click on its name), which is a choice also
-	 * when it is what is shown already; ticks that end where they began are not.
+	 * The user's change in this visit. `picked`: a row alone was asked for
+	 * (Enter, or a click on its name), which is a choice also when it is what is
+	 * shown already; ticks that end where they began are not. `ticked`: the
+	 * names the user checked themselves.
 	 */
-	let change = $state.raw<{ namespaces: NamespaceSelection; picked: boolean } | null>(null);
+	interface Change {
+		namespaces: NamespaceSelection;
+		picked: boolean;
+		ticked: readonly string[];
+	}
+	let made = $state.raw<Change | null>(null);
+	/**
+	 * The same as it stands now; null when they made none. A remembered namespace
+	 * found gone while the menu is open (§5.6) leaves it as it left what is shown,
+	 * unless the user ticked it. With nothing else in it, there is no change left:
+	 * not all namespaces, which nobody asked for.
+	 */
+	const change = $derived.by<Change | null>(() => {
+		if (made === null || made.namespaces === null) return made;
+		const { namespaces, ticked } = made;
+		const left = namespaceAccess.leftOutOn(visit.cluster ?? '');
+		const gone = visit.opened.filter((name) => left.includes(name) && !app.namespaces?.includes(name) && !ticked.includes(name));
+		if (gone.length === 0) return made;
+		const kept = normalize(namespaces.filter((name) => !gone.includes(name)));
+		return kept === null ? null : { ...made, namespaces: kept };
+	});
 	const pending = $derived(change === null ? app.namespaces : change.namespaces);
+
+	function check(namespaces: NamespaceSelection) {
+		const added = (namespaces ?? []).filter((name) => !pending?.includes(name));
+		made = { namespaces, picked: false, ticked: [...(made?.ticked ?? []), ...added] };
+	}
 
 	let wasOpen = false;
 	$effect.pre(() => {
@@ -32,18 +59,18 @@
 		untrack(() => {
 			if (open && !wasOpen) {
 				visit = { cluster, opened: app.namespaces ?? [], typed: resources.namespacesForbidden };
-				change = null;
+				made = null;
 			}
 			// What was changed belongs to the cluster the menu was opened on: a
 			// switch, started or done, closes the menu and drops it.
 			const left = switching || cluster !== visit.cluster;
-			if (left) change = null;
+			if (left) made = null;
 			// A dialog opened over it: the menu would be left open under it.
 			if (open && (left || covered)) app.namespaceMenuOpen = false;
 			if (!open && wasOpen) {
-				const made = change;
-				change = null;
-				if (made !== null) void apply(made, visit.cluster);
+				const last = change;
+				made = null;
+				if (last !== null) void apply(last, visit.cluster);
 			}
 			wasOpen = open;
 		});
@@ -52,7 +79,7 @@
 	/** Counts the loads started here: only the last one goes on to the watches. */
 	let applied = 0;
 	/** `on`: the cluster the menu was opened on, where the change is made and remembered. */
-	async function apply({ namespaces, picked }: { namespaces: NamespaceSelection; picked: boolean }, on: string | null) {
+	async function apply({ namespaces, picked }: Change, on: string | null) {
 		const same = selectionKey(namespaces) === app.namespaceKey;
 		if (same && !picked) return;
 		// A choice, also when it is what the app fell back to (#764).
@@ -134,9 +161,9 @@
 	<NamespaceMenu
 		{visit}
 		{pending}
-		onCheck={(namespaces) => (change = { namespaces, picked: false })}
+		onCheck={check}
 		onPick={(namespaces) => {
-			change = { namespaces, picked: true };
+			made = { namespaces, picked: true, ticked: namespaces ?? [] };
 			app.namespaceMenuOpen = false;
 		}}
 	/>

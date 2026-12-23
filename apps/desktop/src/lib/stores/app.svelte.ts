@@ -73,14 +73,27 @@ export function isView(v: unknown): v is View {
   return typeof v === "string" && ((VIEWS as readonly string[]).includes(v) || isCustomView(v));
 }
 
+/**
+ * Remembered namespaces are shown, and it is not known yet which of them the
+ * cluster still has (#704 §5.6): asked once per restore, until its namespace
+ * list is read or refused, or the user chooses. Those that are gone leave the
+ * selection at once; the user is told, and the memory follows, once what is
+ * left has loaded. A restore that ends before that starts over the next time.
+ */
+export interface UnsettledRestore {
+  /** What `AppState.openingNamespace` is again if none is left. */
+  openingNamespace: string | null;
+  /** Left out already, and not told yet; empty until the namespace list is read. */
+  gone: readonly string[];
+}
+
 /** What resetForClusterSwitch() resets: a cancelled switch puts it back (#693). */
 export interface ClusterSession {
   lists: ListsSession;
   view: View;
   namespaces: NamespaceSelection;
   openingNamespace: string | null;
-  uncheckedRestore: { openingNamespace: string | null } | null;
-  leftOut: readonly string[];
+  unsettledRestore: UnsettledRestore | null;
   fellBackTo: string | null;
   selectedPod: PodInfo | null;
   selectedDeployment: DeploymentInfo | null;
@@ -128,15 +141,8 @@ class AppState {
   openingNamespace: string | null = null;
   /** The namespace the app fell back to and still shows; null when it did not, or the user has chosen since. */
   fellBackTo = $state<string | null>(null);
-  /**
-   * The namespaces shown are remembered ones, and the cluster has not said yet
-   * which of them it still has (#704 §5.6): asked once per restore, until its
-   * namespace list is read or refused, or the user chooses. `openingNamespace`
-   * is what that one is again if none is left. Null when there is nothing to check.
-   */
-  uncheckedRestore: { openingNamespace: string | null } | null = null;
-  /** The remembered namespaces that were left out because the cluster no longer has them, for the menu. */
-  leftOut = $state.raw<readonly string[]>([]);
+  /** A restore of remembered namespaces the cluster has not settled yet; null when there is none. */
+  unsettledRestore: UnsettledRestore | null = null;
   /** The top bar's namespace menu is open. */
   namespaceMenuOpen = $state(false);
   /** Lists show namespace groups: the preference is on and more than one namespace can show (#547). */
@@ -260,7 +266,7 @@ class AppState {
     if (!fits(chosen) || cluster !== this.activeCluster) return false;
     this.namespaces = chosen;
     this.openingNamespace = null;
-    this.uncheckedRestore = null;
+    this.unsettledRestore = null;
     this.fellBackTo = null;
     if (cluster !== null) namespaceMemory.store(cluster, chosen);
     return true;
@@ -276,9 +282,8 @@ class AppState {
     const remembered = this.activeCluster === null ? undefined : namespaceMemory.recall(this.activeCluster);
     this.namespaces = remembered ?? null;
     this.openingNamespace = remembered === undefined ? contextNamespace : null;
-    this.uncheckedRestore = remembered ? { openingNamespace: contextNamespace } : null;
+    this.unsettledRestore = remembered ? { openingNamespace: contextNamespace, gone: [] } : null;
     this.fellBackTo = null;
-    this.leftOut = [];
   }
 
   /**
@@ -326,8 +331,7 @@ class AppState {
       view: this.view,
       namespaces: this.namespaces,
       openingNamespace: this.openingNamespace,
-      uncheckedRestore: this.uncheckedRestore,
-      leftOut: this.leftOut,
+      unsettledRestore: this.unsettledRestore,
       fellBackTo: this.fellBackTo,
       selectedPod: this.selectedPod,
       selectedDeployment: this.selectedDeployment,
@@ -348,8 +352,7 @@ class AppState {
     this.view = session.view;
     this.namespaces = session.namespaces;
     this.openingNamespace = session.openingNamespace;
-    this.uncheckedRestore = session.uncheckedRestore;
-    this.leftOut = session.leftOut;
+    this.unsettledRestore = session.unsettledRestore;
     this.fellBackTo = session.fellBackTo;
     this.selectedPod = session.selectedPod;
     this.selectedDeployment = session.selectedDeployment;

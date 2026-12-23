@@ -5,7 +5,7 @@
  */
 
 import { saidNames } from "#lib/not-shown.ts";
-import { fits, normalize, type NamespaceSelection } from "#lib/namespace-scope.ts";
+import { fits, joined, normalize, type NamespaceSelection } from "#lib/namespace-scope.ts";
 
 /** Context name → its selection, as saved. A list of several, so not a bare array: another mode can join `names`. */
 export type SavedNamespaces = Record<string, { names: readonly string[] | null }>;
@@ -70,10 +70,10 @@ function some(names: readonly string[]): string {
   return saidNames({ names: names.slice(0, NAMES_SAID), more: Math.max(0, names.length - NAMES_SAID) });
 }
 
-/** `where`: "this cluster", or its name. */
-export function leftOutText(names: readonly string[], where = "this cluster"): string {
+/** `where`: "this cluster", or its name. `every`: all the names, however many. */
+export function leftOutText(names: readonly string[], where = "this cluster", every = false): string {
   const [are, they] = names.length === 1 ? ["is", "it was"] : ["are", "they were"];
-  return `${some(names)} ${are} no longer on ${where}, so ${they} left out.`;
+  return `${every ? joined(names, "and") : some(names)} ${are} no longer on ${where}, so ${they} left out.`;
 }
 
 /**

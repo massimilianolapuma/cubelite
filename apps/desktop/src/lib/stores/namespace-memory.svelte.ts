@@ -49,12 +49,15 @@ class NamespaceMemoryStore {
   }
 
   /**
-   * Of what is remembered for `cluster` only `left` is there: null for nothing,
-   * and then the cluster opens on the default. An entry forgotten since stays so.
+   * `cluster` no longer has `gone`: what is remembered for it goes on without
+   * them, and with none left the cluster opens on the default. Only from the
+   * entry as it is now: one stored or forgotten since has none of them.
    */
-  leaveOut(cluster: string, left: NamespaceSelection): void {
-    if (!this.#memory.has(cluster)) return;
-    this.#saved.value = toSaved(withEntry(this.#memory, cluster, left ?? undefined));
+  leaveOut(cluster: string, gone: readonly string[]): void {
+    const names = this.recall(cluster) ?? [];
+    const left = names.filter((name) => !gone.includes(name));
+    if (left.length === names.length) return;
+    this.#saved.value = toSaved(withEntry(this.#memory, cluster, left.length > 0 ? left : undefined));
   }
 
   /** Empties it; the switch stays on, and the next change is remembered. */
