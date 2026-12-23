@@ -29,7 +29,9 @@ Releases are fully automatic: merging a version bump to `main` builds, tags, and
 4. **publish-release** creates the `vX.Y.Z` tag *and* the GitHub Release in one step (`gh release create --target`), with the CHANGELOG section as notes, `SHA256SUMS.txt`, `latest.json` (updater manifest), and **stable asset names** (`releases/latest/download/…` links never change). Versions containing `-` (e.g. `0.4.0-beta.1`) are marked pre-release. A failing Linux/Windows desktop platform does **not** block the release; the macOS desktop bundle is required.
 5. **Pages redeploy** is dispatched explicitly at the end (releases created by the workflow token don't emit triggering events), so the site's docs and version badge refresh.
 
-`workflow_dispatch` on `release.yml` is the manual escape hatch: run it from the Actions UI to (re)attempt a release of the current `main` version.
+`workflow_dispatch` on `release.yml` is the manual escape hatch: run it from the Actions UI to (re)attempt a release of the current `main` version. Leave the branch on `main`: from any other branch every job is skipped.
+
+That check lives in `release.yml` itself, so it stops a mistake, not somebody who can push a branch with another workflow in it: a repository secret is readable from every branch. To close that too, move `TAURI_SIGNING_PRIVATE_KEY` to a GitHub environment that only `main` can deploy to, and name the environment in the `sign-updater` job. This is a repository setting, not done yet.
 
 ## Desktop auto-updater (#250)
 

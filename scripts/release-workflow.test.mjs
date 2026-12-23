@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -98,5 +98,26 @@ test("tauri-linux-deps restores and uses the .deb cache only when its cache inpu
     assert.equal(given("false"), "[]");
   } finally {
     rmSync(dir, { recursive: true });
+  }
+});
+
+test("a release runs only from main", () => {
+  assert.match(jobs.version, /^ {4}if: github\.ref == 'refs\/heads\/main'$/m);
+  // The others run only when version said so: skipped, it says nothing.
+  for (const name of ["build-desktop", "sign-updater", "publish-release"]) {
+    assert.match(jobs[name], /if: .*needs\.version\.outputs\.should_release == 'true'/, name);
+  }
+});
+
+test("no checkout leaves the token in the working copy", () => {
+  // No job pushes with git: gh takes the token from its own step.
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  for (const file of readdirSync(dir)) {
+    const jobs = jobsOf(readFileSync(new URL(file, dir), "utf8"));
+    for (const [name, job] of Object.entries(jobs)) {
+      for (const step of stepsOf(job).filter((s) => s.includes("actions/checkout@"))) {
+        assert.match(step, /^ {10}persist-credentials: false$/m, `${file}: ${name}`);
+      }
+    }
   }
 });
