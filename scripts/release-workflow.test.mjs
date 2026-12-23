@@ -33,8 +33,9 @@ const release = read(".github/workflows/release.yml");
 const jobs = jobsOf(release);
 
 test("the signing key is in the environment of one step, in sign-updater", () => {
-  assert.equal(withoutComments(release).match(/secrets\./g).length, 1);
-  const holders = stepsOf(jobs["sign-updater"]).filter((step) => step.includes("secrets."));
+  // The bare word: `secrets["NAME"]` and `toJSON(secrets)` read them too.
+  assert.equal(withoutComments(release).match(/\bsecrets\b/g).length, 1);
+  const holders = stepsOf(jobs["sign-updater"]).filter((step) => /\bsecrets\b/.test(step));
   assert.equal(holders.length, 1);
   assert.match(holders[0], /TAURI_SIGNING_PRIVATE_KEY: \$\{\{ secrets\.TAURI_SIGNING_PRIVATE_KEY \}\}/);
   assert.match(holders[0], /run: scripts\/sign-updater\.sh assets$/m);
@@ -45,15 +46,45 @@ test("the build does not sign, and hands over no signature", () => {
   assert.doesNotMatch(jobs["build-desktop"], /\.sig\b/);
 });
 
-test("the signing job runs no dependency's install script and has a read-only token", () => {
+test("the signing job runs two commands, no install script, and has a read-only token", () => {
   const job = jobs["sign-updater"];
-  assert.match(job, /pnpm install --frozen-lockfile --ignore-scripts$/m);
+  const commands = [...job.matchAll(/^ {6}(?:- | {2})run: (.*)$/gm)].map(([, command]) => command);
+  assert.deepEqual(commands, [
+    "pnpm install --frozen-lockfile --ignore-scripts",
+    "scripts/sign-updater.sh assets",
+  ]);
   assert.match(job, /permissions:\n {6}contents: read\n {4}\S/);
 });
 
+const conditionOf = (job) => job.match(/^ {4}if: (.*)$/m)[1];
+
+test("signing accepts a failed platform", () => {
+  assert.match(jobs["sign-updater"], /^ {4}needs: \[version, build-desktop\]$/m);
+  assert.equal(
+    conditionOf(jobs["sign-updater"]),
+    "always() && needs.version.outputs.should_release == 'true' && " +
+      "(needs.build-desktop.result == 'success' || needs.build-desktop.result == 'failure')",
+  );
+});
+
 test("nothing is published unless signing succeeded", () => {
-  assert.match(jobs["publish-release"], /needs: \[version, sign-updater\]/);
-  assert.match(jobs["publish-release"], /if: .*needs\.sign-updater\.result == 'success'/);
+  assert.match(jobs["publish-release"], /^ {4}needs: \[version, sign-updater\]$/m);
+  assert.equal(
+    conditionOf(jobs["publish-release"]),
+    "always() && needs.version.outputs.should_release == 'true' && needs.sign-updater.result == 'success'",
+  );
+});
+
+test("the three signatures are handed over, and publishing takes every artifact", () => {
+  const upload = stepsOf(jobs["sign-updater"]).find((step) => step.includes("actions/upload-artifact@"));
+  assert.deepEqual(upload.match(/^ {12}\S.*$/gm).map((line) => line.trim()), [
+    "assets/CubeLite-Desktop-macOS.app.tar.gz.sig",
+    "assets/CubeLite-Desktop-Linux.AppImage.sig",
+    "assets/CubeLite-Desktop-Windows-setup.exe.sig",
+  ]);
+  // A pattern or a name would leave out the bundles or the signatures.
+  const download = stepsOf(jobs["publish-release"]).find((step) => step.includes("actions/download-artifact@"));
+  assert.doesNotMatch(download, /^\s*(pattern|name|artifact-ids):/m);
 });
 
 test("no expression is interpolated into a release script", () => {

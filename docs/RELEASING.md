@@ -109,9 +109,12 @@ Releases are immutable: once `vX.Y.Z` is published its assets cannot be added,
 replaced or removed, and its tag cannot be used again. What can be done depends
 on whether the release exists.
 
-- **Nothing was published** (the macOS build, `sign-updater` or
-  `publish-release` failed): there is no tag and no release, so the version is
-  still free. For a passing failure, or a wrong secret now corrected, use
+- **Only "Redeploy GitHub Pages" failed**, the last step of `publish-release`:
+  the job is red but the release is out. Do not run it again; redeploy the site
+  with `gh workflow run pages.yml --ref main`.
+- **Nothing was published** (the macOS build, `sign-updater` or an earlier step
+  of `publish-release` failed): there is no tag and no release, so the version
+  is still free. For a passing failure, or a wrong secret now corrected, use
   "Re-run failed jobs" on the run: it keeps the artifacts already built. For a
   fix in the repository, merge it to `main` and start `release.yml` by hand
   (`workflow_dispatch`): it builds everything again under the same version.
