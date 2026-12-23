@@ -37,6 +37,8 @@ import {
   watchResources,
   type NamespaceInfo,
   type PodInfo,
+  type PodMetricsInfo,
+  type ServiceInfo,
 } from "#lib/tauri.ts";
 import { listResourceTable } from "#lib/tauri.ts";
 import { listen } from "@tauri-apps/api/event";
@@ -726,5 +728,108 @@ describe("several namespaces, while a command takes one (#704)", () => {
     vi.mocked(listNodes).mockResolvedValue([]);
     expect(await resources.loadKind("nodes")).toBe("loaded");
     expect(resources.kindCount("nodes")).toBe(0);
+  });
+});
+
+describe("an answer for a selection or a cluster that is no longer shown is dropped (#704)", () => {
+  function held<T>() {
+    let answer!: (value: T) => void;
+    const promise = new Promise<T>((resolve) => (answer = resolve));
+    return { promise, answer };
+  }
+  const usage = (name: string, namespace: string) => ({ name, namespace, cpu_millis: 1, memory_bytes: 1 }) as PodMetricsInfo;
+  const service = (name: string, namespace: string) => ({ name, namespace }) as ServiceInfo;
+  const otherSelection = () => (app.namespaces = ["kube-system"]);
+  const otherCluster = () => (app.activeCluster = "staging");
+
+  beforeEach(() => {
+    app.view = "pods";
+    app.namespaces = ["default"];
+    vi.mocked(listPods).mockResolvedValue([]);
+  });
+  // A held answer nobody asked for would be the next test's.
+  afterEach(() => vi.mocked(listPodMetrics).mockReset().mockRejectedValue(new Error("no metrics-server")));
+
+  it("the main lists: nothing is stored, though no newer load runs", async () => {
+    const pods = held<PodInfo[]>();
+    vi.mocked(listPods).mockReturnValueOnce(pods.promise);
+    const load = resources.load();
+    otherSelection();
+    pods.answer([pod("a", "default")]);
+    expect(await load).toBe(true);
+    expect(resources.pods).toEqual([]);
+    expect(resources.mainLoaded).toBe(false);
+    expect(resources.loading).toBe(false);
+  });
+
+  it.each([
+    ["selection", otherSelection],
+    ["cluster", otherCluster],
+  ])("the usage of the pods, after another %s", async (_what, change) => {
+    const metrics = held<PodMetricsInfo[]>();
+    vi.mocked(listPodMetrics).mockReturnValueOnce(metrics.promise);
+    await resources.load();
+    change();
+    metrics.answer([usage("a", "default")]);
+    await new Promise((r) => setTimeout(r));
+    expect(resources.metricsFor("default", "a")).toBeNull();
+    expect(resources.metricsKnown).toBe(false);
+  });
+
+  it.each([
+    ["selection", otherSelection],
+    ["cluster", otherCluster],
+  ])("a kind loaded on demand, after another %s", async (_what, change) => {
+    const services = held<ServiceInfo[]>();
+    vi.mocked(listServices).mockReturnValueOnce(services.promise);
+    const load = resources.loadKind("services");
+    change();
+    services.answer([service("web", "default")]);
+    expect(await load).toBe("superseded");
+    expect(resources.services).toEqual([]);
+    expect(resources.loadedKinds.services).toBeUndefined();
+    expect(resources.extraLoading).toBe(false);
+  });
+
+  it("a kind's failure too", async () => {
+    let refuse!: (reason: unknown) => void;
+    vi.mocked(listServices).mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)));
+    const load = resources.loadKind("services");
+    otherSelection();
+    refuse(new Error("services is forbidden"));
+    expect(await load).toBe("superseded");
+    expect(resources.forbiddenKinds.size).toBe(0);
+    expect(resources.extraError).toBeNull();
+  });
+
+  it("not the nodes, which belong to no namespace, unless the cluster is another", async () => {
+    const first = held<never[]>();
+    vi.mocked(listNodes).mockReturnValueOnce(first.promise);
+    const load = resources.loadKind("nodes");
+    otherSelection();
+    first.answer([]);
+    expect(await load).toBe("loaded");
+
+    const second = held<never[]>();
+    vi.mocked(listNodes).mockReturnValueOnce(second.promise);
+    const late = resources.loadKind("nodes");
+    otherCluster();
+    second.answer([]);
+    expect(await late).toBe("superseded");
+  });
+
+  it.each([
+    ["selection", otherSelection],
+    ["cluster", otherCluster],
+  ])("the Overview's batch, after another %s", async (_what, change) => {
+    const services = held<ServiceInfo[]>();
+    vi.mocked(listServices).mockReturnValueOnce(services.promise);
+    vi.mocked(listNodes).mockResolvedValue([]);
+    const load = resources.loadOverviewExtras();
+    change();
+    services.answer([service("web", "default")]);
+    await load;
+    expect(resources.services).toEqual([]);
+    expect(resources.loadedKinds).toEqual({});
   });
 });

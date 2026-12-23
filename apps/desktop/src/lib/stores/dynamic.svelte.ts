@@ -215,9 +215,13 @@ class DynamicStore {
     const seq = (this.#seq[view] ?? 0) + 1;
     this.#seq[view] = seq;
     const epoch = this.#epoch;
-    const current = () => this.#seq[view] === seq && this.#epoch === epoch;
+    const newest = () => this.#seq[view] === seq && this.#epoch === epoch;
     const namespaces = app.namespaces;
     const key = app.namespaceKey;
+    // An answer for another cluster, or for other namespaces when the kind has
+    // them, is dropped even when no newer load runs (#704).
+    const current = () =>
+      newest() && cluster === app.activeCluster && (key === app.namespaceKey || !this.refFor(view).namespaced);
 
     // Views call load() from an effect: reading `loading` here must not subscribe it.
     untrack(() => {
@@ -244,7 +248,7 @@ class DynamicStore {
         this.#triedFor[view] = key;
       }
     } finally {
-      if (current()) this.loading = { ...this.loading, [view]: false };
+      if (newest()) this.loading = { ...this.loading, [view]: false };
     }
   }
 

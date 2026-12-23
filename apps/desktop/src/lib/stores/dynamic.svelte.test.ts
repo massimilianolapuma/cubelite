@@ -144,6 +144,32 @@ describe("tables", () => {
     expect(dynamic.count("roles")).toBe(0);
   });
 
+  it.each([
+    ["selection", () => void (app.namespaces = ["b"])],
+    ["cluster", () => void (app.activeCluster = fresh())],
+  ])("drops an answer after another %s, though no newer load runs", async (_what, change) => {
+    let resolve!: (t: ResourceTable) => void;
+    table.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    const load = dynamic.load("roles");
+    await vi.waitFor(() => expect(table).toHaveBeenCalledTimes(1));
+    change();
+    resolve(tableOf(row("stale")));
+    await load;
+    expect(dynamic.tables.roles).toBeUndefined();
+    expect(dynamic.loading.roles).toBe(false);
+  });
+
+  it("drops a failure the same way", async () => {
+    let reject!: (reason: unknown) => void;
+    table.mockReturnValueOnce(new Promise((_r, r) => (reject = r)));
+    const load = dynamic.load("roles");
+    await vi.waitFor(() => expect(table).toHaveBeenCalledTimes(1));
+    app.namespaces = ["b"];
+    reject("403 Forbidden");
+    await load;
+    expect(dynamic.errors.roles).toBeUndefined();
+  });
+
   it("keeps a cluster-scoped kind's answer whatever is selected meanwhile", async () => {
     let resolve!: (t: ResourceTable) => void;
     table.mockReturnValueOnce(new Promise((r) => (resolve = r)));

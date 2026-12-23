@@ -121,10 +121,15 @@ async function askFor<T>(namespaces: NamespaceSelection, ask: (ns: string | unde
   return ask(backendNamespace(namespaces));
 }
 
+/** What a load was asked for is still what is shown: an answer for anything else is dropped (#704). */
+function stillShown(cluster: string, key: string): boolean {
+  return cluster === app.activeCluster && key === app.namespaceKey;
+}
+
 /** The lists `load()` fills. */
 export type MainList = "pods" | "deployments" | "events";
 
-/** What became of a `loadKind()`: its list stored, its read failed, or a later load dropped it. */
+/** What became of a `loadKind()`: its list stored, its read failed, or its answer dropped for what is shown now. */
 export type KindLoad = "loaded" | "failed" | "superseded";
 
 class ResourcesStore {
@@ -236,7 +241,7 @@ class ResourcesStore {
 
   /**
    * Load pods + namespaces + deployments for the active cluster and
-   * namespaces. Late resolutions from older ones are dropped (seq guard).
+   * namespaces. Late resolutions from older ones are dropped.
    * Returns true when the cluster answered (drives connected/unreachable); a
    * refusal (403) is an answer (#764), told by the list it refused.
    */
@@ -261,8 +266,9 @@ class ResourcesStore {
       const deps = await this.#loadDeployments(kc, selected, cluster, nsR);
 
       // A switch changes the active cluster before it loads its lists: an
-      // answer of the old cluster must not land under the new one's name.
-      if (seq !== this.#loadSeq || cluster !== app.activeCluster) return true;
+      // answer of the old cluster must not land under the new one's name. Nor
+      // one of other namespaces: it would fill what counts the rows.
+      if (seq !== this.#loadSeq || !stillShown(cluster, key)) return true;
       const refused = (error: string | null) => error !== null && isRefusal(error);
       const podsRefused = refused(failure(podsR));
       // A refused list keeps no rows: they would be another namespace's, or no
@@ -301,7 +307,7 @@ class ResourcesStore {
       if (opening !== null && isNamespaceName(opening) && selected === null && podsRefused) {
         return await this.#fallBack(cluster, opening);
       }
-      void this.#loadMetrics(kc, selected, cluster, seq);
+      void this.#loadMetrics(kc, selected, cluster, () => seq === this.#loadSeq && stillShown(cluster, key));
       // Keep the currently open extra view in sync with refresh/watch cycles.
       if (isExtraKind(app.view)) void this.loadKind(app.view);
       else if (isKindView(app.view)) void dynamic.load(app.view);
@@ -372,7 +378,7 @@ class ResourcesStore {
     kc: string,
     selected: NamespaceSelection,
     cluster: string,
-    seq: number,
+    current: () => boolean,
   ): Promise<void> {
     // Settled apart: node capacity lists nodes first, and a refusal there
     // must not take the pods' usage with it.
@@ -380,7 +386,7 @@ class ResourcesStore {
       askFor(selected, (ns) => listPodMetrics(kc, ns, cluster)),
       clusterCapacity(kc, cluster),
     ]);
-    if (seq !== this.#loadSeq) return;
+    if (!current()) return;
     const map: Record<string, PodMetricsInfo> = {};
     if (podsR.status === "fulfilled") {
       for (const m of podsR.value) map[`${m.namespace}/${m.name}`] = m;
@@ -567,7 +573,8 @@ class ResourcesStore {
    * Load one on-demand kind (services/ingresses/configmaps/secrets). Says
    * what became of it: "loaded" when its list was stored, "failed" when the
    * read failed or there is no cluster, "superseded" when a later loadKind
-   * started meanwhile and this answer was dropped.
+   * started meanwhile, or the cluster or the namespaces changed, and this
+   * answer was dropped.
    */
   async loadKind(kind: ExtraKind): Promise<KindLoad> {
     const seq = ++this.#extraSeq;
@@ -576,6 +583,9 @@ class ResourcesStore {
     const selected = app.namespaces;
     const key = app.namespaceKey;
     if (!kc || !cluster) return "failed";
+    // Nodes are cluster-scoped: they are the same whatever is selected.
+    const current = () =>
+      seq === this.#extraSeq && (kind === "nodes" ? cluster === app.activeCluster : stillShown(cluster, key));
 
     this.extraLoading = true;
     // Another kind's error is not this one's; this kind's stays until it loads.
@@ -585,14 +595,14 @@ class ResourcesStore {
     });
     try {
       const commit = await this.#fetchKind(kind, kc, selected, cluster);
-      if (seq !== this.#extraSeq) return "superseded";
+      if (!current()) return "superseded";
       commit();
       this.extraError = null;
       this.loadedKinds = { ...this.loadedKinds, [kind]: key };
       this.#markForbidden(kind, false);
       return "loaded";
     } catch (e) {
-      if (seq !== this.#extraSeq) return "superseded";
+      if (!current()) return "superseded";
       this.extraError = errorMessage(e);
       this.#extraErrorKind = kind;
       this.#extraErrorFor = key;
@@ -621,7 +631,7 @@ class ResourcesStore {
     );
     // A batch for a selection the user has left must not replace what a later
     // load of the new one committed (it would mark those kinds not loaded).
-    if (seq !== this.#overviewSeq || app.namespaceKey !== key) return;
+    if (seq !== this.#overviewSeq || !stillShown(cluster, key)) return;
     const loaded = { ...this.loadedKinds };
     const denied: ExtraKind[] = [];
     const succeeded: ExtraKind[] = [];
