@@ -113,8 +113,10 @@ export function isExtraKind(v: unknown): v is ExtraKind {
   return typeof v === "string" && (EXTRA_KINDS as readonly string[]).includes(v);
 }
 
-function countByNamespace(pods: PodInfo[]): Record<string, number> {
-  const counts: Record<string, number> = {};
+/** Pods per namespace; `known` ones without pods count 0. No prototype: a namespace may be called constructor. */
+function countByNamespace(pods: readonly PodInfo[], known: readonly NamespaceInfo[] = []): Record<string, number> {
+  const counts: Record<string, number> = Object.create(null);
+  for (const ns of known) counts[ns.name] = 0;
   for (const p of pods) counts[p.namespace] = (counts[p.namespace] ?? 0) + 1;
   return counts;
 }
@@ -208,8 +210,8 @@ class ResourcesStore {
   #kindMissing = $state.raw<Partial<Record<ExtraKind, readonly NamespaceFailure[]>>>({});
   /** On-demand kinds the last load was denied by RBAC (HTTP 403). */
   forbiddenKinds = $state<ReadonlySet<ExtraKind>>(new Set());
-  /** Pods per namespace from the last all-namespaces load (drives the ns menu). */
-  #allNsPodCounts = $state<Record<string, number> | null>(null);
+  /** Pods per namespace from the last all-namespaces load (drives the ns menu); 0 for those listed then without pods. */
+  #allNsPodCounts = $state.raw<Record<string, number> | null>(null);
 
   #loadSeq = 0;
   #extraSeq = 0;
@@ -292,12 +294,12 @@ class ResourcesStore {
       this.#held = { pods: now.pods.held, deployments: now.deployments.held, events: now.events.held };
       const allRefused = selected === null && pods.failure !== null && pods.answered;
       if (selected === null && pods.answered) namespaceAccess.setAllRefused(cluster, allRefused);
-      if (selected === null && pods.items !== null) this.#allNsPodCounts = countByNamespace(pods.items);
       const nsError = nsR.status === "rejected" ? errorMessage(nsR.reason) : null;
       const nsRefused = nsError !== null && isRefusal(nsError);
       if (nsR.status === "fulfilled") this.namespaces = nsR.value;
       else if (nsRefused) this.namespaces = [];
       if (nsError === null || nsRefused) this.namespacesForbidden = nsRefused;
+      if (selected === null && pods.items !== null) this.#allNsPodCounts = countByNamespace(pods.items, this.namespaces);
       this.#listGaps = { key, pods, deployments, events };
       // Every list now has an answer for `key`: its rows or its error.
       this.#mainLoadedFor = key;
@@ -431,19 +433,20 @@ class ResourcesStore {
   }
 
   /**
-   * Pod count per namespace. Live when viewing all namespaces; otherwise the
-   * last all-namespaces snapshot, with the selected namespaces that answered
-   * kept live. One nobody counted has no number.
+   * Pod count per namespace: of the last load of all namespaces, with the
+   * selected ones that answered kept live. One nobody counted has no number;
+   * neither has one created since.
    */
   get podCountsByNamespace(): Record<string, number> {
     const live = countByNamespace(this.pods);
-    const selected = app.namespaces;
-    const base = selected === null && !this.listUncounted("pods") ? live : this.#allNsPodCounts;
-    const counts: Record<string, number> = {};
-    // With a full picture, namespaces without pods count as 0.
-    if (base) for (const ns of this.namespaces) counts[ns.name] = base[ns.name] ?? 0;
-    for (const ns of selected ?? []) if (this.listCovers("pods", ns)) counts[ns] = live[ns] ?? 0;
+    const counts: Record<string, number> = Object.assign(Object.create(null), this.#allNsPodCounts);
+    for (const ns of app.namespaces ?? []) if (this.listCovers("pods", ns)) counts[ns] = live[ns] ?? 0;
     return counts;
+  }
+
+  /** The pods of all namespaces, as the last load of all counted them; null when none did. */
+  get allPodCount(): number | null {
+    return this.#allNsPodCounts === null ? null : Object.values(this.#allNsPodCounts).reduce((sum, n) => sum + n, 0);
   }
 
   /**

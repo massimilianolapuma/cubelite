@@ -123,6 +123,56 @@ describe("podCountsByNamespace", () => {
     await resources.load();
     expect(resources.podCountsByNamespace).toEqual({ default: 2, "kube-system": 0, empty: 1 });
   });
+
+  it("a namespace created after the last look at all has no number, not a zero (#704)", async () => {
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")]));
+    await resources.load();
+    app.namespaces = ["default"];
+    vi.mocked(listNamespaces).mockResolvedValue([...namespaces, { name: "fresh", phase: "Active" }]);
+    await resources.load();
+    expect(resources.podCountsByNamespace).toEqual({ default: 1, "kube-system": 0, empty: 0 });
+  });
+
+  it("back to all namespaces, the others keep their number until the load answers (#704)", async () => {
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("c", "kube-system")]));
+    await resources.load();
+    app.namespaces = ["default"];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")]));
+    await resources.load();
+    app.namespaces = null;
+    expect(resources.podCountsByNamespace).toEqual({ default: 1, "kube-system": 1, empty: 0 });
+  });
+
+  it("without a look at all, going back to them counts nothing yet (#704)", async () => {
+    app.namespaces = ["default"];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")]));
+    await resources.load();
+    app.namespaces = null;
+    expect(resources.podCountsByNamespace).toEqual({});
+    expect(resources.allPodCount).toBeNull();
+  });
+
+  it("counts a namespace called constructor as any other (#704)", async () => {
+    vi.mocked(listNamespaces).mockResolvedValue([...namespaces, { name: "constructor", phase: "Active" }]);
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")]));
+    await resources.load();
+    expect(resources.podCountsByNamespace["constructor"]).toBe(0);
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "constructor"), pod("b", "constructor")]));
+    await resources.load();
+    expect(resources.podCountsByNamespace["constructor"]).toBe(2);
+    resources.clear();
+    expect(resources.podCountsByNamespace["constructor"]).toBeUndefined();
+  });
+
+  it("the count of all is the one of the last look at all (#704)", async () => {
+    expect(resources.allPodCount).toBeNull();
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("c", "kube-system")]));
+    await resources.load();
+    app.namespaces = ["default"];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")]));
+    await resources.load();
+    expect(resources.allPodCount).toBe(2);
+  });
 });
 
 describe("kindCount", () => {
