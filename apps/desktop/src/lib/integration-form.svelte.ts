@@ -112,14 +112,16 @@ export class SecretFields<M extends string> {
   /**
    * A save must send "none": the user chose it, or it is shown and what is
    * stored is known to be of another endpoint. Not known is never enough.
+   * `moved`: the form is for another endpoint than the saved one, which the
+   * answer was about; what is stored can be the new one's.
    */
-  get removes(): boolean {
-    return this.method === "none" && (this.touched || this.#other);
+  removes(moved: boolean): boolean {
+    return this.method === "none" && (this.touched || (this.#other && !moved));
   }
 
-  /** "No authentication" is shown, and the keychain was not asked if that is so. */
-  get unasked(): boolean {
-    return this.method === "none" && !this.touched && this.stored === null;
+  /** "No authentication" is shown, and the keychain was not asked if that is so for this endpoint. */
+  unasked(moved: boolean): boolean {
+    return this.method === "none" && !this.touched && (this.stored === null || (this.#other && moved));
   }
 
   /** What is typed now, for {@link saved}. */

@@ -78,6 +78,17 @@ fn refuses(cluster: &Cluster) -> bool {
     matches!(cluster.no_uid, Some(NoUid::Refused(_)))
 }
 
+/// What to do for `cluster`, which cannot be told from another one, to be.
+fn how_to_tell(cluster: &Cluster) -> &'static str {
+    if !refuses(cluster) {
+        "Try again when the cluster runs."
+    } else if cluster.identity.is_local() {
+        "Only its kube-system namespace tells it from the other clusters on this computer: use a user that can read it, or an external https:// endpoint."
+    } else {
+        "Its certificate is not verified, so only its kube-system namespace tells it from another one: use a user that can read it, add the cluster's certificate authority to the kubeconfig, or use an external https:// endpoint."
+    }
+}
+
 /// The cluster `kube` goes to, for a secret to be saved for; what to do when
 /// it cannot be told from another one.
 async fn told(kube: &KubeClient) -> Result<&ClusterIdentity, String> {
@@ -85,25 +96,20 @@ async fn told(kube: &KubeClient) -> Result<&ClusterIdentity, String> {
     if cluster.identity.is_told() {
         return Ok(&cluster.identity);
     }
-    let what_to_do = if !refuses(cluster) {
-        "Try again when the cluster runs."
-    } else if cluster.identity.is_local() {
-        "Only its kube-system namespace tells it from the other clusters on this computer: use a user that can read it, or an external https:// endpoint."
-    } else {
-        "Its certificate is not verified, so only its kube-system namespace tells it from another one: use a user that can read it, add the cluster's certificate authority to the kubeconfig, or use an external https:// endpoint."
-    };
     Err(format!(
-        "The Elasticsearch credentials were not saved: this cluster could not be asked which one it is ({}). {what_to_do}",
-        reason(cluster)
+        "The Elasticsearch credentials were not saved: this cluster could not be asked which one it is ({}). {}",
+        reason(cluster),
+        how_to_tell(cluster)
     ))
 }
 
 /// Said for saved credentials when it is not known which cluster this is.
 fn not_asked(cluster: &Cluster) -> String {
-    let what_to_do = if refuses(cluster) {
+    // Entering them again is a way out only where a save is accepted.
+    let what_to_do = if refuses(cluster) && cluster.identity.is_told() {
         "Use a user that can read its kube-system namespace. Enter them again only if you know that it is the same cluster."
     } else {
-        "Try again when the cluster runs."
+        how_to_tell(cluster)
     };
     format!(
         "The saved Elasticsearch credentials were not sent: this cluster could not be asked which one it is ({}). {what_to_do}",
@@ -606,6 +612,8 @@ mod tests {
         assert!(
             error.contains("could not be asked which one it is")
                 && error.contains("Forbidden")
+                && error.contains("on this computer")
+                && !error.contains("Enter them again")
                 && !error.contains("another cluster"),
             "{error}"
         );
@@ -866,7 +874,8 @@ mod tests {
         server.set_uid(None);
         let error = refused(&key, &endpoint).await;
         assert!(
-            error.contains("could not be asked which one it is"),
+            error.contains("could not be asked which one it is")
+                && error.contains("Enter them again only if"),
             "{error}"
         );
         server.set_uid(Some("one"));

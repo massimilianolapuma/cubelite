@@ -15,6 +15,7 @@
 		SecretFields,
 		TargetForm,
 		describeTarget,
+		isRebound,
 		saveCredentials,
 		serviceRef,
 		urlProblem,
@@ -227,12 +228,12 @@
 	 * endpoints always use the cluster credentials. */
 	function typedAuth(): PromAuth | null {
 		if (view === 'inherited') return null;
-		if (form.mode === 'in-cluster') return auth.removes || (auth.stored && auth.stored !== 'none') ? NONE : null;
+		if (form.mode === 'in-cluster') return auth.removes(isRebound(saved, draft())) || (auth.stored && auth.stored !== 'none') ? NONE : null;
 		switch (auth.method) {
 			case '':
 				return null;
 			case 'none':
-				return auth.removes ? NONE : null;
+				return auth.removes(isRebound(saved, draft())) ? NONE : null;
 			case 'basic':
 				return auth.username && auth.password
 					? { method: 'basic', username: auth.username, password: auth.password }
@@ -299,7 +300,7 @@
 		const typed = typedAuth();
 		// Nothing to enter again for a service inside the cluster.
 		const storedMethod = form.mode === 'in-cluster' ? null : (auth.stored ?? 'unknown');
-		const unasked = !saved && auth.unasked;
+		const unasked = auth.unasked(isRebound(saved, endpoint));
 		const before = saved && scope.forBackend(v, saved);
 		void run('save', async () => {
 			// "No authentication" on a new endpoint: what the keychain has for another one would be in its

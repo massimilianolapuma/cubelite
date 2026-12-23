@@ -39,10 +39,10 @@ pub struct ClusterIdentity {
     /// system's roots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ca_sha256: Option<String>,
-    /// SHA-256 of the command and arguments of the user's exec plugin. Behind
-    /// one gateway address they can be all that names the cluster, so they
-    /// stand in for a UID that was never read. Its environment is left out:
-    /// it can hold secrets, and changes with how the app was started.
+    /// SHA-256 of the user's exec plugin: command, arguments and the
+    /// environment written in the kubeconfig. Behind one gateway address they
+    /// can be all that names the cluster, so they stand in for a UID that was
+    /// never read. Never shown nor logged: the environment can hold secrets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exec_sha256: Option<String>,
     /// UID of `kube-system`, when it could be read.
@@ -229,8 +229,17 @@ impl ClusterIdentity {
             sha256(certs.into_iter().map(Vec::as_slice))
         });
         let exec_sha256 = config.auth_info.exec.as_ref().map(|exec| {
-            let args = exec.args.iter().flatten();
-            sha256(exec.command.iter().chain(args).map(String::as_bytes))
+            // The order of the environment says nothing about the cluster.
+            let mut env: Vec<[&str; 2]> = (exec.env.iter().flatten())
+                .map(|entry| ["name", "value"].map(|key| entry.get(key).map_or("", String::as_str)))
+                .collect();
+            env.sort();
+            // A digest of each list, so that no argument passes for a part of
+            // the environment.
+            let command = exec.command.as_deref().unwrap_or_default();
+            let args = sha256(exec.args.iter().flatten().map(String::as_bytes));
+            let env = sha256(env.iter().flatten().map(|part| part.as_bytes()));
+            sha256([command, &args, &env].into_iter().map(str::as_bytes))
         });
         Self {
             server: normalized(&config.cluster_url.to_string()),
@@ -245,6 +254,10 @@ impl ClusterIdentity {
     /// Whether a secret can be kept for it: the UID is known, or its
     /// certificate proves an address that is not on this computer. A local
     /// address is every local cluster, also with one CA (minikube's).
+    ///
+    /// A cluster with its own CA at a private address passes without its UID,
+    /// on purpose: users with rights on some namespaces only of a private
+    /// cluster can never read it, and could save nothing.
     pub fn is_told(&self) -> bool {
         self.uid.is_some() || (self.verified && !self.is_local())
     }
@@ -294,12 +307,20 @@ impl ClusterIdentity {
         }
         let same_name = self.tls_server_name == now.tls_server_name;
         let same_address = same_server && same_name;
-        // A cluster can move: a new port at each start of minikube, kind and
-        // k3d, a new address of a VM. Its own CA and the UID say it is the
-        // same (minikube has one CA for all its clusters, a gateway one for
-        // all behind it, so the CA alone does not). With the system's roots
-        // the CA says nothing: anyone has a certificate from them, for a name.
-        let can_move = self.ca_sha256.is_some() || (local && same_name);
+        // A cluster near this computer can move: a new port at each start of
+        // minikube, kind and k3d, a new address of a VM. Its own CA and the
+        // UID say it is the same (minikube has one CA for all its clusters,
+        // so the CA alone does not). A public address does not move: a
+        // company's CA signs for many clusters, and a UID is only what a
+        // server says of itself. Nor does one with the system's roots:
+        // anyone has a certificate from them, for a name.
+        let near = |server: &str| is_local(server) || is_private(server);
+        let own_ca = self.ca_sha256.is_some();
+        let can_move = if local {
+            own_ca || same_name
+        } else {
+            own_ca && same_name && near(&self.server) && near(&now.server)
+        };
         if same_uid == Some(true) {
             return if can_move || same_address { Yes } else { No };
         }
@@ -311,7 +332,7 @@ impl ClusterIdentity {
             };
         }
         // Its UID was never read: the address is what is left, and behind a
-        // gateway, where clusters share it, the command that signs in.
+        // gateway, where clusters share it, the way to sign in.
         if !same_address {
             return if local { Unknown } else { No };
         }
@@ -462,7 +483,8 @@ mod tests {
             reached(REMOTE, "", &exec(args, env)).await.identity
         };
         let a = of("--kube-cluster=a", "1").await;
-        assert_eq!(a.same_as(&of("--kube-cluster=a", "2").await), Yes, "env");
+        assert_eq!(a.same_as(&of("--kube-cluster=a", "1").await), Yes);
+        assert_eq!(a.same_as(&of("--kube-cluster=a", "2").await), No, "env");
         let b = of("--kube-cluster=b", "1").await;
         assert_eq!(a.same_as(&b), No);
         assert_eq!(a.same_as(&with(b.clone(), "two")), No);
@@ -474,19 +496,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_sign_in_digest_keeps_its_parts_apart() {
+        let of = |rest: &'static str| async move {
+            let user = format!(
+                "{{exec: {{apiVersion: client.authentication.k8s.io/v1beta1, \
+                 interactiveMode: Never, command: tsh{rest}}}}}"
+            );
+            reached(REMOTE, "", &user).await.identity
+        };
+        let env = of(", env: [{name: A, value: x}, {name: B, value: s3cret}]").await;
+        let turned = of(", env: [{value: s3cret, name: B}, {value: x, name: A}]").await;
+        assert_eq!(env.same_as(&turned), Yes, "the order of the entries");
+        for other in [
+            "",
+            ", env: [{name: A, value: x}]",
+            ", env: [{name: A, value: s3cret}, {name: B, value: x}]",
+            ", args: [A, x, B, s3cret]",
+            ", args: [A, x], env: [{name: B, value: s3cret}]",
+        ] {
+            assert_eq!(env.same_as(&of(other).await), No, "{other}");
+        }
+        let json = serde_json::to_string(&env).expect("json");
+        assert!(!json.contains("s3cret"), "{json}");
+    }
+
+    #[tokio::test]
     async fn a_cluster_with_its_own_ca_can_move() {
         let own = ca(&pem("minikube"));
         let first = with(of("https://192.168.64.2:8443", &own).await, "one");
         for moved in [
             "https://192.168.64.9:8443",
             "https://127.0.0.1:5000",
-            REMOTE,
+            "https://kubernetes.docker.internal:6443",
         ] {
             let moved = of(moved, &own).await;
             assert_eq!(first.same_as(&with(moved.clone(), "one")), Yes);
             assert_eq!(first.same_as(&with(moved.clone(), "two")), No);
             assert_eq!(first.same_as(&moved), Unknown);
         }
+        // Not under another name, and not to or from a public address: one
+        // CA can sign for many clusters, as a company's does.
+        let named = format!("{own}, tls-server-name: other");
+        let public = with(of(REMOTE, &own).await, "one");
+        for (a, b) in [
+            (
+                &first,
+                &with(of("https://192.168.64.9:8443", &named).await, "one"),
+            ),
+            (
+                &first,
+                &with(of("https://192.168.64.2:8443", &named).await, "one"),
+            ),
+            (&first, &public),
+            (&public, &first),
+            (
+                &public,
+                &with(of("https://api2.example", &own).await, "one"),
+            ),
+            (&public, &with(of(REMOTE, &named).await, "one")),
+        ] {
+            assert_eq!(a.same_as(b), No);
+        }
+        let mut unread = public.clone();
+        unread.uid = None;
+        assert_eq!(first.same_as(&unread), No);
         // With the system's roots its name is what is proven.
         let public = with(of(REMOTE, "").await, "one");
         let other = with(of("https://api2.example", "").await, "one");

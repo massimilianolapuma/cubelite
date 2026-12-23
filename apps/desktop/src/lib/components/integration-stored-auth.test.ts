@@ -19,7 +19,7 @@ import PrometheusPreferences from "./PrometheusPreferences.svelte";
 import { app } from "#lib/stores/app.svelte.ts";
 import { elastic } from "#lib/stores/elastic.svelte.ts";
 import { prometheus } from "#lib/stores/prometheus.svelte.ts";
-import { elasticAuthMethod, elasticSaveAuth, prometheusAuthMethod, prometheusSaveAuth } from "#lib/tauri.ts";
+import { elasticAuthMethod, elasticSaveAuth, elasticTest, prometheusAuthMethod, prometheusSaveAuth, prometheusTest } from "#lib/tauri.ts";
 
 const target = { kind: "external", url: "https://one.example" } as const;
 
@@ -42,6 +42,7 @@ const FORMS = [
     stored: (method: Promise<"bearer" | "none">) =>
       vi.mocked(elasticAuthMethod).mockImplementation(async () => ({ method: await method, problem: null, otherEndpoint: false })),
     asked: vi.mocked(elasticAuthMethod),
+    testing: vi.mocked(elasticTest),
     saving: vi.mocked(elasticSaveAuth),
     sent: () => vi.mocked(elasticSaveAuth).mock.calls.map((c) => c[3]),
   },
@@ -55,6 +56,7 @@ const FORMS = [
     stored: (method: Promise<"bearer" | "none">) =>
       vi.mocked(prometheusAuthMethod).mockImplementation(async () => ({ method: await method, problem: null, otherEndpoint: false })),
     asked: vi.mocked(prometheusAuthMethod),
+    testing: vi.mocked(prometheusTest),
     saving: vi.mocked(prometheusSaveAuth),
     sent: () => vi.mocked(prometheusSaveAuth).mock.calls.map((c) => c[2]),
   },
@@ -288,5 +290,52 @@ describe.each(FORMS)("the stored credentials in the $name form", (form) => {
     slow.give("none");
     await waitFor(() => expect(form.savedUrl()).toBe("https://two.example"));
     expect(form.saving.mock.calls.map((call) => call.includes("prod"))).toEqual([true]);
+  });
+
+  /** The keychain has credentials of https://two.example; the saved endpoint is another. */
+  const ofTwo = () =>
+    form.asked.mockImplementation(async (...args) =>
+      JSON.stringify(args).includes("two.example") ? { method: "bearer", problem: null, otherEndpoint: false } : OTHER,
+    );
+
+  it("of another endpoint stay when its URL is typed back and saved", async () => {
+    ofTwo();
+    render(form.component);
+    expect(await screen.findByRole("alert")).toHaveTextContent("another endpoint");
+    await setUrl(form.url, "https://two.example");
+    await click("Save");
+    await waitFor(() => expect(form.savedUrl()).toBe("https://two.example"));
+    await waitFor(() => expect(select()).toHaveValue("bearer"));
+    expect(form.sent()).toEqual([]);
+  });
+
+  it("of another endpoint are removed by a save for a third one", async () => {
+    ofTwo();
+    render(form.component);
+    await screen.findByRole("alert");
+    await setUrl(form.url, "https://three.example");
+    await click("Save");
+    await waitFor(() => expect(form.savedUrl()).toBe("https://three.example"));
+    expect(form.sent()).toEqual([{ method: "none" }]);
+  });
+
+  it("of another endpoint stay when they cannot be read for the new one", async () => {
+    form.asked.mockResolvedValueOnce(OTHER).mockRejectedValue("Keychain error: locked");
+    render(form.component);
+    expect(await screen.findByRole("alert")).toHaveTextContent("another endpoint");
+    await setUrl(form.url, "https://three.example");
+    await click("Save");
+    await waitFor(() => expect(form.savedUrl()).toBe("https://three.example"));
+    expect(form.sent()).toEqual([]);
+  });
+
+  it("of another endpoint are used by a test with its URL typed back", async () => {
+    ofTwo();
+    render(form.component);
+    await screen.findByRole("alert");
+    await setUrl(form.url, "https://two.example");
+    await click("Test connection");
+    await waitFor(() => expect(form.testing).toHaveBeenCalledTimes(1));
+    expect(form.testing.mock.calls[0][3]).toBeUndefined();
   });
 });
