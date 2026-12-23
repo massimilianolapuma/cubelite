@@ -8,11 +8,12 @@
 //!
 //! Anyone who can write a Secret chooses that payload, and gzip makes a
 //! gigabyte of a Secret's 1 MiB: the document is read as a stream, up to
-//! [`MAX_RELEASE_BYTES`], and only the four texts shown are kept.
+//! [`MAX_RELEASE_BYTES`], and only the four texts shown are kept of it.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, BufReader, Read};
+use std::sync::{Mutex, PoisonError};
 
 use base64::Engine;
 use k8s_openapi::api::core::v1::Secret;
@@ -21,7 +22,12 @@ use serde::{Deserialize, Serialize};
 
 /// Most JSON read of one release. The largest releases that fit a Secret
 /// inflate to under 10 MiB.
-pub const MAX_RELEASE_BYTES: u64 = 64 * 1024 * 1024;
+///
+/// This is not what reading takes. An ordinary release takes about 100 KiB,
+/// but a single text, key or run of brackets is held in a buffer until it
+/// ends: made to fill the limit, a release takes 48 MiB while it is read
+/// (`tests/helm_memory.rs` measures it). A list reads its releases one by one.
+pub const MAX_RELEASE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Longest text kept of a release: a chart name, a version, a time.
 const MAX_TEXT_BYTES: usize = 1024;
@@ -243,6 +249,49 @@ fn decode_release_payload(raw: &[u8], cap: u64) -> Result<ReleaseTexts, TooLarge
     }
 }
 
+/// The release Secrets found over the limit, as uid and resourceVersion: the
+/// Overview loads the releases again at every change of the cluster, and each
+/// of these costs the reading of [`MAX_RELEASE_BYTES`] to say the same.
+#[derive(Default)]
+struct OverLimit(BTreeMap<String, String>);
+
+impl OverLimit {
+    fn contains(&self, uid: &str, version: &str) -> bool {
+        self.0.get(uid).is_some_and(|known| known == version)
+    }
+
+    fn insert(&mut self, uid: &str, version: &str) {
+        if self.0.len() >= MAX_REMEMBERED {
+            self.0.clear();
+        }
+        self.0.insert(uid.to_string(), version.to_string());
+    }
+}
+
+/// Most Secrets remembered in [`OverLimit`].
+const MAX_REMEMBERED: usize = 1024;
+
+static OVER_LIMIT: Mutex<OverLimit> = Mutex::new(OverLimit(BTreeMap::new()));
+
+/// The texts of a release Secret's payload; one known to be over the limit is
+/// not read again until it changes.
+fn read_release(secret: &Secret) -> Result<ReleaseTexts, TooLarge> {
+    let Some(payload) = secret.data.as_ref().and_then(|d| d.get("release")) else {
+        return Ok(ReleaseTexts::default());
+    };
+    let meta = &secret.metadata;
+    let object = meta.uid.as_deref().zip(meta.resource_version.as_deref());
+    let known = || OVER_LIMIT.lock().unwrap_or_else(PoisonError::into_inner);
+    if object.is_some_and(|(uid, version)| known().contains(uid, version)) {
+        return Err(TooLarge);
+    }
+    let read = decode_release_payload(&payload.0, MAX_RELEASE_BYTES);
+    if let (Err(TooLarge), Some((uid, version))) = (&read, object) {
+        known().insert(uid, version);
+    }
+    read
+}
+
 /// Parse a Helm release secret into a [`HelmReleaseInfo`].
 ///
 /// Returns `None` when the secret is not a Helm release secret (missing
@@ -254,12 +303,7 @@ pub fn parse_release_secret(secret: &Secret) -> Option<HelmReleaseInfo> {
     let revision = revision_of(secret);
     let status = labels.get("status").cloned();
 
-    let read = secret
-        .data
-        .as_ref()
-        .and_then(|d| d.get("release"))
-        .map(|bs| decode_release_payload(&bs.0, MAX_RELEASE_BYTES))
-        .unwrap_or_else(|| Ok(ReleaseTexts::default()));
+    let read = read_release(secret);
     let too_large = read.is_err();
     let texts = read.unwrap_or_default();
 
@@ -401,6 +445,53 @@ mod tests {
     fn payload(json: &str) -> Vec<u8> {
         let secret = helm_secret("web", "1", "deployed", Some(json));
         secret.data.expect("data")["release"].0.clone()
+    }
+
+    #[test]
+    fn releases_of_one_name_in_two_namespaces_are_two() {
+        let mut other = helm_secret("web", "7", "failed", None);
+        other.metadata.namespace = Some("shop".to_string());
+        let secrets = [helm_secret("web", "9", "deployed", None), other];
+        let out = latest_releases(&secrets);
+        let shown: Vec<_> = out
+            .iter()
+            .map(|r| (r.namespace.as_str(), r.name.as_str(), r.revision))
+            .collect();
+        assert_eq!(shown, [("default", "web", 9), ("shop", "web", 7)]);
+    }
+
+    #[test]
+    fn a_release_over_the_limit_is_read_once_until_it_changes() {
+        let small = r#"{"chart":{"metadata":{"name":"nginx"}}}"#;
+        let large = format!(r#"{{"pad":"{}"}}"#, "a".repeat(MAX_RELEASE_BYTES as usize));
+        let secret = |uid: &str, version: &str, json: &str| {
+            let mut secret = helm_secret("web", "1", "deployed", Some(json));
+            secret.metadata.uid = Some(uid.to_string());
+            secret.metadata.resource_version = Some(version.to_string());
+            parse_release_secret(&secret).expect("a release")
+        };
+        assert!(secret("read-once", "1", &large).too_large);
+        // The same object is not read: what it holds here would be shown.
+        let again = secret("read-once", "1", small);
+        assert!(again.too_large && again.chart.is_none());
+        // Another version of it, or another object, is.
+        for (uid, version) in [("read-once", "2"), ("another", "1")] {
+            let read = secret(uid, version, small);
+            assert!(!read.too_large, "{uid} {version}");
+            assert_eq!(read.chart.as_deref(), Some("nginx"));
+        }
+        // One read whole is read again: only the limit is remembered.
+        assert_eq!(secret("another", "1", "{}").chart, None);
+    }
+
+    #[test]
+    fn what_is_remembered_is_bounded() {
+        let mut seen = OverLimit::default();
+        for i in 0..=MAX_REMEMBERED {
+            seen.insert(&i.to_string(), "1");
+        }
+        assert!(seen.0.len() <= MAX_REMEMBERED);
+        assert!(seen.contains(&MAX_REMEMBERED.to_string(), "1"));
     }
 
     #[test]

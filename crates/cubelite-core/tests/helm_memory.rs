@@ -15,6 +15,10 @@ use k8s_openapi::ByteString;
 
 const MIB: usize = 1024 * 1024;
 
+/// Most a release may take at its worst: a buffer of 32 MiB, and the one of
+/// 16 MiB it was copied from.
+const MOST: usize = 50 * MIB;
+
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
@@ -85,16 +89,27 @@ fn measure(secret: &Secret) -> (serde_json::Value, usize) {
 const HEAD: &str = r#"{"chart":{"metadata":{"name":"nginx","version":"1.0.0"}},"info":{},"pad":"#;
 
 #[test]
-fn a_release_is_read_without_holding_its_payload() {
+fn a_release_costs_far_less_than_its_document() {
     // Under the limit: 8 MiB of an array nobody reads.
     let (info, peak) = measure(&release(&format!("{HEAD}[0"), ",0", 8 * MIB, "]}"));
     assert_eq!(info["chart"], "nginx-1.0.0");
     assert!(peak < MIB, "peak {} KiB for 8 MiB of array", peak / 1024);
 
-    // Over it: 65 MiB of one string.
-    let (info, peak) = measure(&release(&format!("{HEAD}\""), "a", 65 * MIB, "\"}"));
-    assert_eq!(info["status"], "deployed");
-    assert_eq!(info["chart"], serde_json::Value::Null);
-    assert_eq!(info["too_large"], true);
-    assert!(peak < MIB, "peak {} KiB for 65 MiB of string", peak / 1024);
+    // Over it, in the shapes that make a reader hold what it reads. A text or
+    // a key is held up to the limit, in a buffer that doubles as it grows.
+    let name = r#"{"chart":{"metadata":{"name":""#;
+    for (shape, head, pad, most) in [
+        ("a text not shown", format!("{HEAD}\""), "a", MIB),
+        ("an array", format!("{HEAD}[0"), ",0", MIB),
+        ("nesting", HEAD.to_string(), "[", MOST),
+        ("one key", "{\"".to_string(), "k", MOST),
+        ("a text that is shown", name.to_string(), "n", MOST),
+    ] {
+        print!("{shape}: ");
+        let (info, peak) = measure(&release(&head, pad, 40 * MIB, ""));
+        assert_eq!(info["status"], "deployed", "{shape}");
+        assert_eq!(info["chart"], serde_json::Value::Null, "{shape}");
+        assert_eq!(info["too_large"], true, "{shape}");
+        assert!(peak < most, "{shape}: peak {} MiB", peak / MIB);
+    }
 }

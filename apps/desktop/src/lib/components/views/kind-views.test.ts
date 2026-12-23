@@ -248,7 +248,7 @@ describe("HelmView", () => {
     const release = (name: string, too_large: boolean) => ({ name, namespace: "default", revision: 1, status: "deployed", chart: null, app_version: null, updated: null, too_large });
     await renderList(HelmView, "listHelmReleases", [release("huge", true), release("odd", false)]);
     const cell = screen.getByText("too large to read");
-    expect(cell).toHaveAttribute("title", "This release holds over 64 MiB of data, so CubeLite did not read its chart.");
+    expect(cell).toHaveAttribute("title", "This release holds over 32 MiB of data, so CubeLite did not read its chart.");
     expect(cell.closest('[role="button"]') ?? cell.parentElement).toHaveTextContent("huge");
     expect(screen.getAllByText("too large to read")).toHaveLength(1);
   });

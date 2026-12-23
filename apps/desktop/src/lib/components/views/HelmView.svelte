@@ -44,7 +44,7 @@
 		{#if release.too_large}
 			<span
 				class="type-body-sm truncate text-text-muted"
-				title="This release holds over 64 MiB of data, so CubeLite did not read its chart.">too large to read</span
+				title="This release holds over 32 MiB of data, so CubeLite did not read its chart.">too large to read</span
 			>
 		{:else}
 			<span class="type-data-sm truncate {release.chart ? 'text-text-muted' : 'text-text-subtle'}">
