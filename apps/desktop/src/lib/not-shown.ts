@@ -76,15 +76,16 @@ export function notShown(plural: string, missing: readonly NamespaceFailure[]): 
 export function notCounted(lists: readonly { plural: string; missing: readonly NamespaceFailure[] }[]): NotShown[] {
   const said: NotShown[] = [];
   for (const forbidden of [true, false]) {
-    const groups: Record<string, { plurals: string[]; failures: NamespaceFailure[] }> = {};
+    const groups = new Map<string, { plurals: string[]; failures: NamespaceFailure[] }>();
     for (const { plural, missing } of lists) {
       const failures = missing.filter((f) => f.forbidden === forbidden);
       if (failures.length === 0) continue;
       const names = failures.map((f) => f.namespace).join(",");
-      groups[names] ??= { plurals: [], failures };
-      groups[names].plurals.push(plural);
+      const group = groups.get(names) ?? { plurals: [], failures };
+      group.plurals.push(plural);
+      groups.set(names, group);
     }
-    for (const { plurals, failures } of Object.values(groups)) {
+    for (const { plurals, failures } of groups.values()) {
       const of = plurals.length === lists.length ? "" : `${joined(plurals, "and")} in `;
       const why = forbidden ? "not allowed" : "not loaded";
       said.push(sentence(`${why} ${plurals[0]}`, `Not counted: ${of}`, failures, ` (${why}).`));

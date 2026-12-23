@@ -90,6 +90,9 @@ describe("notCounted: what the Overview's figures leave out (§8)", () => {
   it("names the refused namespaces once when every figure lacks them", () => {
     expect(of([["pods", [refused("payments")]], ["deployments", [refused("payments")]]])).toEqual(["Not counted: payments (not allowed)."]);
   });
+  it("takes a namespace named like a property every object has", () => {
+    expect(of([["pods", [refused("constructor")]]])).toEqual(["Not counted: constructor (not allowed)."]);
+  });
   it("says of what, when only some figures lack them", () => {
     expect(
       of([["pods", []], ["deployments", [refused("payments")]], ["events", [refused("payments")]], ["secrets", [refused("billing")]]]),
