@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { EMPTY } from '#lib/empty.ts';
 	import PinToggle from '#lib/components/ui/PinToggle.svelte';
+	import NamespaceNotice from '#lib/components/ui/NamespaceNotice.svelte';
 	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Box from '@lucide/svelte/icons/box';
@@ -22,6 +23,7 @@
 	import ResourceSummaryCard from '#lib/components/ui/ResourceSummaryCard.svelte';
 	import StatCard from '#lib/components/ui/StatCard.svelte';
 	import { firingBadge } from '#lib/host-metrics.ts';
+	import { forbiddenTitle, NEEDS_NAMESPACE_LIST } from '#lib/list-state.ts';
 	import { coresDetail, memoryDetail, summarize } from '#lib/overview-summary.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { promOverview } from '#lib/stores/promOverview.svelte.ts';
@@ -98,6 +100,8 @@
 		<PinToggle />
 	</div>
 
+	<NamespaceNotice choose />
+
 	<div class="grid grid-cols-2 gap-3 xl:grid-cols-4">
 		<StatCard
 			label="Nodes"
@@ -108,21 +112,23 @@
 		/>
 		<StatCard
 			label="Pods running"
-			value="{summary.pods.running}/{summary.pods.total}"
+			value={resources.listRefused('pods') ? EMPTY : `${summary.pods.running}/${summary.pods.total}`}
 			icon={Box}
 			target="Pods"
 			onclick={() => app.navigate('pods')}
 		/>
 		<StatCard
 			label="Deploys healthy"
-			value="{summary.deployments.healthy}/{summary.deployments.total}"
+			value={resources.listRefused('deployments')
+				? EMPTY
+				: `${summary.deployments.healthy}/${summary.deployments.total}`}
 			icon={Layers}
 			target="Deployments"
 			onclick={() => app.navigate('deployments')}
 		/>
 		<StatCard
 			label="Warnings"
-			value={warnings.length}
+			value={resources.listRefused('events') ? EMPTY : warnings.length}
 			tone={warnings.length > 0 ? 'warn' : 'ok'}
 			icon={TriangleAlert}
 			target="Events"
@@ -160,7 +166,9 @@
 					<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 				</Button>
 			</div>
-			{#if warnings.length === 0}
+			{#if resources.listRefused('events')}
+				<p class="type-body-sm text-text-muted">{forbiddenTitle('events', app.namespace)}</p>
+			{:else if warnings.length === 0}
 				<p class="type-body-sm text-text-muted">No warning events.</p>
 			{:else}
 				<div class="flex flex-col gap-0.5">
@@ -189,6 +197,7 @@
 		<ResourceSummaryCard
 			title="Pods"
 			icon={Box}
+			forbidden={resources.listRefused('pods')}
 			rows={[
 				{ label: 'Total', value: summary.pods.total },
 				{ label: 'Running', value: summary.pods.running, tone: 'ok' },
@@ -199,6 +208,9 @@
 		<ResourceSummaryCard
 			title="Deployments"
 			icon={Layers}
+			forbidden={resources.listError('deployments') === NEEDS_NAMESPACE_LIST
+				? NEEDS_NAMESPACE_LIST
+				: resources.listRefused('deployments')}
 			rows={[
 				{ label: 'Total', value: summary.deployments.total },
 				{ label: 'Healthy', value: summary.deployments.healthy, tone: 'ok' },
@@ -219,6 +231,7 @@
 		<ResourceSummaryCard
 			title="Namespaces"
 			icon={FolderTree}
+			forbidden={resources.namespacesForbidden}
 			rows={[
 				{ label: 'Total', value: summary.namespaces.total },
 				{ label: 'Active', value: summary.namespaces.active, tone: 'ok' }

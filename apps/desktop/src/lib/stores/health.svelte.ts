@@ -5,6 +5,7 @@
  */
 
 import { probeCluster, type CapacityTotals } from "#lib/tauri.ts";
+import { isRefusal } from "#lib/overview-summary.ts";
 import { app } from "./app.svelte";
 import { clusters } from "./clusters.svelte";
 import { settings } from "./settings.svelte";
@@ -69,15 +70,17 @@ class HealthStore {
       const next: Record<string, ClusterHealth> = {};
       const seen = { ...settings.lastSeen.value };
       for (const r of results) {
-        if (r.reachable) seen[r.context] = now;
+        // A 403 is an answer: the user may not read /version, the cluster is there (#764).
+        const answered = r.reachable || isRefusal(r.error ?? "");
+        if (answered) seen[r.context] = now;
         next[r.context] = {
-          state: r.reachable ? "connected" : "unreachable",
+          state: answered ? "connected" : "unreachable",
           version: r.version,
           nodeCount: r.node_count,
           podCount: r.pod_count,
           issuePodCount: r.issue_pod_count,
           capacity: r.capacity,
-          reason: r.error,
+          reason: answered ? null : r.error,
           lastSeen: seen[r.context] ?? null,
         };
       }

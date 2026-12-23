@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { listState, type ListInput } from "./list-state";
+import { listState, NEEDS_NAMESPACE_LIST, type ListInput } from "./list-state";
 
 const base: ListInput = {
   nouns: ["pod", "pods"],
@@ -95,6 +95,24 @@ describe("listState", () => {
     });
     expect(listState({ ...base, nouns: ["node", "nodes"], namespaced: false, error: "403 Forbidden" })).toMatchObject({
       title: "You are not allowed to list nodes in this cluster.",
+    });
+  });
+
+  it("all namespaces refused says where to choose one; a cluster-scoped kind has none to choose (#764)", () => {
+    const hint = "Choose a namespace you can use in the top bar.";
+    const error = "pods is forbidden";
+    expect(listState({ ...base, namespace: null, error })).toMatchObject({ kind: "forbidden", hint });
+    // One the app fell back to, refused as well: the user did not choose it.
+    expect(listState({ ...base, error, landed: true })).toMatchObject({ kind: "forbidden", hint });
+    expect(listState({ ...base, error })).not.toHaveProperty("hint");
+    expect(listState({ ...base, namespace: null, namespaced: false, error })).not.toHaveProperty("hint");
+  });
+
+  it("deployments of all namespaces without the namespace list: what is missing, not a refusal nobody gave (#764)", () => {
+    expect(listState({ ...base, namespace: null, error: NEEDS_NAMESPACE_LIST })).toEqual({
+      kind: "forbidden",
+      title: "Deployments of all namespaces need the namespace list, which you are not allowed to read.",
+      hint: "Choose a namespace you can use in the top bar.",
     });
   });
 

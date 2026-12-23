@@ -12,6 +12,7 @@
 	import { dynamic } from '#lib/stores/dynamic.svelte.ts';
 	import { layout } from '#lib/stores/layout.svelte.ts';
 	import { lists } from '#lib/stores/lists.svelte.ts';
+	import { resources } from '#lib/stores/resources.svelte.ts';
 	import { LIST_ROW_ACTION, LIST_STICKY, SEARCH_FIELD } from '#lib/ui-classes.ts';
 
 	// Any ★ kind of the resource-kinds design (§5.1): the columns `kubectl get`
@@ -55,6 +56,7 @@
 			nouns: meta.nouns,
 			namespace: app.namespace,
 			namespaced,
+			landed: resources.landedRefused,
 			loaded: table !== undefined,
 			error: dynamic.errors[view] ?? null,
 			unavailable: dynamic.isUnavailable(view),

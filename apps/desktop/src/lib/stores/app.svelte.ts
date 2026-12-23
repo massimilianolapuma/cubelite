@@ -75,6 +75,8 @@ export interface ClusterSession {
   lists: ListsSession;
   view: View;
   namespace: string | null;
+  openingNamespace: string | null;
+  fellBackTo: string | null;
   selectedPod: PodInfo | null;
   selectedDeployment: DeploymentInfo | null;
   selectedNode: string | null;
@@ -98,6 +100,17 @@ class AppState {
   view = $state<View>("dashboard");
   /** Namespace filter; null = all namespaces. */
   namespace = $state<string | null>(null);
+  /**
+   * Where to go if the cluster refuses the lists of all namespaces (#764): the
+   * kubeconfig context's namespace, from the start of a connect until the
+   * cluster's first answer or the user's own choice. Null after that, so the
+   * fallback happens once and never against a choice.
+   */
+  openingNamespace: string | null = null;
+  /** The namespace the app fell back to and still shows; null when it did not, or the user has chosen since. */
+  fellBackTo = $state<string | null>(null);
+  /** The top bar's namespace menu is open. */
+  namespaceMenuOpen = $state(false);
   /** Lists show namespace groups: the preference is on and all namespaces are shown (#547). */
   get groupedLists(): boolean {
     return lists.groupByNamespace && this.namespace === null;
@@ -209,6 +222,13 @@ class AppState {
   podFilter = $state("");
   deploymentFilter = $state("");
 
+  /** The user's choice of a namespace, or of all (null): nothing replaces it (#764). */
+  selectNamespace(namespace: string | null): void {
+    this.namespace = namespace;
+    this.openingNamespace = null;
+    this.fellBackTo = null;
+  }
+
   navigate(view: View): void {
     this.view = view;
     this.selectedPod = null;
@@ -217,10 +237,15 @@ class AppState {
     this.selectedObject = null;
   }
 
-  /** Reset per-cluster state on switch (spec: reset namespace, clear selections). */
-  resetForClusterSwitch(): void {
+  /**
+   * Reset per-cluster state on switch (spec: reset namespace, clear selections).
+   * `openingNamespace` is the new context's, for a cluster that refuses "all".
+   */
+  resetForClusterSwitch(openingNamespace: string | null = null): void {
     lists.resetSession();
     this.namespace = null;
+    this.openingNamespace = openingNamespace;
+    this.fellBackTo = null;
     this.selectedPod = null;
     this.selectedDeployment = null;
     this.selectedNode = null;
@@ -236,6 +261,8 @@ class AppState {
       lists: lists.session(),
       view: this.view,
       namespace: this.namespace,
+      openingNamespace: this.openingNamespace,
+      fellBackTo: this.fellBackTo,
       selectedPod: this.selectedPod,
       selectedDeployment: this.selectedDeployment,
       selectedNode: this.selectedNode,
@@ -254,6 +281,8 @@ class AppState {
     lists.restoreSession(session.lists);
     this.view = session.view;
     this.namespace = session.namespace;
+    this.openingNamespace = session.openingNamespace;
+    this.fellBackTo = session.fellBackTo;
     this.selectedPod = session.selectedPod;
     this.selectedDeployment = session.selectedDeployment;
     this.selectedNode = session.selectedNode;

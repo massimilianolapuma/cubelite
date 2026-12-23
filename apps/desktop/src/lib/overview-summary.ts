@@ -103,3 +103,32 @@ export function memoryDetail(usedBytes: number, allocatableBytes: number): strin
 export function isForbiddenError(message: string): boolean {
   return /\bforbidden\b|\b403\b/i.test(message);
 }
+
+/**
+ * The code of the Status that ends kube's text of an answered error,
+ * `ApiError: <message>: <reason> (Status { status: …, code: 403, message: "…" … })`.
+ * The message is any text and is there twice, so it may quote a Status of its
+ * own: the first copy comes before the real one, and in the second the quotes
+ * are escaped, which this does not match. So the last match is the real one.
+ */
+function statusCode(message: string): string | null {
+  const own = [...message.matchAll(/\(Status \{ (?:status: [\w()]+, )?code: (\d+), \w+: "/g)].at(-1);
+  return own?.[1] ?? null;
+}
+
+/**
+ * True when the API server answered with a 403: the cluster is there and
+ * refused the request (#764). Stricter than `isForbiddenError`, as it tells a
+ * reachable cluster from one that is not: the text of a transport failure may
+ * hold a host name, and a credential plugin its own server's 403.
+ */
+export function isRefusal(message: string): boolean {
+  // An answer of the API server: its code says which, whatever its text quotes.
+  if (/^(?:kubernetes client error: )?ApiError: /.test(message)) {
+    const code = statusCode(message);
+    if (code !== null) return code === "403";
+  } else if (/\b(ServiceError|HyperError|auth error)\b/i.test(message)) {
+    return false;
+  }
+  return isForbiddenError(message);
+}

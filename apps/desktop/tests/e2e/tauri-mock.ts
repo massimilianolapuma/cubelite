@@ -831,6 +831,13 @@ export const FIXTURES = {
    * everything else reachable).
    */
   probes: {} as Record<string, Record<string, unknown>>,
+  /**
+   * Contexts whose user may list only some namespaces (#764): every other list,
+   * the cluster-wide ones included, answers 403 as the API server does; so does
+   * the namespace list unless `namespaces` is true, and the pods of all unless
+   * `allPods` is. A context not here allows all.
+   */
+  rbac: {} as Record<string, { allowed: string[]; namespaces?: boolean; allPods?: boolean }>,
   podContainers: [
     {
       name: "worker",
@@ -1207,6 +1214,27 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     }
   };
 
+  // The lists a context's user may not read (fixtures.rbac, #764).
+  const CLUSTER_LISTS = ["list_nodes", "cluster_capacity"];
+  const NAMESPACED_LISTS = [
+    "list_pods", "list_deployments", "list_events", "list_pod_metrics", "list_configmaps", "list_services",
+    "list_ingresses", "list_helm_releases", "list_jobs", "list_cronjobs", "list_statefulsets", "list_pvcs",
+    "list_secrets", "list_daemonsets", "list_resource_table",
+  ];
+  const authorize = (cmd, args) => {
+    const rule = fixtures.rbac[args.context];
+    if (!rule) return;
+    const refuse = (what, where) => {
+      throw 'kubernetes client error: ApiError: ' + what + ' is forbidden: User "dev" cannot list resource "' + what +
+        '" in API group "" ' + where + ' (Status { status: Some(Failure), code: 403, reason: "Forbidden" })';
+    };
+    if (cmd === "list_namespaces" && !rule.namespaces) refuse("namespaces", "at the cluster scope");
+    if (CLUSTER_LISTS.includes(cmd)) refuse("nodes", "at the cluster scope");
+    if (!NAMESPACED_LISTS.includes(cmd) || rule.allowed.includes(args.namespace)) return;
+    if (cmd === "list_pods" && rule.allPods && !args.namespace) return;
+    refuse(cmd.slice(5).replace("_", ""), args.namespace ? 'in the namespace "' + args.namespace + '"' : "at the cluster scope");
+  };
+
   // The drains running, by id: whether Stop was pressed.
   const drainRuns = {};
 
@@ -1334,7 +1362,9 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         fixtures.contexts = fixtures.contexts.map((c) => ({ ...c, is_active: c.name === args.contextName }));
         return null;
       }
-      case "list_pods": return args.namespace && args.namespace !== "default" ? [] : fixtures.pods;
+      case "list_pods":
+        if (fixtures.rbac[args.context]) return fixtures.pods.filter((p) => !args.namespace || p.namespace === args.namespace);
+        return args.namespace && args.namespace !== "default" ? [] : fixtures.pods;
       case "list_namespaces": return fixtures.namespaces;
       case "list_deployments": return args.namespace === "default" ? fixtures.deployments : [];
       case "list_events": return fixtures.events;
@@ -1779,6 +1809,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       }
       if (cmd.startsWith("plugin:event|")) return callbackId++;
       guard(cmd, args ?? {});
+      authorize(cmd, args ?? {});
       return responses(cmd, args ?? {});
     },
   };

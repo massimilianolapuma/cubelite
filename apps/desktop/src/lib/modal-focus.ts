@@ -184,11 +184,16 @@ function onKeydown(event: KeyboardEvent): void {
  *   focus has not been put somewhere else meanwhile (by the dialog's owner).
  *   An opener that has left the page meanwhile (a button its dialog swapped for
  *   other content, #630) hands the focus to the dialog still open underneath,
- *   at its `initial` target, rather than to `<body>`.
+ *   at its `initial` target, rather than to `<body>`. A function is asked on
+ *   close: for an opener that may be drawn anew while the dialog is open.
  */
 export function holdFocus(
   dialog: HTMLElement,
-  options: { opener: HTMLElement | null; initial: () => HTMLElement | null; keep?: readonly Element[] },
+  options: {
+    opener: HTMLElement | null | (() => HTMLElement | null);
+    initial: () => HTMLElement | null;
+    keep?: readonly Element[];
+  },
 ): () => void {
   const layer: Layer = { dialog, keep: options.keep ?? [], initial: options.initial };
   layers.push(layer);
@@ -217,12 +222,12 @@ export function holdFocus(
       document.removeEventListener("keyup", catchFocus);
     }
     applyInert();
-    const opener = options.opener;
     // Once the dialog has left the page; its owner may have moved focus by then.
     queueMicrotask(() => {
       const active = document.activeElement;
       const lost = active === null || active === document.body || !active.isConnected || dialog.contains(active);
       if (!lost) return;
+      const opener = typeof options.opener === "function" ? options.opener() : options.opener;
       if (opener !== null && opener.isConnected && opener.closest("[inert]") === null) {
         opener.focus({ preventScroll: true });
         return;

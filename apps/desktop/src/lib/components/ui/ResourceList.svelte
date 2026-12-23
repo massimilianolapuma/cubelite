@@ -8,6 +8,7 @@
 	import { applyChips, chipViews, type ChipDef } from '#lib/status-chips.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { lists } from '#lib/stores/lists.svelte.ts';
+	import { resources } from '#lib/stores/resources.svelte.ts';
 	import { LIST_ROW, LIST_ROW_ACTION, LIST_STICKY } from '#lib/ui-classes.ts';
 
 	// A list of one resource kind (Tonal §8.1): the shared card, the status
@@ -109,6 +110,7 @@
 			nouns,
 			namespace: app.namespace,
 			namespaced,
+			landed: resources.landedRefused,
 			loaded,
 			error,
 			total: before,

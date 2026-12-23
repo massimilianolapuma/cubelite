@@ -37,6 +37,26 @@ beforeEach(() => {
 });
 
 describe("health.probeAll", () => {
+  it("a cluster that refuses the probe with a 403 answered: connected, with no version (#764)", async () => {
+    vi.mocked(probeCluster).mockImplementation(async (_kc, context) => ({
+      context,
+      reachable: false,
+      version: null,
+      node_count: null,
+      pod_count: null,
+      issue_pod_count: null,
+      capacity: null,
+      error:
+        context === "prod"
+          ? 'ApiError: forbidden: User "dev" cannot get path "/version" (Status { status: Some(Failure), code: 403, message: "forbidden" })'
+          : 'ApiError: Unauthorized (Status { status: Some(Failure), code: 401, message: "Unauthorized" })',
+    }));
+    await health.probeAll();
+    expect(health.for("prod")).toMatchObject({ state: "connected", version: null, reason: null });
+    expect(health.for("prod").lastSeen).not.toBeNull();
+    expect(health.for("staging").state).toBe("unreachable");
+  });
+
   it("records reachable clusters with version/node count and persists lastSeen", async () => {
     vi.mocked(probeCluster).mockImplementation(async (_kc, context) =>
       context === "prod"
