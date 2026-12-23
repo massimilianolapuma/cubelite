@@ -109,8 +109,8 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     // Cordon and uncordon a node (#664).
     ("set_node_schedulable", Kind::Write),
     // A node's drain (#664 §5): its review reads, its start cordons and
-    // evicts. Its stop writes nothing, so a cluster made read-only while a
-    // drain runs can still stop it.
+    // evicts, and asks for this access again before each eviction. Its stop
+    // writes nothing: it is never refused.
     ("drain_plan", Kind::Read),
     ("start_drain", Kind::Write),
     ("stop_drain", Kind::Read),

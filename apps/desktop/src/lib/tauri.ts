@@ -1334,7 +1334,7 @@ export type CordonStepKind = "already" | "pending" | "done" | "not_allowed" | "f
 /** The cordon that comes first; `message` with `failed`. */
 export type CordonStep = { state: CordonStepKind; message?: string };
 /** `arrived`: every reviewed pod is gone, but pods that arrived after the review are still there. */
-export type DrainEnd = "drained" | "arrived" | "stopped" | "timed_out" | "refused";
+export type DrainEnd = "drained" | "arrived" | "stopped" | "read_only" | "timed_out" | "refused";
 /**
  * A drain's progress, sent whole as `drain-progress:{id}` on every change;
  * `arrived`: evictable pods found once cordoned that the review did not show

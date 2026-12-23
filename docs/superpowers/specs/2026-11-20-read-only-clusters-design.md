@@ -170,6 +170,11 @@ It also tells every window when an unlock ends, and the interface follows:
 - **YAML being edited**: the text is kept (it can be copied), Apply is disabled with the reason.
 - **Resources editor open**: Review and Apply are disabled with the reason.
 - **Scale waiting on its 800 ms debounce**: the backend refuses it; the usual error appears.
+- **Drain that runs** (#664): it stops before its next eviction, whatever made the cluster
+  read-only: the end of the unlock, Make read-only, or another instance. Read-only means no more
+  changes, also from work that began before. The access is asked again right before the cordon and
+  before each eviction; pods already evicted finish terminating, and the node stays cordoned. The end
+  says why it stopped and what was done (node maintenance spec, §5.3).
 
 ### 4.5 The guard
 
@@ -435,6 +440,8 @@ it (§4.4).
   - timed unlock: allowed before the end, refused after (clock injected), event emitted;
   - a context made read-only by another process (file changed on disk) is refused at the next
     write;
+  - a running drain asks for no eviction after its context becomes read-only, also when the lock
+    lands between the check and the request;
   - a context never seen goes through first sight in the guard;
   - `exec_send` refused after the session's context becomes read-only, `stop_exec` allowed;
   - first sight: production read-only, others writable, a vanished context keeps its record;

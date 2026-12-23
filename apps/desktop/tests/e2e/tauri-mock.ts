@@ -1548,6 +1548,11 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
             progress.end = "stopped";
             return emit();
           }
+          // The access is asked again before each eviction, as in the core.
+          if (!writeAllowed(args.context)) {
+            progress.end = "read_only";
+            return emit();
+          }
           let asking = progress.pods.filter((p) => p.state === "evicting").length;
           for (const p of progress.pods) {
             if (p.state === "waiting" && asking < 5) {

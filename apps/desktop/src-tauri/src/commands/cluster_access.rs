@@ -41,7 +41,9 @@ use cubelite_core::environment::{detect, validate_variants, Environment, Variant
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+use super::nodes::stop_locked_drains;
 
 /// The settings file's name in the app config directory.
 pub const FILE_NAME: &str = "cluster-access.json";
@@ -1110,7 +1112,10 @@ fn complete(variants: &Variants) -> Variants {
     )
 }
 
-fn changed(app: &AppHandle) {
+/// The settings changed: a cluster that is read-only now has its drains
+/// stopped, then every window is told.
+fn changed<R: Runtime>(app: &AppHandle<R>) {
+    stop_locked_drains(app);
     // A closed window cannot be told; nothing else to do.
     let _ = app.emit(CLUSTER_SETTINGS_CHANGED, ());
 }
@@ -1165,8 +1170,8 @@ pub async fn make_cluster_writable(
 
 /// Make a context read-only, ending any timed unlock.
 #[tauri::command]
-pub async fn make_cluster_read_only(
-    app: AppHandle,
+pub async fn make_cluster_read_only<R: Runtime>(
+    app: AppHandle<R>,
     state: tauri::State<'_, ClusterAccessState>,
     context: String,
 ) -> Result<ClusterSettingsView, String> {
@@ -1192,18 +1197,26 @@ pub async fn set_cluster_access_preferences(
 /// Once a second for the life of the app: ends the timed unlocks by the wall
 /// clock (a tick late after a sleep ends them at once) and notices changes
 /// another instance made to the file; tells every window when either
-/// happened.
-pub async fn run_ticker(app: AppHandle) {
+/// happened. The drains of a cluster found read-only are stopped.
+pub async fn run_ticker<R: Runtime>(app: AppHandle<R>) {
     let mut every = tokio::time::interval(Duration::from_secs(1));
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         every.tick().await;
-        let Some(state) = app.try_state::<ClusterAccessState>() else {
-            continue;
-        };
-        if state.tick() {
-            changed(&app);
-        }
+        tick_once(&app);
+    }
+}
+
+/// One second of [`run_ticker`].
+pub(crate) fn tick_once<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<ClusterAccessState>() else {
+        return;
+    };
+    if state.tick() {
+        changed(app);
+    } else {
+        // A write check may have read another instance's lock since the last tick.
+        stop_locked_drains(app);
     }
 }
 

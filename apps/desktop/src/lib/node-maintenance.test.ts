@@ -115,6 +115,7 @@ import {
   budgetWait,
   canStartDrain,
   reviewWarnings,
+  unlockWarning,
 } from "./node-maintenance.ts";
 import type { BudgetInfo, DrainPlan, DrainPod, DrainProgress, PodProgress } from "#lib/tauri.ts";
 
@@ -332,6 +333,30 @@ const progress = (pods: PodProgress[], end: DrainProgress["end"] = null, cordon:
   end,
 });
 
+describe("an unlock that may end before the drain", () => {
+  const MIN = 60_000;
+
+  it("warns when less is left than a drain may take, and says what happens then", () => {
+    expect(unlockWarning(plan(), "prod-aks", 5 * MIN)).toBe(
+      "prod-aks is writable for 5 min more, and a drain can take up to 10 minutes. If it becomes read-only first, the drain stops: the pods not evicted yet stay, and the node stays cordoned.",
+    );
+    expect(unlockWarning(plan(), "prod-aks", 40_000)).toMatch(/^prod-aks is writable for 40 s more/);
+    expect(unlockWarning(plan(), "prod-aks", 10 * MIN)).toBeNull();
+  });
+
+  it("does not warn without a timed unlock, nor when nothing is evicted", () => {
+    expect(unlockWarning(plan(), "prod-aks", null)).toBeNull();
+    expect(unlockWarning(plan({ pods: [drainPod({ group: "daemon_set" })] }), "prod-aks", MIN)).toBeNull();
+  });
+
+  it("comes first in the line beside Drain, without a time: a status read again each second says nothing", () => {
+    expect(reviewWarnings(plan(), true)).toBe("the unlock may end before the drain (details below)");
+    expect(reviewWarnings(plan({ budgets: [budget({})] }), true)).toBe(
+      "the unlock may end before the drain · 1 budget holds pods back (details below)",
+    );
+  });
+});
+
 describe("the drain's progress", () => {
   it("counts what is gone, what is refused or held back, and the time", () => {
     const p = progress([progressPod("a", "gone"), progressPod("b", "terminating"), progressPod("c", "waiting")]);
@@ -451,6 +476,39 @@ describe("the drain's progress", () => {
       message: "Drain of aks-pool1-1 not finished: 1 pod is still there.",
     });
     expect(drainLine(arrived)).toEqual({ glyph: "err", text: "Drain not finished: 1 pod still there" });
+  });
+
+  it("stopped by a cluster that became read-only: says so, what was done, and that the node is still cordoned", () => {
+    // Evicted: gone, or terminating (its eviction was accepted).
+    const locked = progress(
+      [progressPod("a", "gone"), progressPod("b", "terminating"), progressPod("c", "evicting"), progressPod("d", "waiting")],
+      "read_only",
+    );
+    expect(drainEndSentence(plan(), locked, "prod-aks")).toBe(
+      "The drain stopped because prod-aks became read-only: 2 of 4 pods were evicted. aks-pool1-1 is still cordoned.",
+    );
+    expect(drainEndSentence(plan(), progress([progressPod("a", "waiting")], "read_only", { state: "already" }), "prod-aks")).toBe(
+      "The drain stopped because prod-aks became read-only: 0 of 1 pod was evicted. aks-pool1-1 is still cordoned.",
+    );
+    expect(drainTitle("aks-pool1-1", locked)).toBe("Drain of aks-pool1-1 not finished");
+    expect(drainToast(locked, "", "prod-aks")).toEqual({
+      tone: "warn",
+      message: "Drain of aks-pool1-1 stopped: prod-aks became read-only. 2 of 4 pods evicted; the node is still cordoned.",
+    });
+    expect(drainLine(locked)).toEqual({ glyph: "warn", text: "Drain stopped, cluster read-only: 2 of 4 evicted" });
+  });
+
+  it("read-only before the cordon: nothing was changed, and the node is not said to be cordoned", () => {
+    const locked = progress([progressPod("a", "waiting")], "read_only", { state: "pending" });
+    expect(drainEndSentence(plan(), locked, "prod-aks")).toBe(
+      "The drain stopped because prod-aks became read-only: nothing was evicted, and aks-pool1-1 was not cordoned.",
+    );
+    expect(drainToast(locked, " on prod-aks", "prod-aks")).toEqual({
+      tone: "warn",
+      message: "Drain of aks-pool1-1 on prod-aks stopped: prod-aks became read-only. Nothing was evicted, and the node was not cordoned.",
+    });
+    expect(drainLine(locked)).toEqual({ glyph: "warn", text: "Drain stopped, cluster read-only: nothing was evicted" });
+    expect(progressContext("prod-aks", locked, null)).toBe("prod-aks · not cordoned · 0 of 1 evicted");
   });
 
   it("ends with nothing evicted when the cordon was refused", () => {

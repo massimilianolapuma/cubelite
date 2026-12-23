@@ -15,13 +15,17 @@
 //! - A pod is gone when it no longer exists or has another UID, polled every
 //!   [`DrainTiming::poll`].
 //! - At most [`CONCURRENCY`] requests are in flight.
+//! - Its cluster may become read-only while it runs. `may_write` is asked right
+//!   before the cordon and before each eviction, and a no stops the whole
+//!   drain; whoever locks the cluster also presses
+//!   [`DrainStop::stop_read_only`], so a drain that only waits ends at once.
 //! - [`DrainStop`] stops it: no new eviction is asked, a request in flight
 //!   finishes, and pods already evicted finish terminating on their own.
 //!
 //! Time is tokio's: the tests run on its paused clock, so they wait for
 //! nothing, and the intervals are given by the caller.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -160,6 +164,8 @@ pub enum DrainEnd {
     Arrived,
     /// Stopped by the user.
     Stopped,
+    /// Stopped because its cluster became read-only.
+    ReadOnly,
     /// The timeout came with pods still there.
     TimedOut,
     /// The cordon or an eviction was refused; every other pod is gone.
@@ -188,9 +194,18 @@ pub struct DrainStop(Arc<StopInner>);
 
 #[derive(Debug, Default)]
 struct StopInner {
-    stopped: AtomicBool,
+    /// Why it was pressed, the first time: one of [`RUNNING`], [`BY_USER`],
+    /// [`BY_LOCK`].
+    pressed: AtomicU8,
     notify: Notify,
 }
+
+/// Not pressed.
+const RUNNING: u8 = 0;
+/// Pressed by the user.
+const BY_USER: u8 = 1;
+/// Pressed because the cluster became read-only.
+const BY_LOCK: u8 = 2;
 
 impl DrainStop {
     /// A stop not pressed yet.
@@ -200,13 +215,36 @@ impl DrainStop {
 
     /// Stop the drain: no new eviction is asked.
     pub fn stop(&self) {
-        self.0.stopped.store(true, Ordering::SeqCst);
+        self.press(BY_USER);
+    }
+
+    /// Press it for `why`; the first reason is kept.
+    fn press(&self, why: u8) {
+        let _ = self
+            .0
+            .pressed
+            .compare_exchange(RUNNING, why, Ordering::SeqCst, Ordering::SeqCst);
         self.0.notify.notify_waiters();
+    }
+
+    /// Stop the drain because its cluster became read-only: no new eviction
+    /// is asked, and it ends [`DrainEnd::ReadOnly`].
+    pub fn stop_read_only(&self) {
+        self.press(BY_LOCK);
     }
 
     /// It was pressed.
     pub fn is_stopped(&self) -> bool {
-        self.0.stopped.load(Ordering::SeqCst)
+        self.reason().is_some()
+    }
+
+    /// How the drain ends for it, once it was pressed.
+    fn reason(&self) -> Option<DrainEnd> {
+        match self.0.pressed.load(Ordering::SeqCst) {
+            BY_USER => Some(DrainEnd::Stopped),
+            BY_LOCK => Some(DrainEnd::ReadOnly),
+            _ => None,
+        }
     }
 
     /// Resolves once it is pressed.
@@ -297,11 +335,21 @@ struct Run<'a, F: Fn(&DrainProgress)> {
     timing: DrainTiming,
     deadline: Instant,
     stop: &'a DrainStop,
+    may_write: &'a (dyn Fn() -> bool + Send + Sync),
     slots: Semaphore,
     tracker: Tracker<'a, F>,
 }
 
 impl<F: Fn(&DrainProgress)> Run<'_, F> {
+    /// Whether the cluster may be written now. A no stops the whole drain.
+    fn still_writable(&self) -> bool {
+        if (self.may_write)() {
+            return true;
+        }
+        self.stop.stop_read_only();
+        false
+    }
+
     /// Evict one pod, asking again while a budget holds it back, then follow
     /// it until it is gone. Returns at the stop or the timeout.
     async fn pod(&self, index: usize, target: &DrainTarget) {
@@ -326,7 +374,16 @@ impl<F: Fn(&DrainProgress)> Run<'_, F> {
             };
             // The semaphore is never closed.
             let Ok(slot) = slot else { return };
+            // Asked last, with nothing to wait for between it and the request.
+            if !self.still_writable() {
+                return;
+            }
             self.tracker.set(index, PodDrainState::Evicting);
+            // Pressed since the check: nothing was sent, and the pod says so.
+            if self.stop.is_stopped() {
+                self.tracker.set(index, PodDrainState::Waiting);
+                return;
+            }
             // Neither Stop nor the timeout waits for an API call that hangs.
             let params = PostParams::default();
             let evict = api.create_subresource::<_, serde_json::Value>(
@@ -411,7 +468,9 @@ impl KubeClient {
     /// Drain the node `node`: cordon it first unless it is cordoned now,
     /// name the evictable pods that arrived after the review, then evict
     /// `targets` (the reviewed pods), each with its UID as a precondition,
-    /// and follow each until it is gone. `report` is called with the whole
+    /// and follow each until it is gone. `may_write` says whether the cluster
+    /// may be written now: it is asked before the cordon and before each
+    /// eviction, and must not take long. `report` is called with the whole
     /// progress on every change, the first time before any request; the last
     /// progress is returned, with its end.
     pub async fn drain(
@@ -420,6 +479,7 @@ impl KubeClient {
         targets: Vec<DrainTarget>,
         timing: DrainTiming,
         stop: &DrainStop,
+        may_write: impl Fn() -> bool + Send + Sync,
         report: impl Fn(&DrainProgress) + Send + Sync,
     ) -> DrainProgress {
         let deadline = Instant::now() + timing.timeout;
@@ -428,6 +488,7 @@ impl KubeClient {
             timing,
             deadline,
             stop,
+            may_write: &may_write,
             slots: Semaphore::new(CONCURRENCY),
             tracker: Tracker {
                 progress: Mutex::new(DrainProgress {
@@ -458,6 +519,9 @@ impl KubeClient {
         );
         if cordoned {
             run.tracker.update(|p| p.cordon = CordonStep::Already);
+        } else if !run.still_writable() {
+            run.tracker.update(|p| p.end = Some(DrainEnd::ReadOnly));
+            return run.tracker.snapshot();
         } else {
             let step = match self.set_node_schedulable(node, false).await {
                 Ok(()) => CordonStep::Done,
@@ -494,8 +558,8 @@ impl KubeClient {
             let settled = p.pods.iter().all(|p| p.state.settled());
             p.end = Some(if all_gone && p.arrived.is_empty() {
                 DrainEnd::Drained
-            } else if stop.is_stopped() {
-                DrainEnd::Stopped
+            } else if let Some(why) = stop.reason() {
+                why
             } else if all_gone {
                 DrainEnd::Arrived
             } else if settled {
@@ -533,6 +597,7 @@ impl KubeClient {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
 
     use http::{Method, StatusCode};
     use serde_json::{json, Value};
@@ -699,18 +764,46 @@ mod tests {
         stop: DrainStop,
         stop_after: Option<StopWhen>,
     ) -> Run {
+        let stopper = stop.clone();
+        run_locked(
+            cluster,
+            targets,
+            stop,
+            || true,
+            move |p| {
+                if stop_after.as_ref().is_some_and(|f| f(p)) {
+                    stopper.stop();
+                }
+            },
+        )
+        .await
+    }
+
+    /// The same, asking `may_write` as the access of its cluster, with
+    /// `on_report` called at each report.
+    async fn run_locked(
+        cluster: Cluster,
+        targets: Vec<DrainTarget>,
+        stop: DrainStop,
+        may_write: impl Fn() -> bool + Send + Sync,
+        on_report: impl Fn(&DrainProgress) + Send + Sync,
+    ) -> Run {
         let start = Instant::now();
         let shared: Shared = Arc::new(Mutex::new(cluster));
         let (client, server) = mock_client_or_hang(serve(shared.clone(), start));
         let reports = Mutex::new(Vec::new());
-        let stopper = stop.clone();
         let last = client
-            .drain("aks-pool1-1", targets, DrainTiming::default(), &stop, |p| {
-                reports.lock().expect("reports").push(p.clone());
-                if stop_after.as_ref().is_some_and(|f| f(p)) {
-                    stopper.stop();
-                }
-            })
+            .drain(
+                "aks-pool1-1",
+                targets,
+                DrainTiming::default(),
+                &stop,
+                may_write,
+                |p| {
+                    reports.lock().expect("reports").push(p.clone());
+                    on_report(p);
+                },
+            )
             .await;
         let took = start.elapsed();
         let seen = requests(client, server).await;
@@ -809,6 +902,7 @@ mod tests {
                 vec![target("api")],
                 DrainTiming::default(),
                 &DrainStop::new(),
+                || true,
                 |_| {},
             )
             .await;
@@ -1001,6 +1095,130 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_cluster_found_read_only_is_asked_for_no_further_eviction() {
+        // Locked by another instance while a budget holds the pod back: nobody
+        // presses Stop, the drain finds out when it is about to ask again.
+        let mut cluster = Cluster::default();
+        cluster
+            .evictions
+            .insert("worker".into(), vec![budget_refusal()]);
+        let writable = AtomicBool::new(true);
+        let r = run_locked(
+            cluster,
+            vec![target("worker")],
+            DrainStop::new(),
+            || writable.load(Ordering::SeqCst),
+            |p| {
+                if matches!(p.pods[0].state, PodDrainState::WaitingForBudget { .. }) {
+                    writable.store(false, Ordering::SeqCst);
+                }
+            },
+        )
+        .await;
+        assert_eq!(r.last.end, Some(DrainEnd::ReadOnly));
+        assert_eq!(evictions(&r.seen).len(), 1, "the one before the lock");
+        assert_eq!(r.took, Duration::from_secs(5), "found at the retry");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_check_that_fails_stops_every_pod_of_the_drain() {
+        let targets: Vec<DrainTarget> = (0..12).map(|i| target(&format!("p{i}"))).collect();
+        let mut cluster = Cluster::default();
+        for t in &targets {
+            cluster.polls_left.insert(t.name.clone(), u32::MAX);
+        }
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let r = run_locked(
+            cluster,
+            targets,
+            DrainStop::new(),
+            || checks.fetch_add(1, Ordering::SeqCst) < 7,
+            |_| {},
+        )
+        .await;
+        assert_eq!(r.last.end, Some(DrainEnd::ReadOnly));
+        let asked = evictions(&r.seen).len();
+        assert!(asked <= 7, "{asked} evictions for 7 checks passed");
+        assert!(r.took < Duration::from_secs(5), "{:?}", r.took);
+        let waiting = |p: &&PodProgress| p.state == PodDrainState::Waiting;
+        assert!(r.last.pods.iter().filter(waiting).count() >= 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lock_that_lands_between_the_check_and_the_eviction_sends_nothing() {
+        // During the check itself, which has read "writable" already.
+        let stop = DrainStop::new();
+        let locks = stop.clone();
+        let r = run_locked(
+            Cluster::default(),
+            vec![target("api")],
+            stop,
+            || {
+                locks.stop_read_only();
+                true
+            },
+            |_| {},
+        )
+        .await;
+        assert_eq!(r.last.end, Some(DrainEnd::ReadOnly));
+        assert!(evictions(&r.seen).is_empty(), "{:?}", r.times);
+        assert_eq!(states(&r.last), [("api", &PodDrainState::Waiting)]);
+
+        // After the check, when the pod is already said to be evicting.
+        let stop = DrainStop::new();
+        let locks = stop.clone();
+        let r = run_locked(
+            Cluster::default(),
+            vec![target("api")],
+            stop,
+            || true,
+            |p| {
+                if p.pods[0].state == PodDrainState::Evicting {
+                    locks.stop_read_only();
+                }
+            },
+        )
+        .await;
+        assert_eq!(r.last.end, Some(DrainEnd::ReadOnly));
+        assert!(evictions(&r.seen).is_empty(), "{:?}", r.times);
+        assert_eq!(
+            states(&r.last),
+            [("api", &PodDrainState::Waiting)],
+            "it was not asked: it does not read as an eviction without an answer"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cluster_read_only_before_the_cordon_is_not_written_at_all() {
+        let r = run_locked(
+            schedulable(),
+            vec![target("api")],
+            DrainStop::new(),
+            || false,
+            |_| {},
+        )
+        .await;
+        assert_eq!(r.last.end, Some(DrainEnd::ReadOnly));
+        assert_eq!(r.last.cordon, CordonStep::Pending);
+        assert_eq!(states(&r.last), [("api", &PodDrainState::Waiting)]);
+        assert!(r.seen.iter().all(|s| s.method == Method::GET));
+    }
+
+    #[test]
+    fn the_first_reason_to_stop_is_the_one_told() {
+        let stop = DrainStop::new();
+        assert_eq!(stop.reason(), None);
+        stop.stop();
+        stop.stop_read_only();
+        assert_eq!(stop.reason(), Some(DrainEnd::Stopped));
+        let stop = DrainStop::new();
+        stop.stop_read_only();
+        stop.stop();
+        assert_eq!(stop.reason(), Some(DrainEnd::ReadOnly));
+        assert!(stop.is_stopped());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn at_most_5_requests_are_in_flight() {
         let targets: Vec<DrainTarget> = (0..12).map(|i| target(&format!("p{i}"))).collect();
         let r = run(Cluster::default(), targets, DrainStop::new(), None).await;
@@ -1089,6 +1307,7 @@ mod tests {
                 vec![],
                 DrainTiming::default(),
                 &DrainStop::new(),
+                || true,
                 |_| {},
             )
             .await;

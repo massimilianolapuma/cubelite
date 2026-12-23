@@ -16,6 +16,7 @@
 		evictTargets,
 		gapSentence,
 		leftOnNode,
+		notCordoned,
 		planContext,
 		planGroups,
 		podDetail,
@@ -23,8 +24,10 @@
 		podStateText,
 		progressContext,
 		reviewWarnings,
-		roomSentence
+		roomSentence,
+		unlockWarning
 	} from '#lib/node-maintenance.ts';
+	import { clock } from '#lib/stores/clock.svelte.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
 	import { drains } from '#lib/stores/drains.svelte.ts';
 	import { nodeMaintenance } from '#lib/stores/nodeMaintenance.svelte.ts';
@@ -95,7 +98,12 @@
 	const elapsed = $derived(
 		entry?.startedAt == null ? null : Math.max(0, (entry.endedAt ?? now) - entry.startedAt)
 	);
-	const warnings = $derived(plan === null ? null : reviewWarnings(plan));
+	// A timed unlock with less left than a drain may take: a warning, not a block.
+	const unlockShort = $derived.by(() => {
+		const until = clusterSettings.writableUntil(cluster);
+		return plan === null ? null : unlockWarning(plan, cluster, until === null ? null : until - clock.now);
+	});
+	const warnings = $derived(plan === null ? null : reviewWarnings(plan, unlockShort !== null));
 	// A cordon or an uncordon of the node being written: Drain waits for it.
 	const writing = $derived(entry === null ? null : nodeMaintenance.writing(node, entry.on));
 
@@ -156,6 +164,8 @@
 
 	const uncordonPending = $derived(entry !== null && nodeMaintenance.isPending(node, entry.on));
 	const cordonRefused = $derived(progress?.cordon.state === 'not_allowed' || progress?.cordon.state === 'failed');
+	// Nothing to undo: no Uncordon.
+	const untouched = $derived(progress !== null && notCordoned(progress));
 	const left = $derived(progress === null ? [] : leftOnNode(progress));
 	const arrived = $derived(progress?.arrived ?? []);
 	const gone = $derived(progress === null ? [] : progress.pods.filter((p) => p.state === 'gone'));
@@ -253,7 +263,7 @@
 				)}
 			{/if}
 		</div>
-		{#if step === 'review' && lockReason !== null}
+		{#if step !== 'progress' && lockReason !== null}
 			<ReadOnlyNotice name={cluster} />
 		{/if}
 	</div>
@@ -391,6 +401,9 @@
 								</li>
 							{/each}
 						</ul>
+						{#if unlockShort !== null}
+							<div class="mt-1.5" data-testid="drain-unlock">{@render line('warn', unlockShort)}</div>
+						{/if}
 					</section>
 				{/if}
 			{:else if progress !== null}
@@ -466,7 +479,7 @@
 					<!-- A new review of what is still there. -->
 					<Button variant="tonal" onclick={() => drains.retry()}>Retry</Button>
 				{/if}
-				{#if !cordonRefused}
+				{#if !untouched}
 					<Button variant="tonal" pending={uncordonPending} blockedReason={lockReason} onclick={() => void uncordon()}>
 						Uncordon
 					</Button>
