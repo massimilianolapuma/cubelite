@@ -199,7 +199,7 @@ export function ecsNested(doc: EcsDocument): JsonObject {
   for (const { key, value } of doc.fields) {
     const parts = key.split(".");
     // Over the nesting limit the key stays dotted, as one with an empty part does.
-    if (parts.length > MAX_JSON_DEPTH || parts.some((p) => p === "")) {
+    if (parts.length > MAX_JSON_DEPTH || parts.includes("")) {
       root[key] = value;
       continue;
     }

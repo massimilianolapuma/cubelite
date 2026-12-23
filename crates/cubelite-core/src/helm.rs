@@ -477,7 +477,7 @@ mod tests {
         // Another version of it, or another object, is.
         for (uid, version) in [("read-once", "2"), ("another", "1")] {
             let read = secret(uid, version, small);
-            assert!(!read.too_large, "{uid} {version}");
+            assert!(!read.too_large);
             assert_eq!(read.chart.as_deref(), Some("nginx"));
         }
         // One read whole is read again: only the limit is remembered.
