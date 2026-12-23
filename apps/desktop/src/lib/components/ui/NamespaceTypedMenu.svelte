@@ -65,9 +65,20 @@
 		active = Math.max(0, Math.min(i, rows.length - 1));
 	}
 
-	// The highlighted row is in view. Not for the pointer: it is on it already.
-	$effect(() => {
+	function showActive() {
 		list?.querySelector(`#${CSS.escape(rowId(active))}`)?.scrollIntoView?.({ block: 'nearest' });
+	}
+
+	// The highlighted row is in view. Not for the pointer: it is on it already.
+	$effect(showActive);
+
+	// And again when the list changes height: on opening it can be at its full
+	// height, with nothing to scroll, until the menu is placed and limited (#799).
+	$effect(() => {
+		if (list === null) return;
+		const resized = new ResizeObserver(showActive);
+		resized.observe(list);
+		return () => resized.disconnect();
 	});
 
 	function close() {

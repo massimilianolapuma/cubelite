@@ -301,6 +301,8 @@ test("800 x 600 with many names: the menu fits, the field's ring is whole, the h
   await expect(field(page)).toBeFocused();
   await focusScrolled(page);
   const menu = page.getByRole("dialog", { name: "Namespace" });
+  // The menu grows as it opens: measured before it is done, every distance is short.
+  await menu.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)));
   const box = (await menu.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(800);
@@ -318,6 +320,16 @@ test("800 x 600 with many names: the menu fits, the field's ring is whole, the h
     });
   // The current one is the last: the list opens scrolled to it.
   await expect(highlighted(page)).toContainText("team-29");
+  await expect.poll(inView).toBe(true);
+  // The menu can be placed after the row was scrolled to (#799): the list is
+  // at its full height until then, with nothing to scroll.
+  await menu.evaluate(async (el) => {
+    const frame = () => new Promise((done) => requestAnimationFrame(done));
+    el.style.maxHeight = "none";
+    await frame();
+    await frame();
+    el.style.maxHeight = "";
+  });
   await expect.poll(inView).toBe(true);
   await page.keyboard.press("Home");
   await expect(highlighted(page)).toContainText("all namespaces");
