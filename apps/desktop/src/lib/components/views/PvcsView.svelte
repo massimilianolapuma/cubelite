@@ -24,7 +24,8 @@
 	chipDefs={STATUS_CHIPS.pvcs}
 	chipOf={(x) => pvcTone(x.status)}
 	loaded={resources.kindLoaded('pvcs')}
-	error={resources.kindError('pvcs')}
+	error={resources.kindFailure('pvcs')}
+	missing={resources.kindMissing('pvcs')}
 	busy={resources.extraLoading}
 	onRetry={() => void resources.loadKind('pvcs')}
 >

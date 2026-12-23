@@ -7,18 +7,18 @@ vi.mock("#lib/tauri.ts", () => ({
   setContext: vi.fn(),
   listPods: vi.fn(),
   listNamespaces: vi.fn(),
-  listDeployments: vi.fn(),
+  listDeployments: vi.fn(async () => ({ items: [], failed: [] })),
   deletePod: vi.fn(async () => undefined),
   restartDeployment: vi.fn(async () => undefined),
   scaleDeployment: vi.fn(async () => undefined),
-  listEvents: vi.fn(async () => []),
-  listServices: vi.fn(async () => []),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
-  listHelmReleases: vi.fn(async () => []),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
   listNodes: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
@@ -41,6 +41,7 @@ import { resources } from "#lib/stores/resources.svelte.ts";
 import { health } from "#lib/stores/health.svelte.ts";
 import { listEvents, listNamespaces, listPods, type EventInfo, type PodInfo } from "#lib/tauri.ts";
 import { lists } from "#lib/stores/lists.svelte.ts";
+import { scoped } from "#lib/stores/scoped-mock.ts";
 
 function pod(overrides: Partial<PodInfo> = {}): PodInfo {
   return {
@@ -402,9 +403,9 @@ async function loadMain(data: { pods?: PodInfo[]; events?: EventInfo[] }) {
   const view = app.view;
   app.kubeconfigPath = "/home/u/.kube/config";
   app.view = "pods";
-  vi.mocked(listPods).mockResolvedValueOnce(data.pods ?? []);
+  vi.mocked(listPods).mockResolvedValueOnce(scoped(data.pods ?? []));
   vi.mocked(listNamespaces).mockResolvedValueOnce([]);
-  vi.mocked(listEvents).mockResolvedValueOnce(data.events ?? []);
+  vi.mocked(listEvents).mockResolvedValueOnce(scoped(data.events ?? []));
   await resources.load();
   app.kubeconfigPath = kubeconfig;
   app.view = view;
@@ -447,7 +448,7 @@ describe("PodsView load states (#606)", () => {
     expect(alert).toHaveTextContent("Could not load pods");
     expect(alert).toHaveTextContent("connection reset");
 
-    vi.mocked(listPods).mockResolvedValueOnce([pod()]);
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod()]));
     vi.mocked(listNamespaces).mockResolvedValueOnce([]);
     await fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("api-0")).toBeInTheDocument();
@@ -476,7 +477,7 @@ describe("PodsView load states (#606)", () => {
 describe("each main list shows its own failure (#606)", () => {
   it("Events says it could not load, instead of looking empty", async () => {
     app.kubeconfigPath = "/home/u/.kube/config";
-    vi.mocked(listPods).mockResolvedValueOnce([pod()]);
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod()]));
     vi.mocked(listNamespaces).mockResolvedValueOnce([]);
     vi.mocked(listEvents).mockRejectedValueOnce(new Error("etcd timeout"));
     await resources.load();
@@ -489,7 +490,7 @@ describe("each main list shows its own failure (#606)", () => {
 
   it("Pods still lists when only events failed", async () => {
     app.kubeconfigPath = "/home/u/.kube/config";
-    vi.mocked(listPods).mockResolvedValueOnce([pod()]);
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod()]));
     vi.mocked(listNamespaces).mockResolvedValueOnce([]);
     vi.mocked(listEvents).mockRejectedValueOnce(new Error('events is forbidden: User "dev" cannot list'));
     await resources.load();

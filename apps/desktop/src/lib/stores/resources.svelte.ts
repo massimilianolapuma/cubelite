@@ -32,22 +32,25 @@ import {
   type HelmReleaseInfo,
   type IngressInfo,
   type JobInfo,
+  type NamespaceFailure,
   type NamespaceInfo,
   type NodeCapacityInfo,
   type NodeInfo,
   type PodInfo,
   type PodMetricsInfo,
   type PvcInfo,
+  type ScopedList,
   type SecretInfo,
   type StatefulSetInfo,
   type ServiceInfo,
 } from "#lib/tauri.ts";
 import { errorMessage } from "#lib/errors.ts";
 import { NEEDS_NAMESPACE_LIST } from "#lib/list-state.ts";
-import { backendNamespace, type NamespaceSelection } from "#lib/namespace-scope.ts";
+import { MAX_NAMESPACES, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import { fallbackText, isNamespaceName } from "#lib/namespaces.ts";
-import { isForbiddenError, isRefusal } from "#lib/overview-summary.ts";
+import { isRefusal } from "#lib/overview-summary.ts";
 import { isKindView } from "#lib/resource-kinds.ts";
+import { ask, chunks, kept, settle, type ListFailure, type ScopedAnswer } from "#lib/scoped-list.ts";
 import { needsAttention } from "#lib/status.ts";
 import { app } from "./app.svelte";
 import { onScreen } from "./cluster-ref";
@@ -116,11 +119,6 @@ function countByNamespace(pods: PodInfo[]): Record<string, number> {
   return counts;
 }
 
-/** Ask a namespaced command for a selection: one it cannot take is a failed answer, as any other. */
-async function askFor<T>(namespaces: NamespaceSelection, ask: (ns: string | undefined) => Promise<T>): Promise<T> {
-  return ask(backendNamespace(namespaces));
-}
-
 /** What a load was asked for is still what is shown: an answer for anything else is dropped (#704). */
 function stillShown(cluster: string, key: string): boolean {
   return cluster === app.activeCluster && key === app.namespaceKey;
@@ -128,6 +126,14 @@ function stillShown(cluster: string, key: string): boolean {
 
 /** The lists `load()` fills. */
 export type MainList = "pods" | "deployments" | "events";
+
+/** What the last load of a list left out: all of it, or some namespaces. */
+interface ListGaps {
+  failure: ListFailure | null;
+  missing: readonly NamespaceFailure[];
+}
+
+const NO_GAPS: ListGaps = { failure: null, missing: [] };
 
 /** What became of a `loadKind()`: its list stored, its read failed, or its answer dropped for what is shown now. */
 export type KindLoad = "loaded" | "failed" | "superseded";
@@ -172,16 +178,18 @@ class ResourcesStore {
   /** The kind `extraError` belongs to, and the key of the namespaces it was loaded for. */
   #extraErrorKind = $state<ExtraKind | null>(null);
   #extraErrorFor = $state<string | null>(null);
+  /** The cluster refused it (403). */
+  #extraForbidden = $state(false);
   /**
    * What failed in the last `load()`, per list, and the key of the
    * namespaces it ran for. One list failing is not the others' failure: RBAC can allow
    * pods and refuse deployments.
    */
-  #listErrors = $state<{ key: string | null } & Record<MainList, string | null>>({
+  #listGaps = $state.raw<{ key: string | null } & Record<MainList, ListGaps>>({
     key: null,
-    pods: null,
-    deployments: null,
-    events: null,
+    pods: NO_GAPS,
+    deployments: NO_GAPS,
+    events: NO_GAPS,
   });
   /**
    * Key of the namespaces pods, deployments and events were last loaded for;
@@ -194,6 +202,8 @@ class ResourcesStore {
    * A kind missing here has not been loaded for the active cluster yet.
    */
   loadedKinds = $state<Partial<Record<ExtraKind, string>>>({});
+  /** The namespaces the rows of an on-demand kind lack; they go with its `loadedKinds`. */
+  #kindMissing = $state.raw<Partial<Record<ExtraKind, readonly NamespaceFailure[]>>>({});
   /** On-demand kinds the last load was denied by RBAC (HTTP 403). */
   forbiddenKinds = $state<ReadonlySet<ExtraKind>>(new Set());
   /** Pods per namespace from the last all-namespaces load (drives the ns menu). */
@@ -255,59 +265,47 @@ class ResourcesStore {
 
     this.loading = true;
     try {
-      const failure = (r: PromiseSettledResult<unknown>) =>
-        r.status === "rejected" ? errorMessage(r.reason) : null;
       // Each list answers for itself: a refusal of one is not the others' failure.
-      const [podsR, nsR, eventsR] = await Promise.allSettled([
-        askFor(selected, (ns) => listPods(kc, ns, cluster)),
-        listNamespaces(kc, cluster),
-        askFor(selected, (ns) => listEvents(kc, ns, cluster)),
+      const [pods, [nsR], events, asked] = await Promise.all([
+        ask(selected, () => listPods(kc, selected, cluster)),
+        Promise.allSettled([listNamespaces(kc, cluster)]),
+        ask(selected, () => listEvents(kc, selected, cluster)),
+        ask(selected, () => listDeployments(kc, selected, cluster)),
       ]);
-      const deps = await this.#loadDeployments(kc, selected, cluster, nsR);
+      const current = () => seq === this.#loadSeq && stillShown(cluster, key);
+      const deployments = await this.#deploymentsOf(asked, kc, cluster, nsR, current);
 
       // A switch changes the active cluster before it loads its lists: an
       // answer of the old cluster must not land under the new one's name. Nor
       // one of other namespaces: it would fill what counts the rows.
-      if (seq !== this.#loadSeq || !stillShown(cluster, key)) return true;
-      const refused = (error: string | null) => error !== null && isRefusal(error);
-      const podsRefused = refused(failure(podsR));
-      // A refused list keeps no rows: they would be another namespace's, or no
-      // longer the user's to see, and everything that counts them would show them.
-      if (podsR.status === "fulfilled") {
-        this.pods = podsR.value;
-        if (selected === null) this.#allNsPodCounts = countByNamespace(podsR.value);
-      } else if (podsRefused) {
-        this.pods = [];
-      }
-      if (selected === null && (podsRefused || podsR.status === "fulfilled")) {
-        namespaceAccess.setAllRefused(cluster, podsRefused);
-      }
-      if (nsR.status === "fulfilled") {
-        this.namespaces = nsR.value;
-        this.namespacesForbidden = false;
-      } else if (refused(failure(nsR))) {
-        this.namespaces = [];
-        this.namespacesForbidden = true;
-      }
-      if (deps.rows) this.deployments = deps.rows;
-      else if (refused(deps.error) || deps.error === NEEDS_NAMESPACE_LIST) this.deployments = [];
-      if (eventsR.status === "fulfilled") this.events = eventsR.value;
-      else if (refused(failure(eventsR))) this.events = [];
-      this.#listErrors = { key, pods: failure(podsR), deployments: deps.error, events: failure(eventsR) };
+      if (!current()) return true;
+      this.pods = kept(this.pods, pods);
+      this.deployments = kept(this.deployments, deployments);
+      this.events = kept(this.events, events);
+      const allRefused = selected === null && pods.failure !== null && pods.answered;
+      if (selected === null && pods.answered) namespaceAccess.setAllRefused(cluster, allRefused);
+      if (selected === null && pods.items !== null) this.#allNsPodCounts = countByNamespace(pods.items);
+      const nsError = nsR.status === "rejected" ? errorMessage(nsR.reason) : null;
+      const nsRefused = nsError !== null && isRefusal(nsError);
+      if (nsR.status === "fulfilled") this.namespaces = nsR.value;
+      else if (nsRefused) this.namespaces = [];
+      if (nsError === null || nsRefused) this.namespacesForbidden = nsRefused;
+      this.#listGaps = { key, pods, deployments, events };
       // Every list now has an answer for `key`: its rows or its error.
       this.#mainLoadedFor = key;
       // Pods and namespaces are what "the cluster answered" means; a refusal
-      // of one does not hide that the other got no answer.
-      this.error = [failure(podsR), failure(nsR)].find((e) => e !== null && !refused(e)) ?? null;
+      // of one does not hide that the other got no answer. Of a set, one
+      // namespace that answered or refused is the cluster answering.
+      this.error = pods.failure !== null && !pods.answered ? pods.failure.message : nsRefused ? null : nsError;
       if (this.error !== null) return false;
       // The cluster's first answer settles where it opens (#764).
       const opening = app.openingNamespace;
       app.openingNamespace = null;
       // A context may name anything: what cannot be a namespace is not asked for.
-      if (opening !== null && isNamespaceName(opening) && selected === null && podsRefused) {
+      if (opening !== null && isNamespaceName(opening) && allRefused) {
         return await this.#fallBack(cluster, opening);
       }
-      void this.#loadMetrics(kc, selected, cluster, () => seq === this.#loadSeq && stillShown(cluster, key));
+      void this.#loadMetrics(kc, selected, cluster, current);
       // Keep the currently open extra view in sync with refresh/watch cycles.
       if (isExtraKind(app.view)) void this.loadKind(app.view);
       else if (isKindView(app.view)) void dynamic.load(app.view);
@@ -343,34 +341,37 @@ class ResourcesStore {
   }
 
   /**
-   * list_deployments requires a namespace: with "all namespaces" it fans out
-   * over them. Some namespaces refusing leaves the rows of the others; every
-   * namespace refusing (or no namespace list to fan out over) is a failed
-   * list, not an empty one.
+   * The deployments of a load whose answer was `asked`. All namespaces are one
+   * request. Only when the cluster refuses that one (403) are they asked for
+   * again namespace by namespace, over the namespace list: a user allowed some
+   * namespaces sees those, and which ones are missing.
    */
-  async #loadDeployments(
+  async #deploymentsOf(
+    asked: ScopedAnswer<DeploymentInfo>,
     kc: string,
-    selected: NamespaceSelection,
     cluster: string,
     namespaces: PromiseSettledResult<NamespaceInfo[]>,
-  ): Promise<{ rows: DeploymentInfo[] | null; error: string | null }> {
-    if (selected !== null) {
-      try {
-        return { rows: await listDeployments(kc, backendNamespace(selected), cluster), error: null };
-      } catch (e) {
-        return { rows: null, error: errorMessage(e) };
-      }
-    }
+    current: () => boolean,
+  ): Promise<ScopedAnswer<DeploymentInfo>> {
+    if (asked.asked !== null || asked.failure === null || !asked.answered) return asked;
     if (namespaces.status === "rejected") {
-      const error = errorMessage(namespaces.reason);
-      return { rows: null, error: isRefusal(error) ? NEEDS_NAMESPACE_LIST : error };
+      const lost = settle<DeploymentInfo>(null, namespaces);
+      if (!lost.answered || lost.failure === null) return lost;
+      return { ...lost, failure: { ...lost.failure, message: NEEDS_NAMESPACE_LIST } };
     }
-    const settled = await Promise.allSettled(namespaces.value.map((n) => listDeployments(kc, n.name, cluster)));
-    const refused = settled.find((r) => r.status === "rejected");
-    if (refused && settled.every((r) => r.status === "rejected")) {
-      return { rows: null, error: errorMessage(refused.reason) };
-    }
-    return { rows: settled.flatMap((r) => (r.status === "fulfilled" ? r.value : [])), error: null };
+    const names = namespaces.value.map((n) => n.name);
+    if (names.length === 0) return asked;
+    return ask(names, async () => {
+      const all: ScopedList<DeploymentInfo> = { items: [], failed: [] };
+      // One after the other: each already asks several namespaces at a time.
+      for (const part of chunks(names, MAX_NAMESPACES)) {
+        if (!current()) break;
+        const { items, failed } = await listDeployments(kc, part, cluster);
+        all.items = all.items.concat(items);
+        all.failed = all.failed.concat(failed);
+      }
+      return all;
+    });
   }
 
   /** Metrics are best-effort: absence of metrics-server must not fail load(). */
@@ -382,19 +383,17 @@ class ResourcesStore {
   ): Promise<void> {
     // Settled apart: node capacity lists nodes first, and a refusal there
     // must not take the pods' usage with it.
-    const [podsR, nodesR] = await Promise.allSettled([
-      askFor(selected, (ns) => listPodMetrics(kc, ns, cluster)),
-      clusterCapacity(kc, cluster),
+    const [pods, [nodesR]] = await Promise.all([
+      ask(selected, () => listPodMetrics(kc, selected, cluster)),
+      Promise.allSettled([clusterCapacity(kc, cluster)]),
     ]);
     if (!current()) return;
     const map: Record<string, PodMetricsInfo> = {};
-    if (podsR.status === "fulfilled") {
-      for (const m of podsR.value) map[`${m.namespace}/${m.name}`] = m;
-    }
-    const both = podsR.status === "fulfilled" && nodesR.status === "fulfilled";
+    for (const m of pods.items ?? []) map[`${m.namespace}/${m.name}`] = m;
+    const both = pods.items !== null && nodesR.status === "fulfilled";
     this.podMetrics = map;
     this.nodes = both ? nodesR.value : [];
-    this.podMetricsAvailable = podsR.status === "fulfilled";
+    this.podMetricsAvailable = pods.items !== null;
     this.metricsAvailable = both;
     this.metricsKnown = true;
   }
@@ -434,7 +433,10 @@ class ResourcesStore {
     // With a full picture, namespaces without pods count as 0.
     if (base) for (const ns of this.namespaces) counts[ns.name] = base[ns.name] ?? 0;
     // Refused is not empty: no number then.
-    if (selected !== null && !this.listRefused("pods")) for (const ns of selected) counts[ns] = live[ns] ?? 0;
+    if (selected !== null && !this.listRefused("pods")) {
+      const missing = this.listMissing("pods");
+      for (const ns of selected) if (!missing.some((m) => m.namespace === ns)) counts[ns] = live[ns] ?? 0;
+    }
     return counts;
   }
 
@@ -453,7 +455,31 @@ class ResourcesStore {
    * names: the list is then loading.
    */
   listError(list: MainList): string | null {
-    return this.#listErrors.key === app.namespaceKey ? this.#listErrors[list] : null;
+    return this.listFailure(list)?.message ?? null;
+  }
+
+  /** `listError`, with whether it is a refusal: what the list shows instead of rows. */
+  listFailure(list: MainList): ListFailure | null {
+    return this.#gapsOf(list).failure;
+  }
+
+  /** The namespaces a main list's rows lack, for the current selection: some answered, these did not. */
+  listMissing(list: MainList): readonly NamespaceFailure[] {
+    return this.#gapsOf(list).missing;
+  }
+
+  #gapsOf(list: MainList): ListGaps {
+    return this.#listGaps.key === app.namespaceKey ? this.#listGaps[list] : NO_GAPS;
+  }
+
+  /**
+   * What a main list has of `namespace` is what the cluster has: the list is
+   * loaded and did not miss that namespace. Only then is an object that is not
+   * in it gone.
+   */
+  listCovers(list: MainList, namespace: string): boolean {
+    const { failure, missing } = this.#gapsOf(list);
+    return this.mainLoaded && failure === null && !missing.some((m) => m.namespace === namespace);
   }
 
   /**
@@ -461,8 +487,7 @@ class ResourcesStore {
    * cluster refused it, or the list of namespaces it needs.
    */
   listRefused(list: MainList): boolean {
-    const error = this.listError(list);
-    return error !== null && (error === NEEDS_NAMESPACE_LIST || isForbiddenError(error));
+    return this.listFailure(list)?.forbidden ?? false;
   }
 
   /** The app fell back to a namespace (#764) whose pods are refused too: another one is to be chosen. */
@@ -481,6 +506,17 @@ class ResourcesStore {
     // Nodes are cluster-scoped; any other kind's error belongs to its namespaces.
     if (kind !== "nodes" && this.#extraErrorFor !== app.namespaceKey) return null;
     return this.extraError;
+  }
+
+  /** `kindError`, with whether it is a refusal: what the list shows instead of rows. */
+  kindFailure(kind: ExtraKind): ListFailure | null {
+    const message = this.kindError(kind);
+    return message === null ? null : { message, forbidden: this.#extraForbidden };
+  }
+
+  /** The namespaces the rows of `kind` lack, for the current selection. */
+  kindMissing(kind: ExtraKind): readonly NamespaceFailure[] {
+    return this.kindLoaded(kind) && this.kindError(kind) === null ? (this.#kindMissing[kind] ?? []) : [];
   }
 
   /**
@@ -508,57 +544,46 @@ class ResourcesStore {
   }
 
   /**
-   * Fetch one on-demand kind and return a commit that stores the result, so
-   * callers apply it only if their sequence guard still holds.
+   * Fetch one on-demand kind and return what came of it, with a commit that
+   * stores its rows, so callers apply it only if their sequence guard still
+   * holds. Never rejects.
    */
   async #fetchKind(
     kind: ExtraKind,
     kc: string,
     selected: NamespaceSelection,
     cluster: string,
-  ): Promise<() => void> {
-    if (kind === "nodes") {
-      const list = await listNodes(kc, cluster);
-      return () => (this.nodeInventory = list);
-    }
-    const ns = backendNamespace(selected);
+  ): Promise<{ failure: ListFailure | null; commit: () => void }> {
+    const read = async <T>(asked: NamespaceSelection, call: () => Promise<ScopedList<T>>, store: (items: T[]) => void) => {
+      const { items, missing, failure } = await ask(asked, call);
+      const commit = () => {
+        if (items !== null) store(items);
+        this.#kindMissing = { ...this.#kindMissing, [kind]: missing };
+      };
+      return { failure, commit };
+    };
     switch (kind) {
-      case "services": {
-        const list = await listServices(kc, ns, cluster);
-        return () => (this.services = list);
-      }
-      case "ingresses": {
-        const list = await listIngresses(kc, ns, cluster);
-        return () => (this.ingresses = list);
-      }
-      case "configmaps": {
-        const list = await listConfigMaps(kc, ns, cluster);
-        return () => (this.configmaps = list);
-      }
-      case "secrets": {
-        const list = await listSecrets(kc, ns, cluster);
-        return () => (this.secrets = list);
-      }
-      case "helm": {
-        const list = await listHelmReleases(kc, ns, cluster);
-        return () => (this.helmReleases = list);
-      }
-      case "statefulsets": {
-        const list = await listStatefulSets(kc, ns, cluster);
-        return () => (this.statefulsets = list);
-      }
-      case "jobs": {
-        const list = await listJobs(kc, ns, cluster);
-        return () => (this.jobs = list);
-      }
-      case "cronjobs": {
-        const list = await listCronJobs(kc, ns, cluster);
-        return () => (this.cronjobs = list);
-      }
-      case "pvcs": {
-        const list = await listPvcs(kc, ns, cluster);
-        return () => (this.pvcs = list);
-      }
+      case "nodes":
+        // Cluster-scoped: one request, whatever is selected.
+        return read(null, async () => ({ items: await listNodes(kc, cluster), failed: [] }), (l) => (this.nodeInventory = l));
+      case "services":
+        return read(selected, () => listServices(kc, selected, cluster), (l) => (this.services = l));
+      case "ingresses":
+        return read(selected, () => listIngresses(kc, selected, cluster), (l) => (this.ingresses = l));
+      case "configmaps":
+        return read(selected, () => listConfigMaps(kc, selected, cluster), (l) => (this.configmaps = l));
+      case "secrets":
+        return read(selected, () => listSecrets(kc, selected, cluster), (l) => (this.secrets = l));
+      case "helm":
+        return read(selected, () => listHelmReleases(kc, selected, cluster), (l) => (this.helmReleases = l));
+      case "statefulsets":
+        return read(selected, () => listStatefulSets(kc, selected, cluster), (l) => (this.statefulsets = l));
+      case "jobs":
+        return read(selected, () => listJobs(kc, selected, cluster), (l) => (this.jobs = l));
+      case "cronjobs":
+        return read(selected, () => listCronJobs(kc, selected, cluster), (l) => (this.cronjobs = l));
+      case "pvcs":
+        return read(selected, () => listPvcs(kc, selected, cluster), (l) => (this.pvcs = l));
     }
   }
 
@@ -594,20 +619,20 @@ class ResourcesStore {
       if (this.#extraErrorKind !== kind) this.extraError = null;
     });
     try {
-      const commit = await this.#fetchKind(kind, kc, selected, cluster);
+      const { failure, commit } = await this.#fetchKind(kind, kc, selected, cluster);
       if (!current()) return "superseded";
+      this.#markForbidden(kind, failure?.forbidden ?? false);
+      if (failure !== null) {
+        this.extraError = failure.message;
+        this.#extraErrorKind = kind;
+        this.#extraErrorFor = key;
+        this.#extraForbidden = failure.forbidden;
+        return "failed";
+      }
       commit();
       this.extraError = null;
       this.loadedKinds = { ...this.loadedKinds, [kind]: key };
-      this.#markForbidden(kind, false);
       return "loaded";
-    } catch (e) {
-      if (!current()) return "superseded";
-      this.extraError = errorMessage(e);
-      this.#extraErrorKind = kind;
-      this.#extraErrorFor = key;
-      this.#markForbidden(kind, isForbiddenError(this.extraError));
-      return "failed";
     } finally {
       if (seq === this.#extraSeq) this.extraLoading = false;
     }
@@ -626,22 +651,20 @@ class ResourcesStore {
     const key = app.namespaceKey;
     if (!kc || !cluster) return;
 
-    const results = await Promise.allSettled(
-      OVERVIEW_KINDS.map((kind) => this.#fetchKind(kind, kc, selected, cluster)),
-    );
+    const results = await Promise.all(OVERVIEW_KINDS.map((kind) => this.#fetchKind(kind, kc, selected, cluster)));
     // A batch for a selection the user has left must not replace what a later
     // load of the new one committed (it would mark those kinds not loaded).
     if (seq !== this.#overviewSeq || !stillShown(cluster, key)) return;
     const loaded = { ...this.loadedKinds };
     const denied: ExtraKind[] = [];
     const succeeded: ExtraKind[] = [];
-    results.forEach((result, i) => {
+    results.forEach(({ failure, commit }, i) => {
       const kind = OVERVIEW_KINDS[i];
-      if (result.status === "fulfilled") {
-        result.value();
+      if (failure === null) {
+        commit();
         loaded[kind] = key;
         succeeded.push(kind);
-      } else if (isForbiddenError(errorMessage(result.reason))) {
+      } else if (failure.forbidden) {
         denied.push(kind);
       }
     });
@@ -676,6 +699,7 @@ class ResourcesStore {
     this.pvcs = [];
     this.nodeInventory = [];
     this.loadedKinds = {};
+    this.#kindMissing = {};
     this.forbiddenKinds = new Set();
     this.#allNsPodCounts = null;
     dynamic.clear();
@@ -689,7 +713,8 @@ class ResourcesStore {
     this.extraError = null;
     this.#extraErrorKind = null;
     this.#extraErrorFor = null;
-    this.#listErrors = { key: null, pods: null, deployments: null, events: null };
+    this.#extraForbidden = false;
+    this.#listGaps = { key: null, pods: NO_GAPS, deployments: NO_GAPS, events: NO_GAPS };
     this.#mainLoadedFor = undefined;
     this.extraLoading = false;
   }
@@ -775,8 +800,8 @@ class ResourcesStore {
 
     const selected = app.namespaces;
     const results = await Promise.allSettled([
-      askFor(selected, (ns) => watchResources(kc, "pod", ns, cluster)),
-      askFor(selected, (ns) => watchResources(kc, "deployment", ns, cluster)),
+      watchResources(kc, "pod", selected, cluster),
+      watchResources(kc, "deployment", selected, cluster),
     ]);
     const ids = results
       .filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled")

@@ -45,8 +45,10 @@
 	]);
 
 	// Pods are loaded for the selected namespaces: the tile says so, rather than
-	// passing a part for the whole.
-	const podsKnown = $derived(resources.mainLoaded && resources.listError('pods') === null);
+	// passing a part for the whole. No number while one of them did not answer.
+	const podsKnown = $derived(
+		resources.mainLoaded && resources.listError('pods') === null && resources.listMissing('pods').length === 0
+	);
 	const podCount = $derived(resources.pods.filter((p) => p.node === name).length);
 	const podLabel = $derived.by(() => {
 		const { short, count } = describe(app.namespaces);

@@ -13,9 +13,9 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   rollbackDeployment: vi.fn(),
   getResourceYaml: vi.fn(() => new Promise(() => {})),
   prometheusMetrics: vi.fn(() => new Promise(() => {})),
-  listPods: vi.fn(async () => []),
-  listDeployments: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listPods: vi.fn(async () => ({ items: [], failed: [] })),
+  listDeployments: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));

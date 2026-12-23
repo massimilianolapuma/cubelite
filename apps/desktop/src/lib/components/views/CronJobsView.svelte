@@ -19,7 +19,8 @@
 	tracks={['2fr', '1fr', '1fr', '0.7fr', '0.5fr', '0.8fr', '0.55fr']}
 	accessors={{ name: (x) => x.name, namespace: (x) => x.namespace, created: (x) => x.creation_timestamp }}
 	loaded={resources.kindLoaded('cronjobs')}
-	error={resources.kindError('cronjobs')}
+	error={resources.kindFailure('cronjobs')}
+	missing={resources.kindMissing('cronjobs')}
 	busy={resources.extraLoading}
 	onRetry={() => void resources.loadKind('cronjobs')}
 >

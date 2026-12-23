@@ -9,7 +9,8 @@
 	import Sparkline from '#lib/components/metrics/Sparkline.svelte';
 	import { formatAge } from '#lib/age.ts';
 	import { single } from '#lib/namespace-scope.ts';
-	import type { DeploymentInfo } from '#lib/tauri.ts';
+	import type { ListFailure } from '#lib/scoped-list.ts';
+	import type { DeploymentInfo, NamespaceFailure } from '#lib/tauri.ts';
 	import { deploymentChip, deploymentProblem, deploymentStatus, STATUS_CHIPS } from '#lib/status.ts';
 	import { matchesSelector } from '#lib/k8s-match.ts';
 	import { sumPoints } from '#lib/metrics.ts';
@@ -28,6 +29,7 @@
 		onRowClick,
 		loaded = true,
 		error = null,
+		missing = [],
 		busy = false,
 		onRetry,
 		onClearFilter,
@@ -42,7 +44,9 @@
 		selected?: DeploymentInfo | null;
 		onRowClick?: (dep: DeploymentInfo) => void;
 		loaded?: boolean;
-		error?: string | null;
+		error?: ListFailure | string | null;
+		/** The namespaces the list lacks: they did not answer (#704). */
+		missing?: readonly NamespaceFailure[];
 		busy?: boolean;
 		onRetry?: () => void;
 		onClearFilter?: () => void;
@@ -108,6 +112,7 @@
 	chipOf={deploymentChip}
 	{loaded}
 	{error}
+	{missing}
 	{busy}
 	{onRetry}
 	{onClearFilter}

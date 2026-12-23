@@ -9,7 +9,8 @@
 	import Sparkline from '#lib/components/metrics/Sparkline.svelte';
 	import { formatAge } from '#lib/age.ts';
 	import { single } from '#lib/namespace-scope.ts';
-	import type { PodInfo } from '#lib/tauri.ts';
+	import type { ListFailure } from '#lib/scoped-list.ts';
+	import type { PodInfo, NamespaceFailure } from '#lib/tauri.ts';
 	import { podChip, podGlyph, podStatusLabel, podTone, STATUS_CHIPS } from '#lib/status.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { layout } from '#lib/stores/layout.svelte.ts';
@@ -28,6 +29,7 @@
 		onLogs,
 		loaded = true,
 		error = null,
+		missing = [],
 		busy = false,
 		onRetry,
 		onClearFilter,
@@ -44,7 +46,9 @@
 		/** Enter on the selected row. */
 		onLogs?: (pod: PodInfo) => void;
 		loaded?: boolean;
-		error?: string | null;
+		error?: ListFailure | string | null;
+		/** The namespaces the list lacks: they did not answer (#704). */
+		missing?: readonly NamespaceFailure[];
 		busy?: boolean;
 		onRetry?: () => void;
 		onClearFilter?: () => void;
@@ -102,6 +106,7 @@
 	chipOf={podChip}
 	{loaded}
 	{error}
+	{missing}
 	{busy}
 	{onRetry}
 	{onClearFilter}

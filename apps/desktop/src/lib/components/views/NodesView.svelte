@@ -35,7 +35,7 @@
 	chipDefs={STATUS_CHIPS.nodes}
 	chipOf={(x) => nodeStatusTone(x)}
 	loaded={resources.kindLoaded('nodes')}
-	error={resources.kindError('nodes')}
+	error={resources.kindFailure('nodes')}
 	busy={resources.extraLoading}
 	onRetry={() => void resources.loadKind('nodes')}
 	selected={(node) => app.selectedNode === node.name}

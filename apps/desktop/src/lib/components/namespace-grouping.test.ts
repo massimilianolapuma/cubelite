@@ -3,8 +3,8 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 
 vi.mock("#lib/tauri.ts", () => ({
-  listServices: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
 }));
@@ -19,6 +19,7 @@ import { app } from "#lib/stores/app.svelte.ts";
 import { lists } from "#lib/stores/lists.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
 import { listServices, type PodInfo, type ServiceInfo } from "#lib/tauri.ts";
+import { scoped } from "#lib/stores/scoped-mock.ts";
 
 function pod(name: string, namespace: string, overrides: Partial<PodInfo> = {}): PodInfo {
   return {
@@ -169,7 +170,7 @@ describe("ServicesView grouped by namespace (#547)", () => {
     app.kubeconfigPath = "/home/u/.kube/config";
     app.activeCluster = "prod";
     resources.clear();
-    vi.mocked(listServices).mockResolvedValue([service("web-0", "team-a"), service("db-0", "team-b"), service("api-0", "team-a")]);
+    vi.mocked(listServices).mockResolvedValue(scoped([service("web-0", "team-a"), service("db-0", "team-b"), service("api-0", "team-a")]));
   });
 
   /** Renders the view and waits for its rows: the list loads through the store. */

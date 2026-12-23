@@ -11,13 +11,18 @@ export type NamespaceSelection = readonly string[] | null;
 /** The key of all namespaces; `*` can never be a namespace name. */
 export const ALL_NAMESPACES_KEY = "*";
 
+/** How many names one command takes (`MAX_NAMESPACES` of the core's `scope.rs`); it refuses more. */
+export const MAX_NAMESPACES = 200;
+
+/** Not by locale: the order is part of the key. */
+const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 /**
  * `names` as a selection: sorted, each once, without what cannot be a
  * namespace name. No name left is all namespaces.
  */
 export function normalize(names: readonly string[] | null): NamespaceSelection {
-  // By code point, not by locale: the order is part of the key.
-  const valid = [...new Set(names ?? [])].filter(isNamespaceName).sort();
+  const valid = [...new Set(names ?? [])].filter(isNamespaceName).sort(byCodePoint);
   return valid.length > 0 ? valid : null;
 }
 
@@ -64,18 +69,4 @@ export function describe(selection: NamespaceSelection): SelectionWords {
       ? joined(selection, "and")
       : `${count} selected, ${selection.slice(0, NAMES_SAID_OF_MANY).join(", ")} and ${count - NAMES_SAID_OF_MANY} more`;
   return { short, long, count };
-}
-
-/**
- * The namespace to ask a backend command for, while commands take one or all
- * (undefined). The only place a selection becomes that: delivery 2 of #704
- * gives the commands the whole selection and removes it. Several namespaces
- * throw: asking for all instead would list namespaces nobody selected.
- */
-export function backendNamespace(selection: readonly string[]): string;
-export function backendNamespace(selection: NamespaceSelection): string | undefined;
-export function backendNamespace(selection: NamespaceSelection): string | undefined {
-  if (selection === null) return undefined;
-  if (selection.length === 1) return selection[0];
-  throw new Error(`Listing ${selection.length} namespaces at once is not supported yet.`);
 }

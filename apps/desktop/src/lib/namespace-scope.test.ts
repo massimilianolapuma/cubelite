@@ -1,9 +1,18 @@
-import { describe, expect, it } from "vitest";
-import { backendNamespace, describe as words, includes, normalize, selectionKey, single } from "./namespace-scope";
+import { describe, expect, it, vi } from "vitest";
+import { describe as words, includes, normalize, selectionKey, single } from "./namespace-scope";
 
 describe("normalize", () => {
   it("sorts and dedupes", () => {
     expect(normalize(["shop-web", "shop-api", "shop-web"])).toEqual(["shop-api", "shop-web"]);
+  });
+  it("orders by code point, the same in every locale", () => {
+    // Danish puts "aa" after "z": the key must not depend on it.
+    const danish = new Intl.Collator("da");
+    const compare = vi.spyOn(String.prototype, "localeCompare").mockImplementation(function (this: string, other: string) {
+      return danish.compare(String(this), other);
+    });
+    expect(normalize(["z", "aa", "a1", "a-b", "a", "a10", "a2"])).toEqual(["a", "a-b", "a1", "a10", "a2", "aa", "z"]);
+    compare.mockRestore();
   });
   it("drops what cannot be a namespace name", () => {
     expect(normalize(["shop-api", "", "Shop", "a,b", "*", "../x"])).toEqual(["shop-api"]);
@@ -63,15 +72,5 @@ describe("describe", () => {
     [["n".repeat(63), "o"], `${"n".repeat(63)} +1`, `${"n".repeat(63)} and o`, 2],
   ])("%j", (selection, short, long, count) => {
     expect(words(selection)).toEqual({ short, long, count });
-  });
-});
-
-describe("backendNamespace: what a command that takes one namespace is asked for", () => {
-  it("nothing for all, the name for one", () => {
-    expect(backendNamespace(null)).toBeUndefined();
-    expect(backendNamespace(["a"])).toBe("a");
-  });
-  it("refuses several rather than asking for all: that would show the rows of namespaces nobody selected", () => {
-    expect(() => backendNamespace(["a", "b"])).toThrow(/2 namespaces/);
   });
 });

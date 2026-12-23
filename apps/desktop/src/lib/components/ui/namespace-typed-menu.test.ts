@@ -4,13 +4,13 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 
 vi.mock("#lib/tauri.ts", async (original) => ({
   ...(await original<typeof import("#lib/tauri.ts")>()),
-  listPods: vi.fn(async () => []),
-  listEvents: vi.fn(async () => []),
-  listDeployments: vi.fn(async () => []),
+  listPods: vi.fn(async () => ({ items: [], failed: [] })),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listDeployments: vi.fn(async () => ({ items: [], failed: [] })),
   listNamespaces: vi.fn(async () => {
     throw "namespaces is forbidden";
   }),
-  listPodMetrics: vi.fn(async () => []),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
   watchResources: vi.fn(async () => "w"),
   unwatchResources: vi.fn(async () => undefined),
@@ -84,8 +84,8 @@ describe("the namespace menu without the namespace list", () => {
     await fireEvent.keyDown(input, { key: "Enter" });
     expect(app.namespaces).toEqual(["team-c"]);
     expect(namespaceAccess.typedOn("prod")).toEqual(["team-c"]);
-    expect(listPods).toHaveBeenCalledWith("/kc", "team-c", "prod");
-    await waitFor(() => expect(watchResources).toHaveBeenCalledWith("/kc", "pod", "team-c", "prod"));
+    expect(listPods).toHaveBeenCalledWith("/kc", ["team-c"], "prod");
+    await waitFor(() => expect(watchResources).toHaveBeenCalledWith("/kc", "pod", ["team-c"], "prod"));
     await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
   });
 

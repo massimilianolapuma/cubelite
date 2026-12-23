@@ -5,10 +5,12 @@
 	import SortHeader from './SortHeader.svelte';
 	import { shownColumns, type GroupAccessors } from '#lib/list-group.ts';
 	import { listState } from '#lib/list-state.ts';
+	import type { ListFailure } from '#lib/scoped-list.ts';
 	import { applyChips, chipViews, type ChipDef } from '#lib/status-chips.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { lists } from '#lib/stores/lists.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
+	import type { NamespaceFailure } from '#lib/tauri.ts';
 	import { LIST_ROW, LIST_ROW_ACTION, LIST_STICKY } from '#lib/ui-classes.ts';
 
 	// A list of one resource kind (Tonal §8.1): the shared card, the status
@@ -30,6 +32,7 @@
 		chipOf,
 		loaded = true,
 		error = null,
+		missing = [],
 		busy = false,
 		onRetry,
 		onClearFilter,
@@ -70,8 +73,10 @@
 		chipOf?: (row: T) => string;
 		/** A load for the current cluster and namespace has finished. */
 		loaded?: boolean;
-		/** Message of the last failed load. */
-		error?: string | null;
+		/** Why the last load failed, if it did. */
+		error?: ListFailure | string | null;
+		/** The namespaces `rows` lacks: they did not answer (#704 §8). */
+		missing?: readonly NamespaceFailure[];
 		/** A reload is in flight. */
 		busy?: boolean;
 		onRetry?: () => void;
@@ -113,6 +118,7 @@
 			landed: resources.landedRefused,
 			loaded,
 			error,
+			missing,
 			total: before,
 			shown: visible.length,
 			filter,
@@ -163,6 +169,7 @@
 	state={shows}
 	shown={visible.length}
 	total={before}
+	{missing}
 	groupable={namespaced}
 	{chips}
 	{minWidth}

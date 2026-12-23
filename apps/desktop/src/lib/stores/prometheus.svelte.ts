@@ -5,7 +5,7 @@
  * silently (the reason is kept for the column tooltip).
  */
 import { errorMessage } from "#lib/errors.ts";
-import { backendNamespace, selectionKey, type NamespaceSelection } from "#lib/namespace-scope.ts";
+import { selectionKey, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import { prometheusSparklines, type PromEndpoint, type Point, type Sparklines } from "#lib/tauri.ts";
 import { app } from "./app.svelte";
 import { EndpointStore } from "./endpoints.svelte";
@@ -45,7 +45,7 @@ class PrometheusStore extends EndpointStore<PromEndpoint, PrometheusContextSetti
     if (!scope || !context || !endpoint || now - this.#loadedAt < SPARKLINE_INTERVAL_MS) return;
     this.#loadedAt = now;
     try {
-      const data = await prometheusSparklines(app.kubeconfigPath, context, endpoint, backendNamespace(namespaces) ?? null);
+      const data = await prometheusSparklines(app.kubeconfigPath, context, endpoint, namespaces);
       if (scope !== this.#scope) return;
       this.sparklines = data;
       this.sparklineError = null;

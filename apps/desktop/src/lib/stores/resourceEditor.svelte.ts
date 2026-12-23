@@ -379,7 +379,7 @@ class ResourceEditorStore {
           this.close();
           return;
         }
-        if (!resources.mainLoaded || resources.listError("deployments") !== null) return;
+        if (!resources.listCovers("deployments", target.namespace)) return;
         const listed = resources.deployments.some(
           (d) => d.namespace === target.namespace && d.name === target.name,
         );

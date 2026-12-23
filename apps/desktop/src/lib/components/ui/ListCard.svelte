@@ -3,13 +3,16 @@
 	import Rows3 from '@lucide/svelte/icons/rows-3';
 	import Chip from './Chip.svelte';
 	import ListStateBlock from './ListStateBlock.svelte';
+	import NotShownLine from './NotShownLine.svelte';
 	import PinToggle from './PinToggle.svelte';
 	import type { ListState } from '#lib/list-state.ts';
 	import { single } from '#lib/namespace-scope.ts';
+	import { notShown } from '#lib/not-shown.ts';
 	import { scrollHints } from '#lib/list-scroll.ts';
 	import type { ChipView } from '#lib/status-chips.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { lists } from '#lib/stores/lists.svelte.ts';
+	import type { NamespaceFailure } from '#lib/tauri.ts';
 	import { iconToggle, LIST_HEAD } from '#lib/ui-classes.ts';
 
 	// The one shell of every resource list (Tonal §8.1): title with its count,
@@ -27,6 +30,7 @@
 		state: shows,
 		shown,
 		total,
+		missing = [],
 		groupable = true,
 		chips = [],
 		minWidth,
@@ -48,6 +52,8 @@
 		/** Rows after the list's filters, and before them. */
 		shown: number;
 		total: number;
+		/** The namespaces the rows lack (#704 §8): said above the column headers. */
+		missing?: readonly NamespaceFailure[];
 		/** false for cluster-scoped kinds: never offers Group by namespace. */
 		groupable?: boolean;
 		chips?: readonly ChipView[];
@@ -69,6 +75,9 @@
 
 	const grouping = $derived(lists.groupByNamespace);
 	const counted = $derived(shows.kind === 'ready' || shows.kind === 'filtered');
+	// Over an empty list too: nothing in the others says nothing of these. The
+	// other states are not about rows, and say themselves what went wrong.
+	const said = $derived(counted || shows.kind === 'empty' ? notShown(nouns[1], missing) : []);
 	const count = $derived(shown === total ? `${total}` : `${shown} of ${total}`);
 	const width = $derived(minWidth ?? 220 + 92 * (columns.length - 1));
 
@@ -178,6 +187,10 @@
 	{/if}
 
 	{@render notice?.()}
+
+	{#if said.length > 0}
+		<NotShownLine {said} {busy} {onRetry} />
+	{/if}
 
 	{#if shows.kind === 'ready'}
 		<!-- At least three rows tall. The frame holds the scroller and its two edges,

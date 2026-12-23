@@ -19,7 +19,8 @@ const col = (name: string, column_type = "string", format = "") => ({ name, colu
 
 const daemonsets: ResourceTable = {
   columns: [col("Name", "string", "name"), col("Desired", "integer"), col("Node Selector"), col("Age", "date")],
-  rows: [
+  failed: [],
+  items: [
     { name: "fluent-bit", namespace: "logging", creation_timestamp: "2026-11-01T00:00:00Z", cells: ["fluent-bit", 3, "<none>", "2026-11-01T00:00:00Z"] },
     { name: "kube-proxy", namespace: "kube-system", creation_timestamp: "2026-10-01T00:00:00Z", cells: ["kube-proxy", 1, "kubernetes.io/os=linux", "2026-10-01T00:00:00Z"] },
   ],
@@ -51,7 +52,8 @@ describe("GenericKindView", () => {
   it("says cluster-scoped and hides the group toggle for cluster-scoped kinds", async () => {
     vi.mocked(listResourceTable).mockResolvedValue({
       columns: [col("Name", "string", "name"), col("Provisioner"), col("Age", "date")],
-      rows: [{ name: "standard", namespace: null, creation_timestamp: null, cells: ["standard", "k8s.io/minikube-hostpath", null] }],
+      failed: [],
+      items: [{ name: "standard", namespace: null, creation_timestamp: null, cells: ["standard", "k8s.io/minikube-hostpath", null] }],
     });
     render(GenericKindView, { view: "storageclasses" });
     expect(await screen.findByText("standard")).toBeInTheDocument();
@@ -104,7 +106,7 @@ describe("GenericKindView", () => {
   });
 
   it("shows the empty state", async () => {
-    vi.mocked(listResourceTable).mockResolvedValue({ columns: daemonsets.columns, rows: [] });
+    vi.mocked(listResourceTable).mockResolvedValue({ columns: daemonsets.columns, items: [], failed: [] });
     render(GenericKindView, { view: "daemonsets" });
     expect(await screen.findByRole("heading", { name: "No daemon sets in any namespace" })).toBeInTheDocument();
   });
@@ -156,7 +158,8 @@ describe("GenericKindView", () => {
   it("the Summary's age is the object's age, whatever the server put in the cell", async () => {
     vi.mocked(listResourceTable).mockResolvedValue({
       columns: [col("Name", "string", "name"), col("Age", "date"), col("Last Seen", "date")],
-      rows: [{ name: "x", namespace: "default", creation_timestamp: "2020-01-01T00:00:00Z", cells: ["x", "10d", "3h"] }],
+      failed: [],
+      items: [{ name: "x", namespace: "default", creation_timestamp: "2020-01-01T00:00:00Z", cells: ["x", "10d", "3h"] }],
     });
     render(GenericKindView, { view: "daemonsets" });
     await fireEvent.click(await screen.findByRole("button", { name: /^x/ }));
@@ -171,7 +174,8 @@ describe("GenericKindView", () => {
   it("opens the panel of a kind whose columns repeat a label", async () => {
     vi.mocked(listResourceTable).mockResolvedValue({
       columns: [col("Name", "string", "name"), col("Namespace"), col("Status"), col("Status")],
-      rows: [{ name: "x", namespace: "default", creation_timestamp: null, cells: ["x", "default", "a", "b"] }],
+      failed: [],
+      items: [{ name: "x", namespace: "default", creation_timestamp: null, cells: ["x", "default", "a", "b"] }],
     });
     render(GenericKindView, { view: "daemonsets" });
     await fireEvent.click(await screen.findByRole("button", { name: /^x/ }));
@@ -183,7 +187,8 @@ describe("GenericKindView", () => {
     const wide = ["A", "B", "C", "D", "E", "F"];
     vi.mocked(listResourceTable).mockResolvedValue({
       columns: [col("Name", "string", "name"), ...wide.map((n) => col(n))],
-      rows: [{ name: "x", namespace: "default", creation_timestamp: null, cells: ["x", ...wide.map((n) => n.toLowerCase())] }],
+      failed: [],
+      items: [{ name: "x", namespace: "default", creation_timestamp: null, cells: ["x", ...wide.map((n) => n.toLowerCase())] }],
     });
     layout.contentWidth = 1200;
     render(GenericKindView, { view: "daemonsets" });
@@ -232,7 +237,7 @@ describe("custom kinds (resource-kinds §5.3)", () => {
 
   it("a custom kind lists with its kind as title and its group as caption", async () => {
     await discovered(kindInfo("monitoring.coreos.com", "ServiceMonitor", "servicemonitors"));
-    vi.mocked(listResourceTable).mockResolvedValue({ columns: daemonsets.columns, rows: [] });
+    vi.mocked(listResourceTable).mockResolvedValue({ columns: daemonsets.columns, items: [], failed: [] });
     render(GenericKindView, { view: "crd:monitoring.coreos.com/servicemonitors" });
     expect(screen.getByRole("heading", { name: "ServiceMonitor" })).toBeInTheDocument();
     expect(screen.getByText("monitoring.coreos.com")).toBeInTheDocument();
@@ -242,11 +247,11 @@ describe("custom kinds (resource-kinds §5.3)", () => {
 
   it("same kind name in two groups", async () => {
     await discovered(kindInfo("cert-manager.io", "Certificate", "certificates"), kindInfo("acme.example.com", "Certificate", "certificates"));
-    vi.mocked(listResourceTable).mockResolvedValue({ columns: [], rows: [] });
+    vi.mocked(listResourceTable).mockResolvedValue({ columns: [], failed: [], items: [] });
     const view = render(GenericKindView, { view: "crd:cert-manager.io/certificates" });
-    await vi.waitFor(() => expect(listResourceTable).toHaveBeenCalledWith("/k", expect.objectContaining({ group: "cert-manager.io" }), undefined, app.activeCluster));
+    await vi.waitFor(() => expect(listResourceTable).toHaveBeenCalledWith("/k", expect.objectContaining({ group: "cert-manager.io" }), null, app.activeCluster));
     await view.rerender({ view: "crd:acme.example.com/certificates" });
-    await vi.waitFor(() => expect(listResourceTable).toHaveBeenCalledWith("/k", expect.objectContaining({ group: "acme.example.com" }), undefined, app.activeCluster));
+    await vi.waitFor(() => expect(listResourceTable).toHaveBeenCalledWith("/k", expect.objectContaining({ group: "acme.example.com" }), null, app.activeCluster));
     expect(screen.getByText("acme.example.com")).toBeInTheDocument();
   });
 

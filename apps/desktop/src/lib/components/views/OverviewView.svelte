@@ -2,6 +2,7 @@
 	import { EMPTY } from '#lib/empty.ts';
 	import PinToggle from '#lib/components/ui/PinToggle.svelte';
 	import NamespaceNotice from '#lib/components/ui/NamespaceNotice.svelte';
+	import NotShownLine from '#lib/components/ui/NotShownLine.svelte';
 	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Box from '@lucide/svelte/icons/box';
@@ -24,10 +25,11 @@
 	import StatCard from '#lib/components/ui/StatCard.svelte';
 	import { firingBadge } from '#lib/host-metrics.ts';
 	import { forbiddenTitle, NEEDS_NAMESPACE_LIST } from '#lib/list-state.ts';
+	import { notCounted } from '#lib/not-shown.ts';
 	import { coresDetail, memoryDetail, summarize } from '#lib/overview-summary.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { promOverview } from '#lib/stores/promOverview.svelte.ts';
-	import { resources, type ExtraKind } from '#lib/stores/resources.svelte.ts';
+	import { OVERVIEW_KINDS, resources, type ExtraKind } from '#lib/stores/resources.svelte.ts';
 	import { percentOf } from '#lib/units.ts';
 
 	onMount(() => void resources.loadOverviewExtras());
@@ -71,6 +73,20 @@
 				resources.kindCount('nodes') ??
 				(resources.metricsAvailable ? resources.nodes.length : null)
 		})
+	);
+	// The figures of a list that some namespaces did not answer (#704 §8): said
+	// once under the tiles. A list with no figures says so itself.
+	const PLURALS: Partial<Record<ExtraKind, string>> = { helm: 'Helm releases', configmaps: 'ConfigMaps' };
+	const uncounted = $derived(
+		notCounted([
+			...(['pods', 'deployments', 'events'] as const)
+				.filter((list) => resources.listError(list) === null)
+				.map((list) => ({ plural: list, missing: resources.listMissing(list) })),
+			...OVERVIEW_KINDS.filter((kind) => kind !== 'nodes' && resources.kindLoaded(kind)).map((kind) => ({
+				plural: PLURALS[kind] ?? kind,
+				missing: resources.kindMissing(kind)
+			}))
+		])
 	);
 	const forbidden = (kind: ExtraKind): boolean => resources.forbiddenKinds.has(kind);
 </script>
@@ -135,6 +151,10 @@
 			onclick={() => app.navigate('events')}
 		/>
 	</div>
+
+	{#if uncounted.length > 0}
+		<NotShownLine said={uncounted} />
+	{/if}
 
 	<!-- An explicit single column below xl: an implicit one would grow to its widest line. -->
 	<div class="grid grid-cols-1 gap-3 xl:grid-cols-2">

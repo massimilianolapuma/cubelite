@@ -12,19 +12,19 @@ vi.mock("#lib/tauri.ts", () => ({
   deletePod: vi.fn(async () => undefined),
   restartDeployment: vi.fn(async () => undefined),
   scaleDeployment: vi.fn(async () => undefined),
-  listEvents: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
-  listServices: vi.fn(async () => []),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
   revealSecretValue: vi.fn(),
-  listHelmReleases: vi.fn(async () => []),
-  listJobs: vi.fn(async () => []),
-  listCronJobs: vi.fn(async () => []),
-  listStatefulSets: vi.fn(async () => []),
-  listPvcs: vi.fn(async () => []),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
+  listJobs: vi.fn(async () => ({ items: [], failed: [] })),
+  listCronJobs: vi.fn(async () => ({ items: [], failed: [] })),
+  listStatefulSets: vi.fn(async () => ({ items: [], failed: [] })),
+  listPvcs: vi.fn(async () => ({ items: [], failed: [] })),
   listNodes: vi.fn(async () => []),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
@@ -44,6 +44,7 @@ import { app } from "#lib/stores/app.svelte.ts";
 import { lists } from "#lib/stores/lists.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
 import * as tauri from "#lib/tauri.ts";
+import { scoped } from "#lib/stores/scoped-mock.ts";
 
 beforeEach(() => {
   app.view = "services";
@@ -59,7 +60,9 @@ type Lister = "listServices" | "listIngresses" | "listConfigMaps" | "listSecrets
 
 /** The cluster answers `rows` for the next load of a kind. */
 function serve(lister: Lister, rows: unknown[]) {
-  vi.mocked(tauri[lister] as (...args: never[]) => Promise<unknown[]>).mockResolvedValueOnce(rows);
+  vi.mocked(tauri[lister] as (...args: never[]) => Promise<unknown>).mockResolvedValueOnce(
+    lister === "listNodes" ? rows : scoped(rows),
+  );
 }
 
 /** Renders a kind's view over `rows` and waits for its list. */
@@ -105,12 +108,12 @@ describe("ServicesView", () => {
   });
 
   it("shows placeholder rows while loading, never the empty message (#606)", async () => {
-    let answer: (rows: unknown[]) => void = () => {};
+    let answer: (list: unknown) => void = () => {};
     vi.mocked(tauri.listServices).mockReturnValueOnce(new Promise((resolve) => (answer = resolve as never)));
     render(ServicesView);
     expect(screen.getByRole("status", { name: "Loading services" })).toBeInTheDocument();
     expect(screen.queryByText(/^No services/)).not.toBeInTheDocument();
-    answer([]);
+    answer(scoped([]));
     expect(await screen.findByRole("heading", { name: "No services in any namespace" })).toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "Loading services" })).not.toBeInTheDocument();
   });

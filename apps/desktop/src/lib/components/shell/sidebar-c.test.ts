@@ -4,7 +4,7 @@ import { render, screen, fireEvent, within } from "@testing-library/svelte";
 
 vi.mock("#lib/tauri.ts", () => ({
   discoverResourceKinds: vi.fn(async () => []),
-  listResourceTable: vi.fn(async () => ({ columns: [], rows: [] })),
+  listResourceTable: vi.fn(async () => ({ columns: [], failed: [], items: [] })),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 

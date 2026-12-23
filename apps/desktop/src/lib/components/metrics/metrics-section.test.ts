@@ -203,10 +203,10 @@ describe("prometheus sparklines store (#510)", () => {
     expect(prometheus.sparklines).toBeNull();
   });
 
-  it("does not ask for every namespace when several are selected (#704)", async () => {
-    vi.mocked(prometheusSparklines).mockClear();
+  it("asks for the selected namespaces, in one query (#704)", async () => {
+    vi.mocked(prometheusSparklines).mockReset().mockResolvedValue({ cpu: {}, memory: {} });
     await prometheus.loadSparklines(["billing", "shop"], 9_000_000);
-    expect(prometheusSparklines).not.toHaveBeenCalled();
-    expect(prometheus.sparklineError).toMatch(/2 namespaces/);
+    expect(vi.mocked(prometheusSparklines).mock.calls.map((c) => c[3])).toEqual([["billing", "shop"]]);
+    expect(prometheus.sparklineError).toBeNull();
   });
 });

@@ -6,17 +6,17 @@ vi.mock("#lib/tauri.ts", () => ({
   evaluateResources: vi.fn(),
   applyResources: vi.fn(),
   clearResourcesOverride: vi.fn(async () => undefined),
-  listPods: vi.fn(async () => []),
+  listPods: vi.fn(async () => ({ items: [], failed: [] })),
   listNamespaces: vi.fn(async () => [{ name: "default", phase: "Active" }]),
-  listDeployments: vi.fn(async () => []),
-  listEvents: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listDeployments: vi.fn(async () => ({ items: [], failed: [] })),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
-  listServices: vi.fn(async () => []),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
-  listHelmReleases: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
 }));
@@ -40,6 +40,7 @@ import { EVALUATE_DEBOUNCE_MS, resourceEditor } from "./resourceEditor.svelte";
 import { app } from "./app.svelte";
 import { resources } from "./resources.svelte";
 import { toasts } from "./toasts.svelte";
+import { scoped } from "./scoped-mock";
 
 const KC = "/home/u/.kube/config";
 const Mi = 1024 * 1024;
@@ -177,7 +178,7 @@ beforeEach(() => {
   vi.mocked(resourceFacts).mockImplementation(async () => facts());
   vi.mocked(evaluateResources).mockImplementation(async (_facts, proposal) => checked(proposal));
   vi.mocked(applyResources).mockImplementation(async () => evaluation());
-  vi.mocked(listDeployments).mockResolvedValue([DEPLOYMENT]);
+  vi.mocked(listDeployments).mockResolvedValue(scoped([DEPLOYMENT]));
 });
 
 afterEach(() => {
@@ -657,7 +658,7 @@ describe("the deployment leaves the list", () => {
     flushSync();
     expect(resourceEditor.target).not.toBeNull();
 
-    vi.mocked(listDeployments).mockResolvedValue([]);
+    vi.mocked(listDeployments).mockResolvedValue(scoped([]));
     await resources.load();
     flushSync();
     expect(resourceEditor.target).toBeNull();
@@ -673,7 +674,7 @@ describe("the deployment leaves the list", () => {
     vi.mocked(applyResources).mockReturnValueOnce(real.promise);
     const pending = resourceEditor.apply();
 
-    vi.mocked(listDeployments).mockResolvedValue([]);
+    vi.mocked(listDeployments).mockResolvedValue(scoped([]));
     await resources.load();
     flushSync();
     expect(resourceEditor.target).not.toBeNull();
@@ -693,6 +694,18 @@ describe("the deployment leaves the list", () => {
     vi.mocked(listDeployments).mockRejectedValue(new Error("deployments is forbidden"));
     await resources.load();
     expect(resources.deployments).toEqual([]);
+    flushSync();
+    expect(resourceEditor.target).not.toBeNull();
+  });
+
+  it("is not judged on a list its namespace is missing from (#704)", async () => {
+    await resources.load();
+    await openApi();
+    const lost = [{ namespace: DEPLOYMENT.namespace, message: "connection reset", forbidden: false }];
+    app.namespaces = [DEPLOYMENT.namespace, "other"];
+    vi.mocked(listDeployments).mockResolvedValue(scoped([], lost));
+    await resources.load();
+    expect(resources.listMissing("deployments")).toEqual(lost);
     flushSync();
     expect(resourceEditor.target).not.toBeNull();
   });

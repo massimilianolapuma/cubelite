@@ -4,7 +4,8 @@ vi.mock("#lib/tauri.ts", () => ({
   discoverResourceKinds: vi.fn(async () => []),
   listResourceTable: vi.fn(async () => ({
     columns: [],
-    rows: [{ name: "a", namespace: "x", creation_timestamp: null, cells: [] }],
+    failed: [],
+    items: [{ name: "a", namespace: "x", creation_timestamp: null, cells: [] }],
   })),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));

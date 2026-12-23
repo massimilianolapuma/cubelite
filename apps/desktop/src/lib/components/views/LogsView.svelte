@@ -3,7 +3,7 @@
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import { onDestroy, untrack } from 'svelte';
 	import { listDaemonSets, type WorkloadRef } from '#lib/tauri.ts';
-	import { backendNamespace, single } from '#lib/namespace-scope.ts';
+	import { single } from '#lib/namespace-scope.ts';
 	import { forbiddenTitle } from '#lib/list-state.ts';
 	import { logs, type LevelFilter } from '#lib/stores/logs.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
@@ -60,9 +60,9 @@
 		daemonsets = [];
 		if (!cluster) return;
 		let current = true;
-		const listed = async () => listDaemonSets(app.kubeconfigPath, backendNamespace(namespaces), cluster);
-		listed().then(
-			(list) => current && (daemonsets = list),
+		// Of a set, those of the namespaces that answered.
+		listDaemonSets(app.kubeconfigPath, namespaces, cluster).then(
+			(list) => current && (daemonsets = list.items),
 			() => {} // RBAC or an old cluster: no DaemonSets to pick.
 		);
 		return () => (current = false);

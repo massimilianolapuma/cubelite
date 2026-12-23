@@ -10,8 +10,8 @@ vi.mock("#lib/tauri.ts", () => ({
   deletePod: vi.fn(async () => undefined),
   restartDeployment: vi.fn(async () => undefined),
   scaleDeployment: vi.fn(async () => undefined),
-  listEvents: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock("#lib/tauri.ts", () => ({
   unwatchKubeconfig: vi.fn(async () => undefined),
   integrationsDetect: vi.fn(async () => null),
   discoverResourceKinds: vi.fn(async () => []),
-  listResourceTable: vi.fn(async () => ({ columns: [], rows: [] })),
+  listResourceTable: vi.fn(async () => ({ columns: [], failed: [], items: [] })),
 }));
 
 vi.mock("@tauri-apps/api/path", () => ({ homeDir: vi.fn(async () => "/home/u") }));
@@ -51,6 +51,7 @@ import {
   watchResources,
   type ContextInfo,
   type PodInfo,
+  type ScopedList,
 } from "#lib/tauri.ts";
 import { clusters } from "./clusters.svelte";
 import { clusterSettings } from "./cluster-settings.svelte";
@@ -65,6 +66,7 @@ import { settings } from "./settings.svelte";
 import { toasts } from "./toasts.svelte";
 import { installLocalStorageMock } from "./storage-mock";
 import { assignIdentityColors, isIdentityColor } from "#lib/cluster-identity.ts";
+import { scoped } from "./scoped-mock";
 
 const contexts: ContextInfo[] = [
   { name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true },
@@ -151,9 +153,9 @@ describe("refresh", () => {
 describe("switchCluster", () => {
   it("connects when the initial list succeeds", async () => {
     vi.mocked(setContext).mockResolvedValue(undefined);
-    vi.mocked(listPods).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
     vi.mocked(listNamespaces).mockResolvedValue([]);
-    vi.mocked(listDeployments).mockResolvedValue([]);
+    vi.mocked(listDeployments).mockResolvedValue(scoped([]));
     vi.mocked(watchResources).mockResolvedValue("w1");
     clusters.contexts = [...contexts];
 
@@ -173,9 +175,9 @@ describe("switchCluster", () => {
 
   it("discovers before the first Table load of a connect and of a retry", async () => {
     vi.mocked(setContext).mockResolvedValue(undefined);
-    vi.mocked(listPods).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
     vi.mocked(listNamespaces).mockResolvedValue([]);
-    vi.mocked(listDeployments).mockResolvedValue([]);
+    vi.mocked(listDeployments).mockResolvedValue(scoped([]));
     vi.mocked(watchResources).mockResolvedValue("w1");
     const hpa = (version: string) => [
       { group: "autoscaling", version, kind: "HorizontalPodAutoscaler", plural: "horizontalpodautoscalers", namespaced: true, short_names: ["hpa"] },
@@ -198,9 +200,9 @@ describe("switchCluster", () => {
 
   it("discovers the served kinds on connect, once per context, and again on retry", async () => {
     vi.mocked(setContext).mockResolvedValue(undefined);
-    vi.mocked(listPods).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
     vi.mocked(listNamespaces).mockResolvedValue([]);
-    vi.mocked(listDeployments).mockResolvedValue([]);
+    vi.mocked(listDeployments).mockResolvedValue(scoped([]));
     vi.mocked(watchResources).mockResolvedValue("w1");
     // The discovery cache lives for the session: use a context no other test connects to.
     const lab = { name: "lab", cluster_server: "https://lab:6443", namespace: "default", is_active: false };
@@ -270,14 +272,14 @@ describe("switchCluster", () => {
   it("a second switch preempts the in-flight one and its result wins", async () => {
     vi.mocked(setContext).mockResolvedValue(undefined);
     vi.mocked(listNamespaces).mockResolvedValue([]);
-    vi.mocked(listDeployments).mockResolvedValue([]);
+    vi.mocked(listDeployments).mockResolvedValue(scoped([]));
     vi.mocked(watchResources).mockResolvedValue("w1");
     // First switch hangs on the pod list until released.
     let releaseFirst!: () => void;
-    const firstGate = new Promise<never[]>((resolve) => {
-      releaseFirst = () => resolve([]);
+    const firstGate = new Promise<ScopedList<PodInfo>>((resolve) => {
+      releaseFirst = () => resolve(scoped([]));
     });
-    vi.mocked(listPods).mockReturnValueOnce(firstGate).mockResolvedValue([]);
+    vi.mocked(listPods).mockReturnValueOnce(firstGate).mockResolvedValue(scoped([]));
     clusters.contexts = [...contexts];
 
     const first = clusters.switchCluster("staging");
@@ -350,18 +352,18 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     expect(clusters.contexts.filter((c) => c.is_active).map((c) => c.name)).toEqual(["prod"]);
     expect(clusters.connectionState).toBe("connected");
     expect(clusters.unreachableReason).toBeNull();
-    expect(listPods).toHaveBeenLastCalledWith(kc, "team-a", "prod");
+    expect(listPods).toHaveBeenLastCalledWith(kc, ["team-a"], "prod");
     expect(resources.pods.map((p) => p.name)).toEqual(["prod-pod"]);
-    expect(watchResources).toHaveBeenCalledWith(kc, "pod", "team-a", "prod");
+    expect(watchResources).toHaveBeenCalledWith(kc, "pod", ["team-a"], "prod");
     expect(watchedClusters()).toEqual(["prod", "prod"]);
   }
 
   beforeEach(async () => {
     live = new Set();
     vi.mocked(setContext).mockResolvedValue(undefined);
-    vi.mocked(listPods).mockImplementation(async (_kc, _ns, cluster) => [podOf(cluster ?? "")]);
+    vi.mocked(listPods).mockImplementation(async (_kc, _ns, cluster) => scoped([podOf(cluster ?? "")]));
     vi.mocked(listNamespaces).mockResolvedValue([]);
-    vi.mocked(listDeployments).mockResolvedValue([]);
+    vi.mocked(listDeployments).mockResolvedValue(scoped([]));
     vi.mocked(watchResources).mockImplementation(async (_kc, kind, _ns, cluster) => watch(kind, cluster));
     vi.mocked(unwatchResources).mockImplementation(async (id) => {
       live.delete(id);
@@ -385,7 +387,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     // Nor a switch left in flight: one that runs to its end leaves no switch state behind.
     vi.mocked(setContext).mockResolvedValue(undefined);
     vi.mocked(probeCluster).mockResolvedValue(up);
-    vi.mocked(listPods).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
     vi.mocked(watchResources).mockResolvedValue("w");
     vi.mocked(unwatchResources).mockResolvedValue(undefined);
     clusters.contexts = [...contexts, lab];
@@ -495,29 +497,29 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
     expect(clusters.connectionState).toBe("unknown");
 
-    const prodPods = hold<PodInfo[]>();
+    const prodPods = hold<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockImplementationOnce(() => prodPods.promise);
     const returning = clusters.cancelSwitch();
     expect(app.activeCluster).toBe("prod");
     expect(clusters.connectionState).toBe("unreachable");
     expect(clusters.unreachableReason).toBe("prod was down");
 
-    prodPods.release([podOf("prod")]);
+    prodPods.release(scoped([podOf("prod")]));
     probe.release(down);
     await Promise.all([returning, switching]);
     expectBackOnProd();
   });
 
   it("C: cancelled while staging's lists load, it returns to prod and staging's late lists are dropped", async () => {
-    const stagingPods = hold<PodInfo[]>();
+    const stagingPods = hold<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockImplementationOnce(() => stagingPods.promise);
 
     const switching = clusters.switchCluster("staging");
-    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, undefined, "staging"));
+    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, null, "staging"));
     await clusters.cancelSwitch();
     expectBackOnProd();
 
-    stagingPods.release([podOf("staging")]);
+    stagingPods.release(scoped([podOf("staging")]));
     await switching;
     expectBackOnProd();
     expect(contextWrites()).toEqual(["staging", "prod"]);
@@ -531,7 +533,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     });
 
     const switching = clusters.switchCluster("staging");
-    await vi.waitFor(() => expect(watchResources).toHaveBeenCalledWith(kc, "pod", undefined, "staging"));
+    await vi.waitFor(() => expect(watchResources).toHaveBeenCalledWith(kc, "pod", null, "staging"));
     expect(resources.pods.map((p) => p.name)).toEqual(["staging-pod"]);
     const returning = clusters.cancelSwitch();
     // staging's lists do not stay on screen under prod while prod reloads.
@@ -749,13 +751,13 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
   it("a namespace picked while prod comes back survives a later Cancel", async () => {
     const probe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
-    const prodPods = hold<PodInfo[]>();
+    const prodPods = hold<ScopedList<PodInfo>>();
 
     const switching = clusters.switchCluster("staging");
     await vi.waitFor(() => expect(probeCluster).toHaveBeenCalledTimes(1));
     vi.mocked(listPods).mockImplementationOnce(() => prodPods.promise);
     const returning = clusters.cancelSwitch();
-    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, "team-a", "prod"));
+    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, ["team-a"], "prod"));
     // The namespace menu, while prod reloads.
     app.namespaces = ["ns-x"];
 
@@ -764,14 +766,14 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     const toLab = clusters.switchCluster("lab-693");
     await vi.waitFor(() => expect(probeCluster).toHaveBeenCalledTimes(2));
     await clusters.cancelSwitch();
-    prodPods.release([podOf("prod")]);
+    prodPods.release(scoped([podOf("prod")]));
     probe.release(up);
     labProbe.release(up);
     await Promise.all([switching, returning, toLab]);
 
     expect(app.activeCluster).toBe("prod");
     expect(app.namespaces).toEqual(["ns-x"]);
-    expect(listPods).toHaveBeenLastCalledWith(kc, "ns-x", "prod");
+    expect(listPods).toHaveBeenLastCalledWith(kc, ["ns-x"], "prod");
   });
 
   it("a kubeconfig left with no context while prod comes back: nothing of the return lands", async () => {
@@ -782,17 +784,17 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     });
     const probe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
-    const prodPods = hold<PodInfo[]>();
+    const prodPods = hold<ScopedList<PodInfo>>();
 
     const switching = clusters.switchCluster("staging");
     await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
     vi.mocked(listPods).mockImplementationOnce(() => prodPods.promise);
     const returning = clusters.cancelSwitch();
-    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, "team-a", "prod"));
+    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, ["team-a"], "prod"));
 
     vi.mocked(listContexts).mockResolvedValue([]);
     await clusters.reloadKubeconfig("file-change");
-    prodPods.release([podOf("prod")]);
+    prodPods.release(scoped([podOf("prod")]));
     probe.release(up);
     await Promise.all([switching, returning]);
 
@@ -861,7 +863,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
       return watch(kind, cluster);
     });
     const returning = clusters.cancelSwitch();
-    await vi.waitFor(() => expect(watchResources).toHaveBeenCalledWith(kc, "pod", "team-a", "prod"));
+    await vi.waitFor(() => expect(watchResources).toHaveBeenCalledWith(kc, "pod", ["team-a"], "prod"));
 
     const labProbe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(labProbe.promise);
@@ -959,16 +961,16 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
   it("a switch started while prod is coming back wins: nothing of the return lands", async () => {
     const probe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
-    const prodPods = hold<PodInfo[]>();
+    const prodPods = hold<ScopedList<PodInfo>>();
 
     const switching = clusters.switchCluster("staging");
     await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
     vi.mocked(listPods).mockImplementationOnce(() => prodPods.promise);
     const returning = clusters.cancelSwitch();
-    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, "team-a", "prod"));
+    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, ["team-a"], "prod"));
 
     await clusters.switchCluster("lab-693");
-    prodPods.release([podOf("prod")]);
+    prodPods.release(scoped([podOf("prod")]));
     probe.release(down);
     await Promise.all([returning, switching]);
 
@@ -986,15 +988,15 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
   it("a second Cancel while prod is coming back changes nothing", async () => {
     const probe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
-    const prodPods = hold<PodInfo[]>();
+    const prodPods = hold<ScopedList<PodInfo>>();
 
     const switching = clusters.switchCluster("staging");
     await vi.waitFor(() => expect(probeCluster).toHaveBeenCalled());
     vi.mocked(listPods).mockImplementationOnce(() => prodPods.promise);
     const first = clusters.cancelSwitch();
-    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, "team-a", "prod"));
+    await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, ["team-a"], "prod"));
     const second = clusters.cancelSwitch();
-    prodPods.release([podOf("prod")]);
+    prodPods.release(scoped([podOf("prod")]));
     probe.release(down);
     await Promise.all([first, second, switching]);
 
@@ -1010,9 +1012,9 @@ describe("a scale held in the debounce on a cluster switch (#682)", () => {
 
   function connectMocks(): void {
     vi.mocked(setContext).mockResolvedValue(undefined);
-    vi.mocked(listPods).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
     vi.mocked(listNamespaces).mockResolvedValue([]);
-    vi.mocked(listDeployments).mockResolvedValue([]);
+    vi.mocked(listDeployments).mockResolvedValue(scoped([]));
     vi.mocked(watchResources).mockResolvedValue("w1");
   }
 

@@ -24,7 +24,8 @@
 	chipDefs={STATUS_CHIPS.helm}
 	chipOf={(x) => helmTone(x.status)}
 	loaded={resources.kindLoaded('helm')}
-	error={resources.kindError('helm')}
+	error={resources.kindFailure('helm')}
+	missing={resources.kindMissing('helm')}
 	busy={resources.extraLoading}
 	onRetry={() => void resources.loadKind('helm')}
 >

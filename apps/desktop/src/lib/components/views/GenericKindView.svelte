@@ -45,7 +45,7 @@
 	const withNamespace = $derived(namespaced && !grouped && (!narrow || single(app.namespaces) === null));
 	const fullPlan = $derived(planColumns(table?.columns ?? [], withNamespace));
 	const plan = $derived(narrow ? narrowPlan(fullPlan, lists.specFor(view).field) : fullPlan);
-	const all = $derived(table?.rows ?? []);
+	const all = $derived(table?.items ?? []);
 	const rows = $derived.by(() => {
 		const text = filter.trim().toLowerCase();
 		return text ? all.filter((r) => r.name.toLowerCase().includes(text)) : all;
@@ -60,6 +60,7 @@
 			landed: resources.landedRefused,
 			loaded: table !== undefined,
 			error: dynamic.errors[view] ?? null,
+			missing: dynamic.missing(view),
 			unavailable: dynamic.isUnavailable(view),
 			total: all.length,
 			shown: rows.length,
@@ -110,6 +111,7 @@
 	state={shows}
 	shown={rows.length}
 	total={all.length}
+	missing={dynamic.missing(view)}
 	groupable={namespaced}
 	busy={dynamic.loading[view] ?? false}
 	onRetry={() => void dynamic.load(view)}

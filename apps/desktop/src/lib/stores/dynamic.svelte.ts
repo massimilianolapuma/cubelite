@@ -10,11 +10,12 @@ import { untrack } from "svelte";
 import {
   discoverResourceKinds,
   listResourceTable,
+  type NamespaceFailure,
   type ResourceKindInfo,
   type ResourceRef,
   type ResourceTable,
+  type TableColumn,
 } from "#lib/tauri.ts";
-import { errorMessage } from "#lib/errors.ts";
 import {
   GENERIC_KINDS,
   customView,
@@ -26,7 +27,7 @@ import {
   type CustomView,
   type KindView,
 } from "#lib/resource-kinds.ts";
-import { backendNamespace } from "#lib/namespace-scope.ts";
+import { ask, type ListFailure } from "#lib/scoped-list.ts";
 import { app } from "./app.svelte";
 
 /** What a list and the sidebar need to show a Table-listed kind. */
@@ -65,7 +66,8 @@ function identity(view: KindView): { group: string; plural: string } {
 
 class DynamicStore {
   tables = $state<Partial<Record<KindView, ResourceTable>>>({});
-  errors = $state<Partial<Record<KindView, string>>>({});
+  /** Why a kind's last load failed; a kind with rows and an error shows the error. */
+  errors = $state<Partial<Record<KindView, ListFailure>>>({});
   loading = $state<Partial<Record<KindView, boolean>>>({});
 
   /** Context → kinds it serves; a context missing here is unknown. */
@@ -232,20 +234,25 @@ class DynamicStore {
       await this.#pending[cluster];
       if (!current() || this.isUnavailable(view)) return;
       const ref = this.refFor(view);
-      const result = await listResourceTable(kc, ref, ref.namespaced ? backendNamespace(namespaces) : undefined, cluster);
+      const asked = ref.namespaced ? namespaces : null;
+      let columns: TableColumn[] = [];
+      const { items, missing, failure } = await ask(asked, async () => {
+        const table = await listResourceTable(kc, ref, asked, cluster);
+        columns = table.columns;
+        return table;
+      });
       if (!current()) return;
-      this.tables = { ...this.tables, [view]: result };
-      this.#loadedFor = { ...this.#loadedFor, [view]: key };
       this.#triedFor[view] = key;
+      if (failure !== null) {
+        this.errors = { ...this.errors, [view]: failure };
+        return;
+      }
+      this.tables = { ...this.tables, [view]: { columns, items, failed: missing } };
+      this.#loadedFor = { ...this.#loadedFor, [view]: key };
       if (view in this.errors) {
         const errors = { ...this.errors };
         delete errors[view];
         this.errors = errors;
-      }
-    } catch (e) {
-      if (current()) {
-        this.errors = { ...this.errors, [view]: errorMessage(e) };
-        this.#triedFor[view] = key;
       }
     } finally {
       if (newest()) this.loading = { ...this.loading, [view]: false };
@@ -272,10 +279,15 @@ class DynamicStore {
     }
   }
 
+  /** The namespaces the rows of `view` lack: they did not answer the load the rows are of. */
+  missing(view: KindView): readonly NamespaceFailure[] {
+    return this.errors[view] === undefined ? (this.tables[view]?.failed ?? []) : [];
+  }
+
   /** Rows of a loaded kind, or null when not loaded for the current namespaces. */
   count(view: KindView): number | null {
     const loadedFor = this.#loadedFor[view];
-    const rows = this.tables[view]?.rows;
+    const rows = this.tables[view]?.items;
     if (loadedFor === undefined || !rows) return null;
     if (this.refFor(view).namespaced && loadedFor !== app.namespaceKey) return null;
     return rows.length;

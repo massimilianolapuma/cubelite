@@ -1,23 +1,23 @@
-import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi, type Mock } from "vitest";
 
 vi.mock("#lib/tauri.ts", () => ({
   listPods: vi.fn(),
   listNamespaces: vi.fn(),
-  listDeployments: vi.fn(async () => []),
-  listEvents: vi.fn(async () => []),
+  listDeployments: vi.fn(async () => ({ items: [], failed: [] })),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
   listPodMetrics: vi.fn(async () => {
     throw new Error("no metrics-server");
   }),
   clusterCapacity: vi.fn(async () => []),
-  listServices: vi.fn(),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
-  listHelmReleases: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
   listNodes: vi.fn(),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
-  listResourceTable: vi.fn(async () => ({ columns: [], rows: [] })),
+  listResourceTable: vi.fn(async () => ({ columns: [], failed: [], items: [] })),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
@@ -26,7 +26,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 import {
   clusterCapacity,
   listDeployments,
+  listConfigMaps,
   listEvents,
+  listHelmReleases,
+  listIngresses,
   listPodMetrics,
   listNamespaces,
   listNodes,
@@ -35,9 +38,11 @@ import {
   listServices,
   unwatchResources,
   watchResources,
+  type DeploymentInfo,
   type NamespaceInfo,
   type PodInfo,
   type PodMetricsInfo,
+  type ScopedList,
   type ServiceInfo,
 } from "#lib/tauri.ts";
 import { listResourceTable } from "#lib/tauri.ts";
@@ -46,6 +51,7 @@ import { resources } from "./resources.svelte";
 import { dynamic } from "./dynamic.svelte";
 import type { View } from "./app.svelte";
 import { app } from "./app.svelte";
+import { scoped } from "./scoped-mock";
 
 function pod(name: string, namespace: string): PodInfo {
   return {
@@ -82,21 +88,21 @@ beforeEach(() => {
 
 describe("podCountsByNamespace", () => {
   it("counts every namespace (0 for empty ones) when viewing all namespaces", async () => {
-    vi.mocked(listPods).mockResolvedValue([
+    vi.mocked(listPods).mockResolvedValue(scoped([
       pod("a", "default"),
       pod("b", "default"),
       pod("c", "kube-system"),
-    ]);
+    ]));
     await resources.load();
     expect(resources.podCountsByNamespace).toEqual({ default: 2, "kube-system": 1, empty: 0 });
   });
 
   it("keeps the all-namespaces snapshot while a namespace filter is active", async () => {
-    vi.mocked(listPods).mockResolvedValueOnce([pod("a", "default"), pod("c", "kube-system")]);
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("c", "kube-system")]));
     await resources.load();
 
     app.namespaces = ["default"];
-    vi.mocked(listPods).mockResolvedValueOnce([pod("a", "default"), pod("new", "default")]);
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("new", "default")]));
     await resources.load();
     // "default" is live (2), the others come from the earlier snapshot.
     expect(resources.podCountsByNamespace).toEqual({ default: 2, "kube-system": 1, empty: 0 });
@@ -104,13 +110,13 @@ describe("podCountsByNamespace", () => {
 
   it("only knows the filtered namespace without an all-namespaces snapshot", async () => {
     app.namespaces = ["default"];
-    vi.mocked(listPods).mockResolvedValue([pod("a", "default")]);
+    vi.mocked(listPods).mockResolvedValue(scoped([pod("a", "default")]));
     await resources.load();
     expect(resources.podCountsByNamespace).toEqual({ default: 1 });
   });
 
   it("keeps every selected namespace live, the others from the snapshot", async () => {
-    vi.mocked(listPods).mockResolvedValueOnce([pod("a", "default"), pod("b", "empty"), pod("c", "kube-system")]);
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("b", "empty"), pod("c", "kube-system")]));
     await resources.load();
     app.namespaces = ["default", "kube-system"];
     resources.pods = [pod("a", "default"), pod("new", "default")];
@@ -122,7 +128,7 @@ describe("kindCount", () => {
   it("is null until a kind is loaded, then follows the namespace it was loaded for", async () => {
     expect(resources.kindCount("services")).toBeNull();
 
-    vi.mocked(listServices).mockResolvedValue([
+    vi.mocked(listServices).mockResolvedValue(scoped([
       {
         name: "api",
         namespace: "default",
@@ -132,7 +138,7 @@ describe("kindCount", () => {
         ports: [],
         creation_timestamp: null,
       },
-    ]);
+    ]));
     await resources.loadKind("services");
     expect(resources.kindCount("services")).toBe(1);
 
@@ -175,7 +181,7 @@ describe("loadOverviewExtras", () => {
   );
 
   it("loads every kind the overview grid summarizes", async () => {
-    vi.mocked(listServices).mockResolvedValue([]);
+    vi.mocked(listServices).mockResolvedValue(scoped([]));
     vi.mocked(listNodes).mockResolvedValue([]);
     await resources.loadOverviewExtras();
     for (const kind of ["services", "ingresses", "configmaps", "secrets", "helm", "nodes"] as const) {
@@ -185,7 +191,7 @@ describe("loadOverviewExtras", () => {
   });
 
   it("records RBAC denials and keeps the other kinds", async () => {
-    vi.mocked(listServices).mockResolvedValue([]);
+    vi.mocked(listServices).mockResolvedValue(scoped([]));
     vi.mocked(listNodes).mockResolvedValue([]);
     vi.mocked(listSecrets).mockRejectedValueOnce(forbidden);
     await resources.loadOverviewExtras();
@@ -203,7 +209,7 @@ describe("loadOverviewExtras", () => {
   });
 
   it("clears a denial once the kind loads again", async () => {
-    vi.mocked(listServices).mockResolvedValue([]);
+    vi.mocked(listServices).mockResolvedValue(scoped([]));
     vi.mocked(listNodes).mockResolvedValue([]);
     vi.mocked(listSecrets).mockRejectedValueOnce(forbidden);
     await resources.loadOverviewExtras();
@@ -212,21 +218,21 @@ describe("loadOverviewExtras", () => {
   });
 
   it("drops a superseded load", async () => {
-    let resolveFirst: (v: never[]) => void = () => {};
+    let resolveFirst: (v: ScopedList<ServiceInfo>) => void = () => {};
     vi.mocked(listServices)
       .mockImplementationOnce(() => new Promise((r) => (resolveFirst = r)))
-      .mockResolvedValueOnce([]);
+      .mockResolvedValueOnce(scoped([]));
     vi.mocked(listNodes).mockResolvedValue([]);
     const first = resources.loadOverviewExtras();
     resources.clear();
-    resolveFirst([]);
+    resolveFirst(scoped([]));
     await first;
     expect(resources.kindCount("services")).toBeNull();
   });
 
   it("runs with the auto-refresh load() while the overview is open", async () => {
-    vi.mocked(listPods).mockResolvedValue([]);
-    vi.mocked(listServices).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
+    vi.mocked(listServices).mockResolvedValue(scoped([]));
     vi.mocked(listNodes).mockResolvedValue([]);
     await resources.load();
     await vi.waitFor(() => expect(resources.kindCount("services")).toBe(0));
@@ -243,14 +249,14 @@ describe("loadOverviewExtras", () => {
 
 describe("generic kinds (resource-kinds phase 2)", () => {
   it("a refresh reloads the open generic list, and clear drops its table", async () => {
-    vi.mocked(listPods).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
     app.view = "roles" as View;
     await resources.load();
     await vi.waitFor(() => expect(dynamic.count("roles")).toBe(0));
     expect(listResourceTable).toHaveBeenCalledWith(
       "/home/u/.kube/config",
       expect.objectContaining({ plural: "roles" }),
-      undefined,
+      null,
       "prod",
     );
     resources.clear();
@@ -260,7 +266,7 @@ describe("generic kinds (resource-kinds phase 2)", () => {
 
 describe("list load state (#606)", () => {
   it("mainLoaded is false until pods, deployments and events have loaded once", async () => {
-    vi.mocked(listPods).mockResolvedValue([pod("a", "default")]);
+    vi.mocked(listPods).mockResolvedValue(scoped([pod("a", "default")]));
     expect(resources.mainLoaded).toBe(false);
     const pending = resources.load();
     expect(resources.mainLoaded).toBe(false);
@@ -269,7 +275,7 @@ describe("list load state (#606)", () => {
   });
 
   it("mainLoaded stays true during a refresh of the same namespace", async () => {
-    vi.mocked(listPods).mockResolvedValue([pod("a", "default")]);
+    vi.mocked(listPods).mockResolvedValue(scoped([pod("a", "default")]));
     await resources.load();
     const pending = resources.load();
     expect(resources.mainLoaded).toBe(true);
@@ -277,7 +283,7 @@ describe("list load state (#606)", () => {
   });
 
   it("mainLoaded drops when the namespace changes, until that namespace has loaded", async () => {
-    vi.mocked(listPods).mockResolvedValue([pod("a", "default")]);
+    vi.mocked(listPods).mockResolvedValue(scoped([pod("a", "default")]));
     await resources.load();
     app.namespaces = ["default"];
     expect(resources.mainLoaded).toBe(false);
@@ -292,7 +298,7 @@ describe("list load state (#606)", () => {
     expect(await resources.load()).toBe(false);
     expect(resources.error).toBe("connection reset");
 
-    vi.mocked(listPods).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
     const retry = resources.load();
     expect(resources.error).toBe("connection reset");
     await retry;
@@ -300,7 +306,7 @@ describe("list load state (#606)", () => {
   });
 
   it("kindLoaded follows the namespace a kind was loaded for", async () => {
-    vi.mocked(listServices).mockResolvedValue([]);
+    vi.mocked(listServices).mockResolvedValue(scoped([]));
     expect(resources.kindLoaded("services")).toBe(false);
     await resources.loadKind("services");
     expect(resources.kindLoaded("services")).toBe(true);
@@ -318,7 +324,7 @@ describe("list load state (#606)", () => {
   it("keeps a kind's error while it reloads, and drops it when the reload succeeds", async () => {
     vi.mocked(listServices).mockRejectedValueOnce(new Error("boom"));
     await resources.loadKind("services");
-    vi.mocked(listServices).mockResolvedValue([]);
+    vi.mocked(listServices).mockResolvedValue(scoped([]));
     const retry = resources.loadKind("services");
     expect(resources.kindError("services")).toBe("boom");
     await retry;
@@ -330,9 +336,9 @@ describe("each main list reports its own failure (#606)", () => {
   const refused = (what: string) => new Error(`${what} is forbidden: User "dev" cannot list`);
 
   beforeEach(() => {
-    vi.mocked(listPods).mockResolvedValue([pod("a", "default")]);
-    vi.mocked(listDeployments).mockResolvedValue([]);
-    vi.mocked(listEvents).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([pod("a", "default")]));
+    vi.mocked(listDeployments).mockResolvedValue(scoped([]));
+    vi.mocked(listEvents).mockResolvedValue(scoped([]));
   });
 
   it("a failed events load is an error of the events list only", async () => {
@@ -367,9 +373,9 @@ describe("each main list reports its own failure (#606)", () => {
 
   it("a failed pods load fails the load but keeps what the other lists answered", async () => {
     vi.mocked(listPods).mockRejectedValueOnce(new Error("connection reset"));
-    vi.mocked(listEvents).mockResolvedValueOnce([
+    vi.mocked(listEvents).mockResolvedValueOnce(scoped([
       { event_type: "Normal", reason: "x", object: "Pod/a", message: null, namespace: "default", count: 1, last_timestamp: null },
-    ]);
+    ]));
     expect(await resources.load()).toBe(false);
     expect(resources.error).toBe("connection reset");
     expect(resources.listError("pods")).toBe("connection reset");
@@ -401,14 +407,14 @@ describe("each main list reports its own failure (#606)", () => {
   });
 
   it("an overview batch that answers after a namespace change does not replace the new namespace's kinds", async () => {
-    let answer: (rows: never[]) => void = () => {};
+    let answer: (rows: ScopedList<ServiceInfo>) => void = () => {};
     vi.mocked(listServices).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     const batch = resources.loadOverviewExtras();
     app.namespaces = ["default"];
-    vi.mocked(listServices).mockResolvedValueOnce([]);
+    vi.mocked(listServices).mockResolvedValueOnce(scoped([]));
     await resources.loadKind("services");
     expect(resources.kindLoaded("services")).toBe(true);
-    answer([]);
+    answer(scoped([]));
     await batch;
     expect(resources.kindLoaded("services")).toBe(true);
   });
@@ -418,13 +424,13 @@ describe("metrics", () => {
   const usage = { name: "a", namespace: "default", cpu_millis: 120, memory_bytes: 1024, containers: [] };
 
   async function loadAndSettle() {
-    vi.mocked(listPods).mockResolvedValue([pod("a", "default")]);
+    vi.mocked(listPods).mockResolvedValue(scoped([pod("a", "default")]));
     await resources.load();
     await vi.waitFor(() => expect(resources.metricsKnown).toBe(true));
   }
 
   it("keeps the pod metrics when node capacity is refused (a user who may not list nodes)", async () => {
-    vi.mocked(listPodMetrics).mockResolvedValueOnce([usage]);
+    vi.mocked(listPodMetrics).mockResolvedValueOnce(scoped([usage]));
     vi.mocked(clusterCapacity).mockRejectedValueOnce(new Error("nodes is forbidden"));
     await loadAndSettle();
     expect(resources.metricsFor("default", "a")).toEqual(usage);
@@ -446,7 +452,7 @@ describe("metrics", () => {
   });
 
   it("has both when both answer, and forgets them on clear", async () => {
-    vi.mocked(listPodMetrics).mockResolvedValueOnce([usage]);
+    vi.mocked(listPodMetrics).mockResolvedValueOnce(scoped([usage]));
     await loadAndSettle();
     expect(resources.podMetricsAvailable).toBe(true);
     expect(resources.metricsAvailable).toBe(true);
@@ -546,7 +552,7 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
     });
     vi.mocked(watchResources).mockResolvedValue("w");
     vi.mocked(unwatchResources).mockResolvedValue(undefined);
-    vi.mocked(listPods).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
     await resources.startWatching();
   });
 
@@ -577,10 +583,10 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
     let release!: () => void;
     vi.mocked(listPods)
       .mockImplementationOnce(
-        () => new Promise<PodInfo[]>((resolve) => (release = () => resolve([pod("a", "default")]))),
+        () => new Promise<ScopedList<PodInfo>>((resolve) => (release = () => resolve(scoped([pod("a", "default")])))),
       )
       // The second reload stays unanswered: what the list shows is the first one's.
-      .mockImplementationOnce(() => new Promise<PodInfo[]>(() => {}));
+      .mockImplementationOnce(() => new Promise<ScopedList<PodInfo>>(() => {}));
     await stream(10);
     expect(listPods).toHaveBeenCalledTimes(1);
     // Another second of events: the wait is over, but the first reload has not answered.
@@ -623,7 +629,7 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
   it("stopping the watches while a reload runs: the one waiting behind it does not run", async () => {
     let release!: () => void;
     vi.mocked(listPods).mockImplementationOnce(
-      () => new Promise<PodInfo[]>((resolve) => (release = () => resolve([]))),
+      () => new Promise<ScopedList<PodInfo>>((resolve) => (release = () => resolve(scoped([])))),
     );
     await stream(20);
     expect(listPods).toHaveBeenCalledTimes(1);
@@ -637,8 +643,8 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
   it("a reload of the old watches answering late does not let the new watches' reloads overlap", async () => {
     let releaseOld!: () => void;
     vi.mocked(listPods)
-      .mockImplementationOnce(() => new Promise<PodInfo[]>((resolve) => (releaseOld = () => resolve([]))))
-      .mockImplementationOnce(() => new Promise<PodInfo[]>(() => {}));
+      .mockImplementationOnce(() => new Promise<ScopedList<PodInfo>>((resolve) => (releaseOld = () => resolve(scoped([])))))
+      .mockImplementationOnce(() => new Promise<ScopedList<PodInfo>>(() => {}));
     await stream(10);
     expect(listPods).toHaveBeenCalledTimes(1);
 
@@ -657,12 +663,12 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
     let releaseStalled!: () => void;
     let releaseNext!: () => void;
     vi.mocked(listPods)
-      .mockResolvedValue([pod("new", "default")])
+      .mockResolvedValue(scoped([pod("new", "default")]))
       .mockImplementationOnce(
-        () => new Promise<PodInfo[]>((resolve) => (releaseStalled = () => resolve([pod("old", "default")]))),
+        () => new Promise<ScopedList<PodInfo>>((resolve) => (releaseStalled = () => resolve(scoped([pod("old", "default")])))),
       )
       .mockImplementationOnce(
-        () => new Promise<PodInfo[]>((resolve) => (releaseNext = () => resolve([pod("new", "default")]))),
+        () => new Promise<ScopedList<PodInfo>>((resolve) => (releaseNext = () => resolve(scoped([pod("new", "default")])))),
       );
     // First reload at 1 s; it does not answer.
     await stream(10);
@@ -705,29 +711,221 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
   });
 });
 
-describe("several namespaces, while a command takes one (#704)", () => {
-  it("are never asked for as all: the lists fail instead, and nothing is watched", async () => {
-    app.namespaces = ["default", "kube-system"];
-    expect(await resources.load()).toBe(false);
-    for (const list of ["pods", "deployments", "events"] as const) {
-      expect(resources.listError(list)).toMatch(/2 namespaces/);
+describe("several namespaces (#704)", () => {
+  const SET = ["default", "payments"];
+  const refused = (namespace: string) => ({ namespace, message: `pods is forbidden in ${namespace}`, forbidden: true });
+  const failed = (namespace: string, message = "connection reset") => ({ namespace, message, forbidden: false });
+  const deployment = (name: string, namespace: string) => ({ name, namespace }) as DeploymentInfo;
+  const service = (name: string, namespace: string) => ({ name, namespace }) as ServiceInfo;
+  const MAIN = ["pods", "deployments", "events"] as const;
+
+  beforeEach(() => {
+    app.view = "pods";
+    app.namespaces = SET;
+    for (const list of [listPods, listDeployments, listEvents, listServices, listSecrets, listIngresses, listConfigMaps, listHelmReleases]) {
+      (vi.mocked(list) as Mock).mockReset().mockResolvedValue(scoped([]));
     }
-    expect(resources.loading).toBe(false);
-    expect(await resources.loadKind("services")).toBe("failed");
-    expect(resources.kindError("services")).toMatch(/2 namespaces/);
-    await resources.loadOverviewExtras();
+    vi.mocked(listNodes).mockReset().mockResolvedValue([]);
+    vi.mocked(listNamespaces).mockResolvedValue([{ name: "default", phase: "Active" }, { name: "payments", phase: "Active" }]);
+  });
+
+  it("each list asks for the set, in one command", async () => {
+    vi.mocked(listPodMetrics).mockClear();
+    expect(await resources.load()).toBe(true);
+    for (const list of [listPods, listDeployments, listEvents]) {
+      expect(vi.mocked(list).mock.calls.map((c) => c[1])).toEqual([SET]);
+    }
+    expect(listPodMetrics).toHaveBeenLastCalledWith(expect.anything(), SET, "prod");
+    await resources.loadKind("services");
+    expect(vi.mocked(listServices).mock.calls.map((c) => c[1])).toEqual([SET]);
+    vi.mocked(watchResources).mockClear().mockResolvedValue("w");
     await resources.startWatching();
+    expect(vi.mocked(watchResources).mock.calls.map(([, kind, ns]) => [kind, ns])).toEqual([["pod", SET], ["deployment", SET]]);
     await resources.stopWatching();
-    for (const command of [listPods, listDeployments, listEvents, listServices, listSecrets, watchResources]) {
-      expect(command).not.toHaveBeenCalled();
-    }
+  });
+
+  it("some refused: the rows of the others, who is missing, and no failure", async () => {
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")], [refused("payments")]));
+    expect(await resources.load()).toBe(true);
+    expect(resources.pods.map((p) => p.name)).toEqual(["a"]);
+    expect(resources.listMissing("pods")).toEqual([refused("payments")]);
+    expect([resources.listError("pods"), resources.listRefused("pods")]).toEqual([null, false]);
+    // Its own list only.
+    expect(resources.listMissing("events")).toEqual([]);
+    // Not counted is not zero.
+    expect(resources.podCountsByNamespace).toMatchObject({ default: 1 });
+    expect(resources.podCountsByNamespace).not.toHaveProperty("payments");
+    // Another selection's gaps are not this one's.
+    app.namespaces = ["default"];
+    expect(resources.listMissing("pods")).toEqual([]);
+  });
+
+  it("a namespace that stops answering takes its rows with it: the line above the list says they are not shown", async () => {
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("b", "payments")]));
+    await resources.load();
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")], [failed("payments")]));
+    expect(await resources.load()).toBe(true);
+    expect(resources.pods.map((p) => p.name)).toEqual(["a"]);
+  });
+
+  it("a list covers the namespaces that answered: only there is an object not listed gone", async () => {
+    expect(resources.listCovers("pods", "default")).toBe(false);
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([], [failed("payments")]));
+    await resources.load();
+    expect(resources.listCovers("pods", "default")).toBe(true);
+    expect(resources.listCovers("pods", "payments")).toBe(false);
+  });
+
+  it("all refused: a refused list, and the cluster answered", async () => {
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([], SET.map(refused)));
+    expect(await resources.load()).toBe(true);
+    expect(resources.error).toBeNull();
+    expect(resources.listFailure("pods")).toMatchObject({ forbidden: true });
+    expect(resources.listMissing("pods")).toEqual([]);
+  });
+
+  it("one refused and one lost: the error, and still an answer of the cluster", async () => {
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([], [refused("default"), failed("payments")]));
+    expect(await resources.load()).toBe(true);
+    expect(resources.error).toBeNull();
+    expect(resources.listFailure("pods")).toMatchObject({ message: "connection reset", forbidden: false });
+  });
+
+  it.each([
+    ["several namespaces", SET],
+    ["one namespace", ["default"]],
+  ])("a dead cluster with %s selected is not answering, though the command resolved", async (_what, selection) => {
+    app.namespaces = selection;
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([], selection.map((ns) => failed(ns))));
+    vi.mocked(listNamespaces).mockRejectedValueOnce(new Error("connection reset"));
+    expect(await resources.load()).toBe(false);
+    expect(resources.error).toBe("connection reset");
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([], selection.map((ns) => failed(ns))));
+    expect(await resources.load()).toBe(false);
+  });
+
+  it("one namespace that fails keeps the rows of the last good load, under the error", async () => {
+    app.namespaces = ["default"];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")]));
+    await resources.load();
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([], [failed("default")]));
+    await resources.load();
+    expect(resources.listError("pods")).toBe("connection reset");
+    expect(resources.pods).toHaveLength(1);
+    expect(resources.listMissing("pods")).toEqual([]);
+  });
+
+  it("a kind loaded on demand: partial, then refused by all, then whole again", async () => {
+    vi.mocked(listServices).mockResolvedValueOnce(scoped([service("web", "default")], [refused("payments")]));
+    expect(await resources.loadKind("services")).toBe("loaded");
+    expect(resources.kindMissing("services")).toEqual([refused("payments")]);
+    expect(resources.forbiddenKinds.has("services")).toBe(false);
+
+    vi.mocked(listServices).mockResolvedValueOnce(scoped([], SET.map(refused)));
+    expect(await resources.loadKind("services")).toBe("failed");
+    expect(resources.kindFailure("services")).toMatchObject({ forbidden: true });
+    expect(resources.kindMissing("services")).toEqual([]);
+    expect(resources.forbiddenKinds.has("services")).toBe(true);
+
+    expect(await resources.loadKind("services")).toBe("loaded");
+    expect(resources.kindMissing("services")).toEqual([]);
+    expect(resources.forbiddenKinds.has("services")).toBe(false);
+  });
+
+  it("the Overview's kinds keep who is missing too, and one refused by all is forbidden", async () => {
+    vi.mocked(listServices).mockResolvedValueOnce(scoped([service("web", "default")], [refused("payments")]));
+    vi.mocked(listSecrets).mockResolvedValueOnce(scoped([], SET.map(refused)));
+    await resources.loadOverviewExtras();
+    expect(resources.kindMissing("services")).toEqual([refused("payments")]);
+    expect([...resources.forbiddenKinds]).toEqual(["secrets"]);
+    resources.clear();
+    expect(resources.kindMissing("services")).toEqual([]);
+  });
+
+  it("pod usage is there when a namespace sent it, and not when none did", async () => {
+    vi.mocked(listPodMetrics).mockResolvedValueOnce(scoped([], [failed("payments")]));
+    await resources.load();
+    await vi.waitFor(() => expect(resources.podMetricsAvailable).toBe(true));
+    // No metrics-server: the command resolves, every namespace failed.
+    vi.mocked(listPodMetrics).mockResolvedValueOnce(scoped([], SET.map((ns) => failed(ns))));
+    await resources.load();
+    await vi.waitFor(() => expect(resources.podMetricsAvailable).toBe(false));
+    expect(resources.metricsKnown).toBe(true);
   });
 
   it("still list what belongs to no namespace", async () => {
-    app.namespaces = ["default", "kube-system"];
-    vi.mocked(listNodes).mockResolvedValue([]);
     expect(await resources.loadKind("nodes")).toBe("loaded");
     expect(resources.kindCount("nodes")).toBe(0);
+  });
+
+  describe("deployments of all namespaces", () => {
+    const asked = () => vi.mocked(listDeployments).mock.calls.map((c) => c[1]);
+    beforeEach(() => (app.namespaces = null));
+
+    it("are one request", async () => {
+      vi.mocked(listDeployments).mockResolvedValueOnce(scoped([deployment("web", "default")]));
+      await resources.load();
+      expect(asked()).toEqual([null]);
+      expect(resources.deployments).toHaveLength(1);
+      expect(resources.listMissing("deployments")).toEqual([]);
+    });
+
+    it("refused: asked for over the namespace list, in one more, and who refuses is told", async () => {
+      vi.mocked(listDeployments)
+        .mockRejectedValueOnce(new Error("deployments.apps is forbidden"))
+        .mockResolvedValueOnce(scoped([deployment("web", "default")], [refused("payments")]));
+      expect(await resources.load()).toBe(true);
+      expect(asked()).toEqual([null, SET]);
+      expect(resources.deployments.map((d) => d.name)).toEqual(["web"]);
+      expect(resources.listMissing("deployments")).toEqual([refused("payments")]);
+      expect(resources.listError("deployments")).toBeNull();
+    });
+
+    it("refused in every namespace: refused", async () => {
+      vi.mocked(listDeployments)
+        .mockRejectedValueOnce(new Error("deployments.apps is forbidden"))
+        .mockResolvedValueOnce(scoped([], SET.map(refused)));
+      await resources.load();
+      expect(resources.listFailure("deployments")).toMatchObject({ forbidden: true });
+      expect(resources.deployments).toEqual([]);
+    });
+
+    it("failed for another reason: not asked again namespace by namespace", async () => {
+      vi.mocked(listDeployments).mockRejectedValueOnce(new Error("etcd timeout"));
+      expect(await resources.load()).toBe(true);
+      expect(asked()).toEqual([null]);
+      expect(resources.listError("deployments")).toBe("etcd timeout");
+    });
+
+    it("over more namespaces than a set takes: in parts, one after the other, none left out", async () => {
+      const names = Array.from({ length: 450 }, (_, i) => `ns-${i}`);
+      vi.mocked(listNamespaces).mockResolvedValue(names.map((name) => ({ name, phase: "Active" })));
+      let running = 0;
+      vi.mocked(listDeployments).mockImplementation(async (_kc, part) => {
+        if (part === null) throw new Error("deployments.apps is forbidden");
+        expect(++running).toBe(1);
+        await new Promise((r) => setTimeout(r));
+        running--;
+        return scoped(part.slice(1).map((ns) => deployment("web", ns)), [refused(part[0])]);
+      });
+      await resources.load();
+      expect(asked().map((part) => part?.length ?? null)).toEqual([null, 200, 200, 50]);
+      expect(resources.deployments).toHaveLength(447);
+      expect(resources.listMissing("deployments").map((f) => f.namespace)).toEqual(["ns-0", "ns-200", "ns-400"]);
+    });
+
+    it("stops asking once another cluster is on screen", async () => {
+      const names = Array.from({ length: 450 }, (_, i) => `ns-${i}`);
+      vi.mocked(listNamespaces).mockResolvedValue(names.map((name) => ({ name, phase: "Active" })));
+      vi.mocked(listDeployments).mockImplementation(async (_kc, part) => {
+        if (part === null) throw new Error("deployments.apps is forbidden");
+        app.activeCluster = "staging";
+        return scoped([]);
+      });
+      await resources.load();
+      expect(asked()).toHaveLength(2);
+      expect(MAIN.map((list) => resources.listMissing(list))).toEqual([[], [], []]);
+    });
   });
 });
 
@@ -745,17 +943,17 @@ describe("an answer for a selection or a cluster that is no longer shown is drop
   beforeEach(() => {
     app.view = "pods";
     app.namespaces = ["default"];
-    vi.mocked(listPods).mockResolvedValue([]);
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
   });
   // A held answer nobody asked for would be the next test's.
   afterEach(() => vi.mocked(listPodMetrics).mockReset().mockRejectedValue(new Error("no metrics-server")));
 
   it("the main lists: nothing is stored, though no newer load runs", async () => {
-    const pods = held<PodInfo[]>();
+    const pods = held<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockReturnValueOnce(pods.promise);
     const load = resources.load();
     otherSelection();
-    pods.answer([pod("a", "default")]);
+    pods.answer(scoped([pod("a", "default")]));
     expect(await load).toBe(true);
     expect(resources.pods).toEqual([]);
     expect(resources.mainLoaded).toBe(false);
@@ -766,11 +964,11 @@ describe("an answer for a selection or a cluster that is no longer shown is drop
     ["selection", otherSelection],
     ["cluster", otherCluster],
   ])("the usage of the pods, after another %s", async (_what, change) => {
-    const metrics = held<PodMetricsInfo[]>();
+    const metrics = held<ScopedList<PodMetricsInfo>>();
     vi.mocked(listPodMetrics).mockReturnValueOnce(metrics.promise);
     await resources.load();
     change();
-    metrics.answer([usage("a", "default")]);
+    metrics.answer(scoped([usage("a", "default")]));
     await new Promise((r) => setTimeout(r));
     expect(resources.metricsFor("default", "a")).toBeNull();
     expect(resources.metricsKnown).toBe(false);
@@ -780,11 +978,11 @@ describe("an answer for a selection or a cluster that is no longer shown is drop
     ["selection", otherSelection],
     ["cluster", otherCluster],
   ])("a kind loaded on demand, after another %s", async (_what, change) => {
-    const services = held<ServiceInfo[]>();
+    const services = held<ScopedList<ServiceInfo>>();
     vi.mocked(listServices).mockReturnValueOnce(services.promise);
     const load = resources.loadKind("services");
     change();
-    services.answer([service("web", "default")]);
+    services.answer(scoped([service("web", "default")]));
     expect(await load).toBe("superseded");
     expect(resources.services).toEqual([]);
     expect(resources.loadedKinds.services).toBeUndefined();
@@ -822,12 +1020,12 @@ describe("an answer for a selection or a cluster that is no longer shown is drop
     ["selection", otherSelection],
     ["cluster", otherCluster],
   ])("the Overview's batch, after another %s", async (_what, change) => {
-    const services = held<ServiceInfo[]>();
+    const services = held<ScopedList<ServiceInfo>>();
     vi.mocked(listServices).mockReturnValueOnce(services.promise);
     vi.mocked(listNodes).mockResolvedValue([]);
     const load = resources.loadOverviewExtras();
     change();
-    services.answer([service("web", "default")]);
+    services.answer(scoped([service("web", "default")]));
     await load;
     expect(resources.services).toEqual([]);
     expect(resources.loadedKinds).toEqual({});

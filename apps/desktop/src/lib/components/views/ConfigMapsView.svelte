@@ -113,7 +113,8 @@
 	tracks={['3fr', '1fr', '0.6fr', '0.55fr']}
 	accessors={{ name: (x) => x.name, namespace: (x) => x.namespace, created: (x) => x.creation_timestamp }}
 	loaded={resources.kindLoaded('configmaps')}
-	error={resources.kindError('configmaps')}
+	error={resources.kindFailure('configmaps')}
+	missing={resources.kindMissing('configmaps')}
 	busy={resources.extraLoading}
 	onRetry={() => void resources.loadKind('configmaps')}
 >
