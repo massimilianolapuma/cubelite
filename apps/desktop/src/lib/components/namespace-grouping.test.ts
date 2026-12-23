@@ -216,4 +216,9 @@ describe("Preferences → Navigation (#547)", () => {
     expect(lists.groupByNamespace).toBe(true);
     expect(sw).toHaveAttribute("aria-checked", "true");
   });
+
+  it("says when lists are grouped: also with some namespaces, not only with all (#704)", () => {
+    render(NavigationPreferences);
+    expect(screen.getByText(/^With more than one namespace shown, lists get one collapsible group/)).toBeInTheDocument();
+  });
 });

@@ -74,6 +74,8 @@ describe("Logs view → history query (#529)", () => {
   it("refuses what history cannot express", () => {
     expect(logsHistoryMapping("shop", scope("job", "migrate"), "app=api").reason).toBe(SELECTOR_HISTORY_HINT);
     expect(logsHistoryMapping(null, null, "").reason).toBe(NAMESPACE_HISTORY_HINT);
+    // Several may be selected: it takes one (#704).
+    expect(NAMESPACE_HISTORY_HINT).toMatch(/^Pick one namespace /);
   });
 
   it("keys scopes by kind, namespace and name", () => {

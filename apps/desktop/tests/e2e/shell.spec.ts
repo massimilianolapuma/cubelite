@@ -74,7 +74,7 @@ for (const width of [800, 1000, 1100, 1280, 1440]) {
     const header = page.locator("header").first();
     await expect(header.getByTestId("access-state")).toHaveAttribute("data-access", "read_only");
     await header.getByRole("button", { name: /Namespace/ }).click();
-    await page.getByRole("menuitemradio", { name: /kube-system/ }).click();
+    await page.getByRole("option", { name: /kube-system/ }).click();
     const value = header.getByText("kube-system", { exact: true });
     await expect(value).toBeVisible();
     // Whole, not cut to an ellipsis.
@@ -97,7 +97,7 @@ for (const width of [800, 1000, 1100, 1280, 1440]) {
     await boot(page, { namespaces: [...FIXTURES.namespaces, { name: LONG_NAMESPACE, phase: "Active" }] });
     const header = page.locator("header").first();
     await header.getByRole("button", { name: /Namespace/ }).click();
-    await page.getByRole("menuitemradio", { name: new RegExp(LONG_NAMESPACE) }).click();
+    await page.getByRole("option", { name: new RegExp(LONG_NAMESPACE) }).click();
     const name = header.getByText(FIXTURES.contexts[0].name, { exact: true });
     expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     expect((await header.getByText(LONG_NAMESPACE).boundingBox())!.width).toBeGreaterThan(40);
@@ -126,7 +126,7 @@ for (const compact of [false, true]) {
     const header = page.locator("header").first();
     const chip = header.getByRole("button", { name: /Namespace/ });
     await chip.click();
-    await page.getByRole("menuitemradio", { name: new RegExp(SIXTEEN) }).click();
+    await page.getByRole("option", { name: new RegExp(SIXTEEN) }).click();
     const value = header.getByText(SIXTEEN, { exact: true });
     await expect(value).toBeVisible();
     expect(await value.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -146,7 +146,7 @@ test("with room for it, the namespace chip keeps its label", async ({ page }) =>
   const header = page.locator("header").first();
   const chip = header.getByRole("button", { name: /Namespace/ });
   await chip.click();
-  await page.getByRole("menuitemradio", { name: /kube-system/ }).click();
+  await page.getByRole("option", { name: /kube-system/ }).click();
   await expect(header.getByText("kube-system", { exact: true })).toBeVisible();
   expect(await shown(chip.getByText("Namespace", { exact: true }))).toBe(true);
 });
@@ -157,14 +157,14 @@ test("a namespace too long for the chip drops the label, then truncates", async 
   const header = page.locator("header").first();
   const chip = header.getByRole("button", { name: /Namespace/ });
   await chip.click();
-  await page.getByRole("menuitemradio", { name: new RegExp(LONG_NAMESPACE) }).click();
+  await page.getByRole("option", { name: new RegExp(LONG_NAMESPACE) }).click();
   const value = header.getByText(LONG_NAMESPACE, { exact: true });
   await expect(value).toBeVisible();
   expect(await shown(chip.getByText("Namespace", { exact: true }))).toBe(false);
   expect(await value.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
   // Back to a short one: the label comes back.
   await chip.click();
-  await page.getByRole("menuitemradio", { name: /kube-system/ }).click();
+  await page.getByRole("option", { name: /kube-system/ }).click();
   await expect(header.getByText("kube-system", { exact: true })).toBeVisible();
   await expect.poll(() => shown(chip.getByText("Namespace", { exact: true }))).toBe(true);
 });
@@ -178,7 +178,7 @@ test("beside a long context name the connection word goes first, then the versio
   const header = page.locator("header").first();
   const chip = header.locator("[data-cluster-chip]");
   await header.getByRole("button", { name: /Namespace/ }).click();
-  await page.getByRole("menuitemradio", { name: /kube-system/ }).click();
+  await page.getByRole("option", { name: /kube-system/ }).click();
   await expect(header.getByText("kube-system", { exact: true })).toBeVisible();
   // Gone from view, still read out: the connection keeps its glyph and title.
   expect(await shown(header.getByTestId("connection-state").getByText("Connected"))).toBe(false);
@@ -202,7 +202,7 @@ test("then the access word goes, its icon keeping the state and the warning look
   const header = page.locator("header").first();
   const chip = header.locator("[data-cluster-chip]");
   await header.getByRole("button", { name: /Namespace/ }).click();
-  await page.getByRole("menuitemradio", { name: new RegExp(LONG_NAMESPACE) }).click();
+  await page.getByRole("option", { name: new RegExp(LONG_NAMESPACE) }).click();
   await chip.click();
   await page.getByRole("menuitem", { name: "Make writable for" }).click();
   await page.getByRole("menuitem", { name: "15 minutes", exact: true }).click();

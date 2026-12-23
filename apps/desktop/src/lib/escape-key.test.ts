@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { closeMenus, handleEscape } from "./escape-key";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
+import TopBar from "#lib/components/shell/TopBar.svelte";
 import NamespaceDropdown from "#lib/components/ui/NamespaceDropdown.svelte";
 import type { PodInfo } from "#lib/tauri.ts";
 
@@ -25,9 +26,17 @@ const pod: PodInfo = {
   creation_timestamp: null,
 };
 
+// Both sorts: a bits-ui menu, and the namespace menu, a list with a field.
+const MENUS = [
+  { name: "the cluster menu", component: TopBar, button: /^prod/, role: "menu" },
+  { name: "the namespace menu", component: NamespaceDropdown, button: /^Namespace/, role: "combobox" },
+];
+
 const escape = () => new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
 
 beforeEach(() => {
+  app.activeCluster = "prod";
+  clusters.contexts = [{ name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true }];
   app.selectedPod = pod;
   app.paletteOpen = false;
   app.preferencesOpen = false;
@@ -88,18 +97,18 @@ describe("handleEscape", () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
-  it("an open menu takes Esc before the panel: the menu closes, the panel stays", async () => {
+  it.each(MENUS)("$name open takes Esc before the panel: the menu closes, the panel stays", async (menu) => {
     const onWindow = (event: KeyboardEvent) => {
       if (event.key === "Escape") handleEscape(event);
     };
     window.addEventListener("keydown", onWindow);
     try {
-      render(NamespaceDropdown);
-      await fireEvent.click(screen.getByRole("button", { name: /Namespace/ }));
-      const menu = await screen.findByRole("menu");
+      render(menu.component);
+      await fireEvent.click(await screen.findByRole("button", { name: menu.button }));
+      const open = await screen.findByRole(menu.role);
 
-      await fireEvent.keyDown(menu, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await fireEvent.keyDown(open, { key: "Escape" });
+      await waitFor(() => expect(open.isConnected).toBe(false));
       expect(app.selectedPod).not.toBeNull();
 
       await fireEvent.keyDown(document.body, { key: "Escape" });
@@ -113,18 +122,19 @@ describe("handleEscape", () => {
 // #629: the palette opens over an open menu, which would stay drawn above its
 // backdrop, inert: the menu closes, and nothing else does.
 describe("closeMenus", () => {
-  it("closes an open menu without closing the overlay under it", async () => {
+  it.each(MENUS)("closes $name without closing the overlay under it", async (menu) => {
     const onWindow = (event: KeyboardEvent) => {
       if (event.key === "Escape") handleEscape(event);
     };
     window.addEventListener("keydown", onWindow);
     try {
-      render(NamespaceDropdown);
-      await fireEvent.click(screen.getByRole("button", { name: /Namespace/ }));
-      await screen.findByRole("menu");
+      render(menu.component);
+      await fireEvent.click(await screen.findByRole("button", { name: menu.button }));
+      const open = await screen.findByRole(menu.role);
 
       closeMenus();
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      // By the element: a menu not placed yet has no role to query either.
+      await waitFor(() => expect(open.isConnected).toBe(false));
       expect(app.selectedPod).not.toBeNull();
     } finally {
       window.removeEventListener("keydown", onWindow);

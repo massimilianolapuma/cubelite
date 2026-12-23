@@ -189,6 +189,19 @@ describe("OverviewView", () => {
     expect(value("Pending").getAttribute("style")).toBeNull();
   });
 
+  // The totals are the cluster's, the other cards' figures those of the set (#704).
+  it.each([
+    [["payments", "shop-api"], "2"],
+    [["payments"], null],
+    [null, null],
+  ])("the Namespaces card counts the selected ones when they are several: %j", (namespaces, count) => {
+    app.namespaces = namespaces;
+    render(OverviewView);
+    const card = within(screen.getByRole("region", { name: "Namespaces" }));
+    expect(card.queryByText("Selected")?.nextElementSibling?.textContent?.trim() ?? null).toBe(count);
+    app.namespaces = null;
+  });
+
   it("gives the resource cards no colour of their own", () => {
     render(OverviewView);
     for (const icon of screen.getByTestId("resource-grid").querySelectorAll("h2")) {

@@ -154,7 +154,7 @@
 	<div>
 		<div class="type-body text-text">Group by namespace</div>
 		<p class="type-body-sm mt-0.5 text-text-muted">
-			With all namespaces shown, lists get one collapsible group per namespace.
+			With more than one namespace shown, lists get one collapsible group per namespace.
 		</p>
 	</div>
 	<Switch

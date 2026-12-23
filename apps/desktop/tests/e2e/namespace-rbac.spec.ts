@@ -37,6 +37,8 @@ async function boot(page: Page, overrides: Partial<typeof FIXTURES> = {}, theme 
 
 const chip = (page: Page) => page.locator("header").first().getByRole("button", { name: /^Namespace/ });
 const field = (page: Page) => page.getByRole("combobox", { name: "Type a namespace" });
+/** The same menu where the namespaces can be listed. */
+const filter = (page: Page) => page.getByRole("combobox", { name: "Filter namespaces" });
 const option = (page: Page, name: RegExp) => page.getByRole("option", { name });
 const highlighted = (page: Page) => page.locator('[role="option"][data-highlighted]');
 const notice = (page: Page) => page.getByTestId("namespace-notice");
@@ -71,13 +73,13 @@ test("without the namespace list, by keyboard alone: a typed name is shown and k
   await chip(page).focus();
   await page.keyboard.press("Enter");
   await expect(field(page)).toBeFocused();
-  await expect(page.getByText("You are not allowed to list namespaces on prod-aks. Type one you can use.")).toBeVisible();
-  await expect(option(page, /^all namespaces/)).toContainText("not allowed");
+  await expect(page.getByText("You are not allowed to list namespaces on prod-aks. Type the ones you can use.")).toBeVisible();
+  await expect(option(page, /^All namespaces/)).toContainText("not allowed");
   await expect(option(page, /^team-a/)).toContainText("kubeconfig");
   // The highlight starts on the current one; the arrows move it, the focus stays in the field.
   await expect(highlighted(page)).toContainText("team-a");
   await page.keyboard.press("ArrowUp");
-  await expect(highlighted(page)).toContainText("all namespaces");
+  await expect(highlighted(page)).toContainText("All namespaces");
   await expect(field(page)).toBeFocused();
 
   // Every letter reaches the field; what is typed comes before what it finds.
@@ -88,6 +90,11 @@ test("without the namespace list, by keyboard alone: a typed name is shown and k
   await expect(highlighted(page)).toHaveText(/Add team-b/);
   const active = await field(page).getAttribute("aria-activedescendant");
   await expect(highlighted(page)).toHaveAttribute("id", active!);
+  // Enter adds it, checked beside team-a (#704); Enter again shows it alone.
+  await page.keyboard.press("Enter");
+  await expect(field(page)).toHaveValue("");
+  await expect(chip(page)).toHaveAccessibleName("Namespaces: team-a and team-b");
+  await expect(highlighted(page)).toContainText("team-b");
   await page.keyboard.press("Enter");
 
   await expect(field(page)).toHaveCount(0);
@@ -98,9 +105,10 @@ test("without the namespace list, by keyboard alone: a typed name is shown and k
 
   // Back to the first: team-b, typed before, stays offered.
   await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
+  await expect(field(page)).toBeFocused();
   await expect(option(page, /^team-b/)).toHaveAttribute("aria-selected", "true");
-  await page.keyboard.press("ArrowUp");
+  await expect(highlighted(page)).toContainText("team-b");
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(chip(page)).toContainText("team-a");
   await expect(page.getByText("web-a", { exact: true })).toBeVisible();
@@ -136,11 +144,11 @@ test("an explicit All stays, says what is refused, and its button opens the menu
   await boot(page);
   await goToPods(page);
   await chip(page).click();
-  await option(page, /^all namespaces/).click();
+  await option(page, /^All namespaces/).click();
   await expect(chip(page)).toContainText("all");
   const state = page.locator('[data-list-state="forbidden"]');
   await expect(state).toContainText("You are not allowed to list pods in any namespace.");
-  await expect(state).toContainText("Choose a namespace you can use in the top bar.");
+  await expect(state).toContainText("Choose the namespaces you can use in the top bar.");
   // Neither the notice nor its toast outlives the choice.
   await expect(page.getByText("Showing team-a")).toHaveCount(0);
   await expect(page.getByText("Cluster unreachable")).toHaveCount(0);
@@ -155,8 +163,8 @@ test("an explicit All stays, says what is refused, and its button opens the menu
 test("under All, no view takes a refused list for an empty one", async ({ page }) => {
   await boot(page);
   await chip(page).click();
-  await option(page, /^all namespaces/).click();
-  await expect(notice(page)).toContainText("You are not allowed to list pods in any namespace. Choose a namespace");
+  await option(page, /^All namespaces/).click();
+  await expect(notice(page)).toContainText("You are not allowed to list pods in any namespace. Choose the namespaces");
   for (const label of ["Pods running", "Deploys healthy", "Warnings"]) {
     await expect.soft(page.getByRole("main").getByRole("button", { name: new RegExp(`^${label}`) })).toContainText("\u2013");
   }
@@ -180,6 +188,7 @@ test("the context's namespace refused too: said once, and the way out offered wh
   await notice(page).getByRole("button", { name: "Choose namespace" }).click();
   await field(page).fill("team-b");
   await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
   await goToPods(page);
   await expect(page.getByText("web-b", { exact: true })).toBeVisible();
 });
@@ -189,6 +198,8 @@ test("the namespaces of one cluster do not show on the next, nor its notice", as
   await chip(page).click();
   await page.keyboard.type("team-b");
   await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(field(page)).toHaveCount(0);
   await expect(chip(page)).toContainText("team-b");
   await pressMod(page, "Digit2");
   await expect(page.locator("[data-cluster-chip]")).toContainText("staging");
@@ -196,9 +207,10 @@ test("the namespaces of one cluster do not show on the next, nor its notice", as
   await expect(chip(page)).toContainText("all");
   await chip(page).click();
   // staging lists its namespaces: the menu is the plain one.
-  await expect(page.getByRole("menuitemradio")).toHaveText([/all namespaces/, /default/, /kube-system/]);
+  await expect(filter(page)).toBeFocused();
+  await expect(page.getByRole("option")).toHaveText([/All namespaces/, /default/, /kube-system/]);
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(filter(page)).toHaveCount(0);
   // Back: it opens as at any connect, and what was typed is offered again.
   await pressMod(page, "Digit1");
   await expect(chip(page)).toContainText("team-a");
@@ -215,32 +227,33 @@ test("the open menu closes on a cluster switch", async ({ page }) => {
   await expect(field(page)).toHaveCount(0);
   await expect(page.locator("[data-cluster-chip]")).toContainText("staging");
   await expect(page.getByTestId("connection-state")).toHaveText("Connected");
-  await expect(chip(page)).toHaveAttribute("aria-haspopup", "menu");
   await expect(chip(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(filter(page)).toBeFocused();
 });
 
-test("namespaces readable, pods of all refused: the plain menu, with All marked", async ({ page }) => {
+test("namespaces readable, pods of all refused: the menu with the list, with All marked", async ({ page }) => {
   await boot(page, {
     rbac: { [PROD.name]: { allowed: ["team-a"], namespaces: true } },
     namespaces: ["default", "team-a"].map((name) => ({ name, phase: "Active" })),
   });
   await expect(chip(page)).toContainText("team-a");
   await chip(page).click();
-  await expect(page.getByRole("menuitemradio", { name: /all namespaces/ })).toContainText("not allowed");
-  await expect(page.getByRole("menuitemradio", { name: /team-a/ })).toHaveAttribute("aria-checked", "true");
+  await expect(filter(page)).toBeVisible();
+  await expect(option(page, /^All namespaces/)).toContainText("not allowed");
+  await expect(option(page, /^team-a/)).toHaveAttribute("aria-selected", "true");
 });
 
-test("the plain menu open across a switch to such a cluster closes: the next one has the field", async ({ page }) => {
+test("the menu with the list open across a switch to such a cluster closes: the next one has the field", async ({ page }) => {
   await boot(page, { rbac: { [STAGING.name]: { allowed: [] } } });
   await expect(page.getByTestId("connection-state")).toHaveText("Connected");
   await chip(page).focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(filter(page)).toBeVisible();
   await pressMod(page, "Digit2");
   await expect(page.locator("[data-cluster-chip]")).toContainText("staging");
-  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(filter(page)).toHaveCount(0);
   await expect(page.getByTestId("connection-state")).toHaveText("Connected");
-  await expect(chip(page)).toHaveAttribute("aria-haspopup", "dialog");
   await expect(chip(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(field(page)).toBeFocused();
@@ -250,7 +263,7 @@ test("a click on the menu's text leaves the focus in the field", async ({ page }
   await boot(page);
   await chip(page).click();
   await expect(field(page)).toBeFocused();
-  await page.getByText("You are not allowed to list namespaces on prod-aks. Type one you can use.").click();
+  await page.getByText("You are not allowed to list namespaces on prod-aks. Type the ones you can use.").click();
   await expect(field(page)).toBeFocused();
   await page.keyboard.type("team-b");
   await expect(field(page)).toHaveValue("team-b");
@@ -294,6 +307,8 @@ test("800 x 600 with many names: the menu fits, the field's ring is whole, the h
     await expect(field(page)).toBeFocused();
     await field(page).fill(`team-${i}`);
     await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect(field(page)).toHaveCount(0);
     await expect(chip(page)).toContainText(`team-${i}`);
   }
   await chip(page).focus();
@@ -318,8 +333,12 @@ test("800 x 600 with many names: the menu fits, the field's ring is whole, the h
       const l = row.parentElement!.getBoundingClientRect();
       return r.top >= l.top - 1 && r.bottom <= l.bottom + 1;
     });
-  // The current one is the last: the list opens scrolled to it.
+  // The current one is listed first, right under all namespaces.
   await expect(highlighted(page)).toContainText("team-29");
+  await expect.poll(inView).toBe(true);
+  // The last one: the list scrolls to it.
+  await page.keyboard.press("End");
+  await expect(highlighted(page)).toContainText("team-28");
   await expect.poll(inView).toBe(true);
   // The menu can be placed after the row was scrolled to (#799): the list is
   // at its full height until then, with nothing to scroll.
@@ -332,10 +351,10 @@ test("800 x 600 with many names: the menu fits, the field's ring is whole, the h
   });
   await expect.poll(inView).toBe(true);
   await page.keyboard.press("Home");
-  await expect(highlighted(page)).toContainText("all namespaces");
+  await expect(highlighted(page)).toContainText("All namespaces");
   await expect.poll(inView).toBe(true);
   await page.keyboard.press("End");
-  await expect(highlighted(page)).toContainText("team-29");
+  await expect(highlighted(page)).toContainText("team-28");
   await expect.poll(inView).toBe(true);
 });
 

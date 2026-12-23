@@ -157,7 +157,7 @@
 			environment,
 			accessWords,
 			linkState.word,
-			app.namespaceKey,
+			namespaceChip?.shown(),
 			warningCount,
 			settings.density.value
 		];

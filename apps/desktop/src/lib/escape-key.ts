@@ -32,9 +32,10 @@ export function handleEscape(event: KeyboardEvent): boolean {
  * backdrop, out of reach. A bits-ui menu closes on Esc from its own listener on
  * the document (one Esc closes a submenu and the menu it hangs from); the key
  * is sent to the document alone, so it never reaches the window's Esc, which
- * would close an overlay. The namespace menu with a field is not a menu to
- * bits-ui, and its Esc clears the field first: it is closed by its state, and
- * its button takes the focus at once, for the palette to give it back to.
+ * would close an overlay. The namespace menu has a field and is not a menu to
+ * bits-ui, and its Esc clears the field first: it is closed by its state, which
+ * applies what was checked in it, and its button takes the focus at once, for
+ * the palette to give it back to.
  */
 export function closeMenus(): void {
   if (document.querySelector('[role="menu"]') === null) {

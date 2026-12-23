@@ -116,6 +116,8 @@
 	// once it is gone, after it has given the focus back to its toggle.
 	function focusSearch() {
 		if (document.querySelector('[role="menu"]') === null) {
+			// The namespace menu, which is none to bits-ui, closes at once.
+			closeMenus();
 			searchInput?.focus();
 			return;
 		}

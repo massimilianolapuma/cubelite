@@ -216,7 +216,9 @@ per retired name. Both run in CI (Design Lint job) and in `scripts/gates.sh` (`l
 A second table, `CONTROLS`, holds the edge, indicator or glyph that identifies each control to
 3:1 against what it sits on (WCAG 1.4.11), on the same hues and themes: a field's
 `outline-strong` edge (forms, and the filled toolbar fields and selects, on their fill and on the
-card or window), the switch, a checkbox (its edge, and its fill and tick when checked), the
+card or window), the switch, a checkbox (its edge, and its fill and tick when checked), the box or
+round mark of a menu's option (on the highlighted row, unchecked, its edge is the text's colour, and `text-subtle` is
+`text-muted` there: it would be 4.2:1), the
 selected segment's and a pressed chip's or log toolbar toggle's `primary` ring (on its fill and on
 the card), icon glyphs, a pressed icon toggle, the meter track's edge and fills, the bar that says
 where you are (below), and the focus ring on every surface and row. A control named by its own
@@ -262,7 +264,10 @@ is one too).
   so a focus ring wins over them. A native select's arrow is a gradient (`.select-arrow`, in
   `FIELD_SELECT` and `TOOLBAR_SELECT`), which the browser drops: there the select takes its own
   arrow back. The checkbox (`.checkbox`, in `CHECKBOX`) is drawn by the app: its edge is
-  `CanvasText`, checked it takes `Highlight` with a `HighlightText` tick, disabled `GrayText`. The edges of a list's sideways scroll (`.list-fade-start`,
+  `CanvasText`, checked it takes `Highlight` with a `HighlightText` tick, disabled `GrayText`. The box
+  of an option in the namespace menu is the same class with `data-checked`; the mark of the option that
+  excludes the others is round (`.round-mark`), with a `Highlight` dot when checked, `HighlightText` on
+  the highlighted row. The edges of a list's sideways scroll (`.list-fade-start`,
   `.list-fade-end`) lose their fade, which the browser drops, and keep their 1 px line in `CanvasText`. A focus ring on an item that opted out of the forcing takes a
   system colour.
 - **Reduced motion**: one rule near the end of `app.css` turns every transition and animation

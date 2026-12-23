@@ -28,10 +28,13 @@ async function openPod(page: Page): Promise<Locator> {
 const header = (page: Page) => page.locator("header").first();
 const aside = (page: Page) => page.locator("aside").first();
 
-const MENUS: { name: string; open: (page: Page) => Promise<void> }[] = [
+/** The menu once open: the namespace one is a list with a field, the others are menus. */
+const menuOf = (page: Page) => page.getByRole("menu");
+const MENUS: { name: string; open: (page: Page) => Promise<void>; shown?: (page: Page) => Locator }[] = [
   {
     name: "the namespace menu",
     open: (page) => page.getByRole("button", { name: /^Namespace/ }).click(),
+    shown: (page) => page.getByRole("combobox", { name: "Filter namespaces" }),
   },
   {
     name: "the cluster menu",
@@ -56,11 +59,12 @@ for (const menu of MENUS) {
   test(`Esc on ${menu.name} closes the menu, not the panel behind it`, async ({ page }) => {
     await boot(page);
     const panel = await openPod(page);
+    const shown = (menu.shown ?? menuOf)(page);
     await menu.open(page);
-    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(shown).toBeVisible();
 
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(shown).toHaveCount(0);
     await expect(panel).toBeVisible();
 
     // The next Esc reaches the panel.

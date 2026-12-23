@@ -341,10 +341,10 @@ describe("the namespace menu", () => {
     await resources.load();
     render(NamespaceDropdown);
     app.namespaceMenuOpen = true;
-    const all = await screen.findByRole("menuitemradio", { name: /all namespaces/ });
-    expect(all.textContent?.trim()).toBe("all namespaces");
+    const all = await screen.findByRole("option", { name: /All namespaces/ });
+    expect(all.textContent?.trim()).toBe("All namespaces");
     await resources.load();
-    await waitFor(() => expect(all).toHaveTextContent(/all namespaces\s*0/));
+    await waitFor(() => expect(all).toHaveTextContent(/All namespaces\s*0/));
     app.namespaceMenuOpen = false;
   });
 });

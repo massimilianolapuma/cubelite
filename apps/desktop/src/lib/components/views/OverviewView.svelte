@@ -100,6 +100,7 @@
 	/** A figure of a main list; none when nobody counted it. */
 	const uncounted = (list: (typeof MAIN)[number]): boolean => resources.listUncounted(list);
 	const counted = (list: (typeof MAIN)[number], value: number): number | null => (uncounted(list) ? null : value);
+	const selected = $derived(app.namespaces?.length ?? 0);
 	const forbidden = (kind: ExtraKind): boolean => resources.forbiddenKinds.has(kind);
 </script>
 
@@ -266,7 +267,9 @@
 			forbidden={resources.namespacesForbidden}
 			rows={[
 				{ label: 'Total', value: summary.namespaces.total },
-				{ label: 'Active', value: summary.namespaces.active, tone: 'ok' }
+				{ label: 'Active', value: summary.namespaces.active, tone: 'ok' },
+				// The totals are the cluster's; the other figures here are of these only (#704).
+				...(selected > 1 ? [{ label: 'Selected', value: selected }] : [])
 			]}
 		/>
 		<ResourceSummaryCard

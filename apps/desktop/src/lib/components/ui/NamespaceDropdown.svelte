@@ -1,129 +1,142 @@
 <script lang="ts">
-	import { DropdownMenu, Popover } from 'bits-ui';
-	import { tick, untrack } from 'svelte';
-	import Check from '@lucide/svelte/icons/check';
+	import { Popover } from 'bits-ui';
+	import { untrack } from 'svelte';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import NamespaceTypedMenu from './NamespaceTypedMenu.svelte';
-	import { ALL_NAMESPACES_KEY, describe, type NamespaceSelection } from '#lib/namespace-scope.ts';
+	import NamespaceMenu, { type MenuVisit } from './NamespaceMenu.svelte';
+	import { tooltip } from '#lib/namespace-menu.ts';
+	import { describe, selectionKey, type NamespaceSelection } from '#lib/namespace-scope.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
-	import { namespaceAccess } from '#lib/stores/namespace-access.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
-	import { MENU_CONTENT, MENU_ITEM } from '#lib/ui-classes.ts';
 
-	const podCounts = $derived(resources.podCountsByNamespace);
-	const allRefused = $derived(app.activeCluster !== null && namespaceAccess.allRefused(app.activeCluster));
+	// The namespace chip and its menu (#704). What is checked in the menu is
+	// pending while it is open, shown by the chip, and applies once, when the menu
+	// closes, whatever closes it: every way to close it ends in
+	// `app.namespaceMenuOpen`, and the effect below is the only one that applies.
 
-	// Without the namespace list (#764) the menu has a field to type one in: a
-	// popover, as a menu takes the letters and the arrows for itself. Not
-	// changed under the user: a menu that is open stays the one it is.
-	let typed = $state(false);
+	/** What the menu was opened on: its cluster, its order and its kind do not change under the user. */
+	let visit = $state.raw<MenuVisit>({ cluster: null, opened: [], typed: false });
+	/**
+	 * The user's change in this visit; null when they made none. `picked`: a row
+	 * alone was asked for (Enter, or a click on its name), which is a choice also
+	 * when it is what is shown already; ticks that end where they began are not.
+	 */
+	let change = $state.raw<{ namespaces: NamespaceSelection; picked: boolean } | null>(null);
+	const pending = $derived(change === null ? app.namespaces : change.namespaces);
+
+	let wasOpen = false;
 	$effect.pre(() => {
-		const next = resources.namespacesForbidden;
-		if (app.namespaceMenuOpen || next === untrack(() => typed)) return;
-		// The other menu has a chip of its own: the focus on this one, or in the
-		// menu it is closing, goes to the new one instead of being lost.
-		const focused = document.activeElement?.closest('[data-namespace-chip], [data-namespace-menu]');
-		typed = next;
-		if (focused) void tick().then(() => document.querySelector<HTMLElement>('[data-namespace-chip]')?.focus());
-	});
-
-	// What the menu lists is the cluster's it was opened on: a switch closes it.
-	let openedOn: string | null = null;
-	$effect.pre(() => {
+		const open = app.namespaceMenuOpen;
 		const cluster = app.activeCluster;
-		if (!app.namespaceMenuOpen) openedOn = cluster;
-		else if (app.connecting !== null || cluster !== openedOn) app.namespaceMenuOpen = false;
+		const switching = app.connecting !== null;
+		const covered = app.preferencesOpen || app.onboardingOpen;
+		untrack(() => {
+			if (open && !wasOpen) {
+				visit = { cluster, opened: app.namespaces ?? [], typed: resources.namespacesForbidden };
+				change = null;
+			}
+			// What was changed belongs to the cluster the menu was opened on: a
+			// switch, started or done, closes the menu and drops it.
+			const left = switching || cluster !== visit.cluster;
+			if (left) change = null;
+			// A dialog opened over it: the menu would be left open under it.
+			if (open && (left || covered)) app.namespaceMenuOpen = false;
+			if (!open && wasOpen) {
+				const made = change;
+				change = null;
+				if (made !== null) void apply(made);
+			}
+			wasOpen = open;
+		});
 	});
 
-	async function select(namespaces: NamespaceSelection) {
+	/** Counts the loads started here: only the last one goes on to the watches. */
+	let applied = 0;
+	async function apply({ namespaces, picked }: { namespaces: NamespaceSelection; picked: boolean }) {
+		const same = selectionKey(namespaces) === app.namespaceKey;
+		if (same && !picked) return;
+		// A choice, also when it is what the app fell back to (#764).
 		if (!app.selectNamespaces(namespaces)) return;
 		resources.dismissFallbackToast();
+		if (same) return;
+		const turn = ++applied;
+		const [cluster, key] = [app.activeCluster, app.namespaceKey];
 		await resources.load();
+		// Changed again meanwhile, also back to these, or a switch: the watches are its own.
+		if (turn !== applied || app.connecting !== null || app.activeCluster !== cluster || app.namespaceKey !== key) return;
 		await resources.startWatching();
 	}
 
-	// The value wins (#683): the "Namespace" label gives way (still read out,
-	// sr-only) before the value is cut. Whether the value fits depends on its
+	const words = $derived(describe(pending));
+	const several = $derived(words.count > 1);
+
+	// The value wins (#683): the "Namespace" label gives way before the value is
+	// cut; the count beside it never does. Whether the value fits depends on its
 	// length, which no width query can see, so it is measured: label shown first,
 	// dropped if the value is then cut. The top bar calls this whenever the room
-	// changes, before it fits the cluster chip, which takes what this one leaves.
+	// or the chip changes, before it fits the cluster chip, which takes what this
+	// one leaves.
 	let valueEl = $state<HTMLElement | null>(null);
 
 	export function fit() {
 		const value = valueEl;
-		const trigger = value?.parentElement;
+		const trigger = value?.closest('[data-namespace-chip]');
 		if (!value || !trigger) return;
 		trigger.removeAttribute('data-drop-label');
 		trigger.toggleAttribute('data-drop-label', value.clientWidth + 1 < value.scrollWidth);
 	}
-	// The other kind of menu has a trigger of its own, not measured yet.
+
+	/** What the chip shows, as a key: the top bar fits its chips again when it changes. */
+	export function shown(): string {
+		return selectionKey(pending);
+	}
+
 	$effect(() => {
-		void typed;
+		void shown();
 		fit();
 	});
-
-	const TRIGGER =
-		'group/ns focus-ring forced-edge flex h-(--chip-h) max-w-[26%] min-w-0 shrink-0 @max-[44rem]:max-w-[34%] items-center gap-2 rounded-full bg-surface-container-high px-4 hover:brightness-110';
 </script>
 
-{#snippet chip()}
-	<span class="type-body-sm shrink-0 text-text-subtle @max-[44rem]:sr-only group-data-[drop-label]/ns:sr-only"
-		>Namespace</span
-	>
-	<span bind:this={valueEl} class="type-data truncate text-text">{describe(app.namespaces).short}</span>
-	<ChevronDown class="h-3.5 w-3.5 shrink-0 text-text-subtle" aria-hidden="true" />
-{/snippet}
-
-{#if typed}
-	<Popover.Root bind:open={app.namespaceMenuOpen}>
-		<Popover.Trigger class={TRIGGER} data-namespace-chip>
-			{@render chip()}
-		</Popover.Trigger>
-		<NamespaceTypedMenu onSelect={(ns) => void select(ns === null ? null : [ns])} />
-	</Popover.Root>
-{:else}
-	<DropdownMenu.Root bind:open={app.namespaceMenuOpen}>
-		<DropdownMenu.Trigger class={TRIGGER} data-namespace-chip>
-			{@render chip()}
-		</DropdownMenu.Trigger>
-		<DropdownMenu.Portal>
-			<!-- A radio group, like the profile menu: the current namespace is checked and
-			     carries a check mark; the highlight is only where the pointer or keyboard is. -->
-			<DropdownMenu.Content
-				align="start"
-				sideOffset={6}
-				class="{MENU_CONTENT} max-h-80 min-w-60 overflow-y-auto"
-				data-namespace-menu
+<Popover.Root bind:open={app.namespaceMenuOpen}>
+	<Popover.Trigger>
+		{#snippet child({ props })}
+			<button
+				{...props}
+				aria-haspopup="listbox"
+				aria-label="{several ? 'Namespaces' : 'Namespace'}: {words.long}"
+				data-namespace-chip
+				class="group/ns focus-ring forced-edge h-(--chip-h) max-w-[26%] min-w-0 shrink-0 rounded-full bg-surface-container-high hover:brightness-110 @max-[44rem]:max-w-[34%]"
+				onkeydown={(e) => {
+					if (e.key === 'ArrowDown' && !app.namespaceMenuOpen) {
+						e.preventDefault();
+						app.namespaceMenuOpen = true;
+						return;
+					}
+					(props.onkeydown as ((e: KeyboardEvent) => void) | undefined)?.(e);
+				}}
 			>
-				<!-- A row's value is the key of the selection it makes. -->
-				<DropdownMenu.RadioGroup
-					value={app.namespaceKey}
-					onValueChange={(value) => void select(value === ALL_NAMESPACES_KEY ? null : [value])}
-				>
-					<DropdownMenu.RadioItem value={ALL_NAMESPACES_KEY} class={MENU_ITEM}>
-						{#snippet children({ checked })}
-							<span class="flex-1 {checked ? 'font-semibold text-text' : ''}">all namespaces</span>
-							{#if allRefused}
-								<span class="type-body-sm text-text-subtle">not allowed</span>
-							{:else if checked && !resources.listUncounted('pods')}
-								<span class="type-data-sm text-text-subtle">{resources.pods.length}</span>
-							{/if}
-							<Check class="h-4 w-4 shrink-0 text-primary {checked ? '' : 'invisible'}" aria-hidden="true" />
-						{/snippet}
-					</DropdownMenu.RadioItem>
-					{#each resources.namespaces as ns (ns.name)}
-						<DropdownMenu.RadioItem value={ns.name} class={MENU_ITEM}>
-							{#snippet children({ checked })}
-								<span class="type-data min-w-0 flex-1 truncate {checked ? 'font-semibold text-text' : ''}">{ns.name}</span>
-								{#if podCounts[ns.name] !== undefined}
-									<span class="type-data-sm text-text-subtle">{podCounts[ns.name]}</span>
-								{/if}
-								<Check class="h-4 w-4 shrink-0 text-primary {checked ? '' : 'invisible'}" aria-hidden="true" />
-							{/snippet}
-						</DropdownMenu.RadioItem>
-					{/each}
-				</DropdownMenu.RadioGroup>
-			</DropdownMenu.Content>
-		</DropdownMenu.Portal>
-	</DropdownMenu.Root>
-{/if}
+				<!-- The tooltip is not the button's: it would be read out after the name, every name again. -->
+				<span class="flex h-full min-w-0 items-center gap-2 px-4" title={tooltip(pending)}>
+					<span class="type-body-sm shrink-0 text-text-subtle @max-[44rem]:sr-only group-data-[drop-label]/ns:sr-only"
+						>{several ? 'Namespaces' : 'Namespace'}</span
+					>
+					<span bind:this={valueEl} class="type-data min-w-0 truncate text-text" data-namespace-value
+						>{pending === null ? 'all' : pending[0]}</span
+					>
+					{#if several}
+						<span class="type-data-sm shrink-0 text-text-muted" data-namespace-more>+{words.count - 1}</span>
+					{/if}
+					<ChevronDown class="h-3.5 w-3.5 shrink-0 text-text-subtle" aria-hidden="true" />
+				</span>
+			</button>
+		{/snippet}
+	</Popover.Trigger>
+	<NamespaceMenu
+		{visit}
+		{pending}
+		onCheck={(namespaces) => (change = { namespaces, picked: false })}
+		onPick={(namespaces) => {
+			change = { namespaces, picked: true };
+			app.namespaceMenuOpen = false;
+		}}
+	/>
+</Popover.Root>
