@@ -476,3 +476,45 @@ describe("a reload while a switch is in flight", () => {
     expect(window.localStorage.getItem(MEMORY)).toBe(saved);
   });
 });
+
+describe("a port forward still starting", () => {
+  /** A forward to db-0 on default, asked for and not answered yet. */
+  function forwarding() {
+    const answer = deferred<{ id: string; localPort: number }>();
+    vi.mocked(tauri.startPortForward).mockReturnValueOnce(answer.promise);
+    const starting = portforward.start("default", "db-0", 0, 5432);
+    return async () => {
+      answer.resolve({ id: "late", localPort: 40001 });
+      return starting;
+    };
+  }
+
+  it("when a switch lands is stopped", async () => {
+    const answered = forwarding();
+    await clusters.switchCluster("lab");
+    expect(await answered()).toBe(false);
+    expect(portforward.sessions).toEqual([]);
+    expect(tauri.stopPortForward).toHaveBeenCalledWith("late");
+  });
+
+  it("when a reload makes the context another server is stopped", async () => {
+    const answered = forwarding();
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await clusters.reloadKubeconfig("file-change");
+    expect(await answered()).toBe(false);
+    expect(portforward.sessions).toEqual([]);
+    expect(toasts.items.at(-1)?.message).toBe("Port forward to db-0 on the previous server of default stopped: the cluster changed");
+  });
+
+  it("is kept through a cancelled switch, as the ones that run", async () => {
+    await portforward.start("default", "db-0", 0, 80);
+    const answered = forwarding();
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+    await clusters.cancelSwitch();
+    expect(await answered()).toBe(true);
+    expect(portforward.sessions).toHaveLength(2);
+    expect(tauri.stopPortForward).not.toHaveBeenCalled();
+  });
+});

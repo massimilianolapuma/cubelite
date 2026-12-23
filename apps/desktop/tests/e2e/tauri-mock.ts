@@ -77,6 +77,11 @@ declare global {
     __kubeconfigError?: Record<string, unknown> | null;
     /** Test hook: the arguments of every `watch_kubeconfig` call, in order (#740). */
     __kubeconfigWatches?: Record<string, unknown>[];
+    /** Test hook: while true, `start_port_forward` waits for `__answerForwards()`. */
+    __holdForwards?: boolean;
+    __answerForwards?: () => void;
+    /** Test hook: the ids of every `stop_port_forward` call, in order. */
+    __forwardStops?: string[];
     /**
      * Test hook: contexts the kubeconfig makes another server from now on: its
      * address and its pods. The app hears of it on the next `kubeconfig-changed`
@@ -1627,6 +1632,14 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         return args.context === "staging"
           ? { context: args.context, reachable: false, version: null, node_count: null, pod_count: null, issue_pod_count: null, capacity: null, error: "connection timed out" }
           : { context: args.context, reachable: true, version: "v1.30.2", node_count: 3, pod_count: 12, issue_pod_count: 0, capacity: { cpu_used_millis: 400, cpu_allocatable_millis: 4000, memory_used_bytes: 2147483648, memory_allocatable_bytes: 8589934592 }, error: null };
+      case "start_port_forward": {
+        const forward = { id: args.namespace + "/" + args.pod, localPort: args.localPort || 40001 };
+        if (!window.__holdForwards) return forward;
+        return new Promise((resolve) => (window.__answerForwards = () => resolve(forward)));
+      }
+      case "stop_port_forward":
+        (window.__forwardStops ??= []).push(args.id);
+        return null;
       case "watch_resources": return "w1";
       case "unwatch_resources": return null;
       case "watch_kubeconfig":
