@@ -114,6 +114,8 @@ class AppState {
   kubeconfigSources = $state<KubeconfigSource[]>([]);
   /** Which precedence level produced kubeconfigSources. */
   kubeconfigOrigin = $state<KubeconfigOrigin>("default");
+  /** ~/.kube/config when `kubeconfigOrigin` is "default", whether it exists or not; null else. */
+  kubeconfigPrimary = $state<string | null>(null);
   /** Active kube context name; null until contexts are discovered. */
   activeCluster = $state<string | null>(null);
   #repoints = $state.raw<Readonly<Record<string, number>>>({});

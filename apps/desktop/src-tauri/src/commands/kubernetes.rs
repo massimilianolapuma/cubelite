@@ -1138,6 +1138,10 @@ pub struct KubeconfigSources {
     pub spec: String,
     pub sources: Vec<cubelite_core::KubeconfigSource>,
     pub origin: KubeconfigOrigin,
+    /// `~/.kube/config` when `origin` is the default resolution, whether it
+    /// exists or not: the one file of that list the user chose. The others were
+    /// found beside it.
+    pub primary: Option<String>,
 }
 
 /// Why the kubeconfig could not be loaded (#740): no listed file exists, or
@@ -1200,6 +1204,14 @@ pub fn resolve_kubeconfig_sources(
         .as_deref()
         .is_some_and(|v| !cubelite_core::kubeconfig::split_kubeconfig_spec(v).is_empty());
     let origin = select_kubeconfig_origin(!custom.is_empty(), env_set);
+    let primary = home
+        .as_deref()
+        .filter(|_| origin == KubeconfigOrigin::Default)
+        .map(|home| {
+            cubelite_core::kubeconfig::default_kubeconfig(home)
+                .display()
+                .to_string()
+        });
     let requested = if custom.is_empty() {
         cubelite_core::kubeconfig::kubeconfig_paths(kubeconfig_env.as_deref(), home.as_deref())
             .map_err(|e| KubeconfigLoadError {
@@ -1234,6 +1246,7 @@ pub fn resolve_kubeconfig_sources(
         spec: cfg.resolved_spec(),
         sources: cfg.sources(),
         origin,
+        primary,
     })
 }
 
@@ -1542,6 +1555,41 @@ mod kubeconfig_origin_tests {
         assert_eq!(ok.origin, KubeconfigOrigin::Default);
         assert_eq!(ok.spec, kube.join("config").display().to_string());
         assert_eq!(ok.sources.len(), 1);
+    }
+
+    /// The file the user keeps is named, not guessed from the list: the
+    /// contexts of a file found beside it are not opened by themselves.
+    #[test]
+    fn the_primary_file_is_kube_config_whether_it_exists_or_not() {
+        let home = tempfile::tempdir().unwrap();
+        let kube = home.path().join(".kube");
+        std::fs::create_dir(&kube).unwrap();
+        std::fs::write(kube.join("found.yaml"), VALID).unwrap();
+        let resolve = |custom, env| {
+            resolve_kubeconfig_sources(custom, env, Some(home.path().to_path_buf())).unwrap()
+        };
+        let config = Some(kube.join("config").display().to_string());
+        let found = kube.join("found.yaml");
+        assert_eq!(resolve(Vec::new(), None).primary, config);
+        std::fs::write(kube.join("config"), VALID).unwrap();
+        assert_eq!(resolve(Vec::new(), None).primary, config);
+        // Every file of a list the user wrote is theirs: none stands out.
+        assert_eq!(resolve(vec![found.clone()], None).primary, None);
+        let env = Some(found.display().to_string());
+        assert_eq!(resolve(Vec::new(), env).primary, None);
+    }
+
+    #[test]
+    fn the_kubeconfig_list_and_its_contexts_match_their_typescript_types() {
+        use crate::commands::ts_parity::{keys, ts_fields};
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("a.yaml");
+        std::fs::write(&file, VALID).unwrap();
+        let list = resolve_kubeconfig_sources(vec![file], None, None).unwrap();
+        assert_eq!(keys(&list), ts_fields("KubeconfigSources"));
+        assert_eq!(keys(&list.sources[0]), ts_fields("KubeconfigSource"));
+        let cfg = cubelite_core::KubeConfig::load_from_spec(&list.spec).unwrap();
+        assert_eq!(keys(&cfg.list_contexts()[0]), ts_fields("ContextInfo"));
     }
 
     /// #740: the webview reads the error's kind, never its text.

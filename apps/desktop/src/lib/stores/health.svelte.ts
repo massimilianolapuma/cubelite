@@ -1,8 +1,8 @@
 /**
- * Background reachability probes for the active context and those the user
- * has opened, so the rail badges and the All-Clusters dashboard show real
- * health instead of "unknown" for inactive clusters. A context never opened
- * is not contacted (`openedContexts`).
+ * Background reachability probes for the contexts the user has opened, the
+ * active one among them, so the rail badges and the All-Clusters dashboard
+ * show real health instead of "unknown" for inactive clusters. A context never
+ * opened is not contacted (`openedContexts`).
  */
 
 import { untrack } from "svelte";
@@ -58,12 +58,13 @@ class HealthStore {
   }
 
   /**
-   * This context's health is checked: it is the active one, or one the user
-   * has opened. No other is contacted: a probe runs the exec plugin of its
-   * kubeconfig and sends its credentials.
+   * This context's health is checked: the user has opened it, as it is now.
+   * No other is contacted: a probe runs the exec plugin of its kubeconfig and
+   * sends its credentials. The active one is no exception: it was recorded
+   * when it became active, and by its name alone it could be another by now.
    */
   watches(context: ContextInfo): boolean {
-    return context.name === app.activeCluster || openedContexts.has(context);
+    return openedContexts.has(context);
   }
 
   /** Probe every watched context in parallel (skips if already running). */
@@ -134,7 +135,7 @@ class HealthStore {
    */
   async #probeOpened(): Promise<void> {
     const context = clusters.contexts.find((c) => c.name === app.activeCluster);
-    if (!context || this.for(context.name).state !== "unknown") return;
+    if (!context || !this.watches(context) || this.for(context.name).state !== "unknown") return;
     if (this.#round?.includes(contextKey(context.name))) return;
     const found = await this.#probe([context]);
     this.byContext = { ...this.byContext, ...found };

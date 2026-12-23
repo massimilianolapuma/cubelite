@@ -8,12 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 interface File {
   source: string;
   server: string;
+  /** The files its cluster and its user come from, when not `source`. */
+  cluster?: string;
+  user?: string;
 }
 /** What each kubeconfig spec holds: context name → its file and its server. */
 let specs: Record<string, Record<string, File>>;
 /** The spec `kubeconfig_sources` resolves the list to. */
 let resolved = "";
-/** Where that list comes from, and its first file (~/.kube/config for "default"). */
+/** Where that list comes from. */
 let origin: tauri.KubeconfigOrigin = "custom";
 /** Requests that reached a server, as "<command> <server>". */
 let sent: string[] = [];
@@ -45,6 +48,7 @@ import { app } from "./app.svelte";
 import { clusterSettings } from "./cluster-settings.svelte";
 import { clusters } from "./clusters.svelte";
 import { dynamic } from "./dynamic.svelte";
+import { health } from "./health.svelte";
 import { integrations } from "./integrations.svelte";
 import { lists } from "./lists.svelte";
 import { logPanel } from "./logPanel.svelte";
@@ -93,6 +97,8 @@ const contextsOf = (spec: string): ContextInfo[] =>
     cluster_server: file.server,
     namespace: "default",
     source: file.source,
+    cluster_source: file.cluster ?? file.source,
+    user_source: file.user ?? file.source,
     is_active: name === "default",
   }));
 
@@ -120,8 +126,9 @@ beforeEach(async () => {
   origin = "custom";
   vi.mocked(tauri.kubeconfigSources).mockImplementation(async () => ({
     spec: resolved,
-    sources: [{ path: HOME, exists: true, contexts: 1, shadowed: [], redefined_clusters: [], redefined_users: [] }],
+    sources: [],
     origin,
+    primary: origin === "default" ? HOME : null,
   }));
   vi.mocked(tauri.listContexts).mockImplementation(async (spec) => contextsOf(spec ?? ""));
   vi.mocked(tauri.clusterSettings).mockRejectedValue(new Error("none"));
@@ -715,11 +722,26 @@ describe("connecting by itself", () => {
       expect(first({}, "custom")).toBe("new");
     });
 
-    it("to one that was opened, from this file and on this server only", () => {
+    it("not to one of ~/.kube/config whose cluster or user is another file's", () => {
+      expect(first({ source: HOME, cluster_source: HOME, user_source: HOME })).toBe("new");
+      expect(first({ source: HOME, cluster_source: HOME, user_source: dropped.source })).toBeNull();
+      expect(first({ source: HOME, cluster_source: dropped.source, user_source: HOME })).toBeNull();
+      // Defined nowhere: nothing runs and nothing is sent.
+      expect(first({ source: HOME, cluster_source: HOME, user_source: null })).toBe("new");
+    });
+
+    it("with no ~/.kube/config, the first file found is not taken for it", () => {
+      app.kubeconfigSources = [{ path: dropped.source, exists: true, contexts: 1, shadowed: [] }];
+      expect(first({ cluster_source: dropped.source, user_source: dropped.source })).toBeNull();
+    });
+
+    it("to one that was opened, from these files and on this server only", () => {
       first({});
       const now = clusters.contexts[0];
       openedContexts.record({ ...now, source: "/home/u/.kube/other.yaml" });
       openedContexts.record({ ...now, cluster_server: "https://old:6443" });
+      openedContexts.record({ ...now, user_source: HOME });
+      openedContexts.record({ ...now, cluster_source: HOME });
       expect(clusters.firstContext()).toBeNull();
       openedContexts.record(now);
       expect(clusters.firstContext()).toBe("new");
@@ -742,6 +764,29 @@ describe("connecting by itself", () => {
     expect([app.selectedPod, app.podFilter, mutations.draftScales, clusterSettings.pendingUnlock]).toEqual([null, "", {}, null]);
     expect(opened("default")).toBe(false);
     expect(toasts.items.map((t) => t.message)).toEqual([NOW_ELSEWHERE]);
+  });
+
+  it.each([
+    ["credentials", { user: dropped.source }],
+    ["server", { cluster: dropped.source }],
+  ])("its %s now come from such a file, its context does not: closed as well", async (what, from) => {
+    // Same server: `kubectl config delete-user` in ~/.kube/config is enough.
+    specs[BOTH].default = { source: HOME, server: A, ...from };
+    await clusters.reloadKubeconfig("file-change");
+    expectClosed();
+    expect(opened("default")).toBe(false);
+    expect(toasts.items.map((t) => t.message)).toEqual([
+      `default now takes its ${what} from another kubeconfig file, /home/u/.kube/dropped.yaml. It was closed, with its port forwards and logs: open it to use it.`,
+    ]);
+  });
+
+  it("its credentials move to a file the user chose: it is opened again", async () => {
+    specs[BOTH].default = { source: HOME, server: A, user: dropped.source };
+    await clusters.reloadKubeconfig("file-change");
+    await clusters.switchCluster("default");
+    specs[BOTH].default = { source: HOME, server: A };
+    await clusters.reloadKubeconfig("file-change");
+    expect([app.activeCluster, nodes()]).toEqual(["default", [A]]);
   });
 
   it("also with the server it had: the credentials are the other file's", async () => {
@@ -778,21 +823,59 @@ describe("connecting by itself", () => {
     expect(toasts.items.map((t) => t.message)).toEqual([NOW_ELSEWHERE.replace("default", "lab")]);
   });
 
-  it.each([true, false])("a Cancel back to one that now comes from such a file closes it (target active: %s)", async (reached) => {
-    await portforward.start("default", "db-0", 0, 5432);
-    if (reached) vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
-    else vi.mocked(tauri.setContext).mockReturnValueOnce(new Promise(() => {}));
-    void clusters.switchCluster("lab");
-    await vi.waitFor(() => expect(reached ? tauri.probeCluster : tauri.setContext).toHaveBeenCalled());
-    specs[BOTH].default = dropped;
-    await clusters.reloadKubeconfig("file-change");
-    expect(app.connecting).toBe("lab");
-    vi.mocked(tauri.setContext).mockClear();
-    sent = [];
-    await clusters.cancelSwitch();
-    expectClosed();
-    expect(tauri.setContext).not.toHaveBeenCalled();
-    expect(toasts.items.at(-1)?.message).toBe(NOW_ELSEWHERE);
+  describe.each(["active", "written"] as const)("the cluster left moves to such a file during a switch (its target is %s)", (reached) => {
+    let probe: ReturnType<typeof deferred<tauri.ClusterHealthInfo>>;
+    let write: ReturnType<typeof deferred<undefined>>;
+    const up = { context: "lab", reachable: true, version: null, node_count: null, pod_count: null, issue_pod_count: null, capacity: null, error: null };
+
+    beforeEach(async () => {
+      await portforward.start("default", "db-0", 0, 5432);
+      await logPanel.openFor({ namespace: "default", name: "db-0" });
+      app.view = "pods";
+      app.selectedPod = resources.pods[0];
+      [probe, write] = [deferred(), deferred()];
+      if (reached === "active") vi.mocked(tauri.probeCluster).mockReturnValueOnce(probe.promise);
+      else vi.mocked(tauri.setContext).mockReturnValueOnce(write.promise);
+      void clusters.switchCluster("lab");
+      await vi.waitFor(() => expect(reached === "active" ? tauri.probeCluster : tauri.setContext).toHaveBeenCalled());
+      specs[BOTH].default = dropped;
+      sent = [];
+      await clusters.reloadKubeconfig("file-change");
+    });
+    /** What the background asks of the clusters it checks. */
+    const probed = async () => {
+      sent = [];
+      await health.probeAll();
+      return sent.filter((s) => s.startsWith("probe"));
+    };
+
+    it("it is left at once, and not checked, while the switch goes on and lands", async () => {
+      expect(app.connecting).toBe("lab");
+      expect(app.activeCluster).toBe(reached === "active" ? "lab" : null);
+      if (reached === "written") {
+        expect(app.selectedPod).toBeNull();
+        expect(portforward.sessions).toEqual([]);
+        expect(logPanel.open).toBe(false);
+      }
+      expect(await probed()).toEqual(reached === "active" ? [`probe ${LAB}`] : []);
+      write.resolve(undefined);
+      probe.resolve(up);
+      await vi.waitFor(() => expect(app.connecting).toBeNull());
+      expect([app.activeCluster, nodes(), portforward.sessions]).toEqual(["lab", [LAB], []]);
+      expect(sent.filter((s) => s.endsWith(NEW))).toEqual([]);
+      expect(await probed()).toEqual([`probe ${LAB}`]);
+    });
+
+    it("Cancel ends on All Clusters and says why", async () => {
+      vi.mocked(tauri.setContext).mockClear();
+      sent = [];
+      await clusters.cancelSwitch();
+      expectClosed();
+      expect(tauri.setContext).not.toHaveBeenCalled();
+      expect(toasts.items.at(-1)?.message).toBe(NOW_ELSEWHERE);
+      expect((await probed()).filter((s) => s.endsWith(NEW))).toEqual([]);
+      write.resolve(undefined);
+    });
   });
 });
 
@@ -824,7 +907,7 @@ describe("a kubeconfig that says no current context", () => {
   });
 
   it("when the active one goes, the app moves to one that was opened", async () => {
-    openedContexts.record({ name: "lab", cluster_server: LAB, source: lab.source });
+    openedContexts.record(contextsOf(BOTH).find((c) => c.name === "lab")!);
     specs[BOTH] = { new: lab2, lab };
     await clusters.reloadKubeconfig("file-change");
     expect([app.activeCluster, nodes()]).toEqual(["lab", [LAB]]);

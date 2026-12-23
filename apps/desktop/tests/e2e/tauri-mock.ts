@@ -86,10 +86,11 @@ declare global {
     __forwardStops?: string[];
     /**
      * Test hook: contexts the kubeconfig makes another server from now on: its
-     * address, its pods and the file it is in, when that is another one. The app hears of it on the next `kubeconfig-changed`
-     * or change of the list.
+     * address, its pods, and the files it and its user are in when those are
+     * others. The app hears of it on the next `kubeconfig-changed` or change of
+     * the list.
      */
-    __repointed?: Record<string, { server: string; source?: string; pods: { name: string; namespace: string }[] }>;
+    __repointed?: Record<string, { server: string; source?: string; user_source?: string; pods: { name: string; namespace: string }[] }>;
   }
 }
 
@@ -682,6 +683,9 @@ export const CONFIGMAPS: ConfigMapInfo[] = [
   },
 ];
 
+/** A context whose own file defines its cluster and its user. */
+const suppliedBy = (file: string) => ({ cluster_source: file, user_source: file });
+
 export const FIXTURES = {
   /** `list_configmaps` (#668); empty by default, see CONFIGMAPS. */
   configmaps: [] as ConfigMapInfo[],
@@ -735,11 +739,12 @@ export const FIXTURES = {
     ],
   },
   contexts: [
-    { name: "prod-aks", cluster_server: "https://prod.azmk8s.io:443", namespace: "default", is_active: true, source: "/home/test/.kube/config" },
-    { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false, source: "/home/test/.kube/team.yaml" },
+    { name: "prod-aks", cluster_server: "https://prod.azmk8s.io:443", namespace: "default", is_active: true, source: "/home/test/.kube/config", ...suppliedBy("/home/test/.kube/config") },
+    { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false, source: "/home/test/.kube/team.yaml", ...suppliedBy("/home/test/.kube/team.yaml") },
   ],
   kubeconfig: {
     origin: "env",
+    primary: null as string | null,
     spec: "/home/test/.kube/config:/home/test/.kube/team.yaml",
     sources: [
       { path: "/home/test/.kube/config", exists: true, contexts: 1, shadowed: [] },
@@ -747,7 +752,7 @@ export const FIXTURES = {
     ],
   },
   extraKubeconfig: { path: "/home/test/.kube/extra.yaml", exists: true, contexts: 1, shadowed: [] },
-  extraContext: { name: "extra", cluster_server: "https://extra:6443", namespace: "default", is_active: false, source: "/home/test/.kube/extra.yaml" },
+  extraContext: { name: "extra", cluster_server: "https://extra:6443", namespace: "default", is_active: false, source: "/home/test/.kube/extra.yaml", ...suppliedBy("/home/test/.kube/extra.yaml") },
   pods: [
     {
       name: "api-0",
@@ -961,7 +966,7 @@ export const FIXTURES = {
  */
 export const stagingOpened = (): void => {
   window.localStorage.setItem("cubelite.openedContexts", JSON.stringify([
-    { name: "staging", server: "https://staging:6443", source: "/home/test/.kube/team.yaml" },
+    { name: "staging", server: "https://staging:6443", source: "/home/test/.kube/team.yaml", clusterSource: "/home/test/.kube/team.yaml", userSource: "/home/test/.kube/team.yaml" },
   ]));
 };
 
@@ -1434,7 +1439,9 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
             : fixtures.contexts
         ).map((c) => {
           const other = window.__repointed?.[c.name];
-          return other ? { ...c, cluster_server: other.server, source: other.source ?? c.source } : c;
+          if (!other) return c;
+          const source = other.source ?? c.source;
+          return { ...c, cluster_server: other.server, source, cluster_source: source, user_source: other.user_source ?? source };
         });
       case "get_current_context": return "prod-aks";
       case "set_context": {

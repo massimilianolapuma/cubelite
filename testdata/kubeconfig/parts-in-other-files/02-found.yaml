@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Config
+clusters:
+- name: lab-1
+  cluster:
+    server: https://lab-1.example.net:6443
+- name: prod-1
+  cluster:
+    server: https://not-prod-1.example.net:6443
+users:
+- name: team-a
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: found-plugin
+- name: team-b
+  user:
+    token: fake-token-2

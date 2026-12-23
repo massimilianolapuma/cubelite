@@ -75,11 +75,20 @@ describe("which contexts are probed", () => {
     expect(health.for("constructor")).toMatchObject({ state: "unknown", version: null, lastSeen: null });
   });
 
-  it("the active one, whether recorded or not", async () => {
+  it("the active one is no exception: only as it was opened", async () => {
     app.activeCluster = "dropped";
-    await health.probeAll();
-    expect(probed()).toContain("dropped");
-    expect(health.watches(dropped)).toBe(true);
+    clusters.connectionState = "connected";
+    health.start();
+    flushSync();
+    await vi.waitFor(() => expect(health.for("prod").version).toBe("v1.30.2"));
+    health.stop();
+    expect(probed()).not.toContain("dropped");
+    expect(health.watches(dropped)).toBe(false);
+    const opened = { ...dropped, name: "clicked" };
+    openedContexts.record(opened);
+    expect(health.watches(opened)).toBe(true);
+    app.activeCluster = opened.name;
+    expect(health.watches({ ...opened, user_source: "/k/other.yaml" })).toBe(false);
   });
 
   it("not one opened by the same name on another server", async () => {
@@ -92,6 +101,7 @@ describe("which contexts are probed", () => {
     health.start();
     await vi.waitFor(() => expect(health.for("prod").version).toBe("v1.30.2"));
     vi.mocked(probeCluster).mockClear();
+    openedContexts.record(dropped);
     app.activeCluster = "dropped";
     app.connecting = "dropped";
     flushSync();

@@ -5,8 +5,8 @@ import { installLocalStorageMock } from "./storage-mock";
 // file: only those are probed in the background.
 
 const KEY = "cubelite.openedContexts";
-const PROD = { name: "prod", cluster_server: "https://prod:6443", source: "/k/config" };
-const LAB = { name: "lab", cluster_server: "https://lab:6443", source: "/k/lab.yaml" };
+const PROD = { name: "prod", cluster_server: "https://prod:6443", source: "/k/config", cluster_source: "/k/config", user_source: "/k/config" };
+const LAB = { name: "lab", cluster_server: "https://lab:6443", source: "/k/lab.yaml", cluster_source: "/k/lab.yaml", user_source: "/k/lab.yaml" };
 
 /** The store as a new start of the app reads it. */
 async function start(saved: Record<string, unknown> = {}) {
@@ -34,7 +34,7 @@ describe("opened contexts", () => {
     opened.seed([PROD, LAB]);
     opened.record(LAB);
     opened.record(LAB);
-    expect(stored()).toEqual([{ name: "lab", server: "https://lab:6443", source: "/k/lab.yaml" }]);
+    expect(stored()).toEqual([{ name: "lab", server: "https://lab:6443", source: "/k/lab.yaml", clusterSource: "/k/lab.yaml", userSource: "/k/lab.yaml" }]);
     const again = await start({ [KEY]: stored() });
     again.opened.seed([PROD, LAB]);
     expect([again.opened.has(PROD), again.opened.has(LAB)]).toEqual([false, true]);
@@ -68,20 +68,29 @@ describe("opened contexts", () => {
     expect(settings.lastSeen.value).toEqual({ prod: "2026-12-02T00:00:00Z" });
   });
 
-  it("a context with no server is never one", async () => {
+  it("a context whose cluster is defined nowhere is another one once a file defines it", async () => {
     const { opened } = await start();
-    opened.record({ name: "bare", cluster_server: null });
-    expect(opened.has({ name: "bare", cluster_server: null })).toBe(false);
+    const bare = { name: "bare", cluster_server: null, source: "/k/config" };
+    opened.record(bare);
+    expect(opened.has(bare)).toBe(true);
+    expect(opened.has({ ...bare, cluster_server: "https://b:6443", cluster_source: "/k/dropped.yaml" })).toBe(false);
+  });
+
+  it("nor is one whose cluster or user another file supplies, or supplied", async () => {
+    const { opened } = await start();
+    opened.record(LAB);
+    expect(opened.has({ ...LAB, user_source: "/k/dropped.yaml" })).toBe(false);
+    expect(opened.has({ ...LAB, cluster_source: "/k/dropped.yaml" })).toBe(false);
   });
 
   describe("the first start after the upgrade", () => {
-    const lastSeen = { "cubelite.lastSeen": { prod: "2026-12-01T00:00:00Z", gone: "2026-12-01T00:00:00Z", bare: "2026-12-01T00:00:00Z" } };
+    const lastSeen = { "cubelite.lastSeen": { prod: "2026-12-01T00:00:00Z", gone: "2026-12-01T00:00:00Z" } };
 
     it("takes the contexts that had answered, with the server they have now", async () => {
       const { opened } = await start(lastSeen);
-      opened.seed([PROD, LAB, { name: "bare", cluster_server: null }]);
+      opened.seed([PROD, LAB]);
       expect([opened.has(PROD), opened.has(LAB)]).toEqual([true, false]);
-      expect(stored()).toEqual([{ name: "prod", server: "https://prod:6443", source: "/k/config" }]);
+      expect(stored()).toEqual([{ name: "prod", server: "https://prod:6443", source: "/k/config", clusterSource: "/k/config", userSource: "/k/config" }]);
     });
 
     it("waits for a kubeconfig with contexts, and happens once", async () => {
@@ -101,7 +110,7 @@ describe("opened contexts", () => {
   });
 
   it("what cannot be read of the saved list is left out, the rest kept", async () => {
-    const { opened } = await start({ [KEY]: [{ name: "prod", server: "https://prod:6443", source: "/k/config" }, { name: "lab", server: "https://lab:6443" }, 3, null] });
+    const { opened } = await start({ [KEY]: [{ name: "prod", server: "https://prod:6443", source: "/k/config", clusterSource: "/k/config", userSource: "/k/config" }, { name: "lab", server: "https://lab:6443" }, 3, null] });
     opened.seed([PROD, LAB]);
     expect([opened.has(PROD), opened.has(LAB)]).toEqual([true, false]);
   });

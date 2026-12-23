@@ -117,7 +117,7 @@ describe("identityFor (#609)", () => {
 
 describe("the contexts of a load", () => {
   beforeEach(() => {
-    vi.mocked(kubeconfigSources).mockResolvedValue({ spec: "/home/u/.kube/config", sources: [], origin: "default" });
+    vi.mocked(kubeconfigSources).mockResolvedValue({ spec: "/home/u/.kube/config", sources: [], origin: "default", primary: "/home/u/.kube/config" });
   });
 
   it("loads contexts and persists identity colors", async () => {
@@ -788,7 +788,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     vi.mocked(kubeconfigSources).mockResolvedValue({
       spec: kc,
       sources: [{ path: kc, exists: true, contexts: 0, shadowed: [] }],
-      origin: "default",
+      origin: "default", primary: "/home/u/.kube/config"
     });
     const probe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
@@ -816,7 +816,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     vi.mocked(kubeconfigSources).mockResolvedValue({
       spec: kc,
       sources: [{ path: kc, exists: true, contexts: 0, shadowed: [] }],
-      origin: "default",
+      origin: "default", primary: "/home/u/.kube/config"
     });
     const probe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
@@ -1049,7 +1049,7 @@ describe("a scale held in the debounce on a cluster switch (#682)", () => {
     vi.mocked(kubeconfigSources).mockResolvedValue({
       spec: "/home/u/.kube/config",
       sources: [{ path: "/home/u/.kube/config", exists: true, contexts: 0, shadowed: [] }],
-      origin: "default",
+      origin: "default", primary: "/home/u/.kube/config"
     });
     vi.mocked(listContexts).mockResolvedValue([]);
     mutations.nudgeScale("default", "api", 2, 1);
@@ -1083,7 +1083,7 @@ describe("reloadKubeconfig", () => {
     vi.mocked(kubeconfigSources).mockResolvedValue({
       spec: "/home/u/.kube/config",
       sources: [{ path: "/home/u/.kube/config", exists: true, contexts: 1, shadowed: [] }],
-      origin: "default",
+      origin: "default", primary: "/home/u/.kube/config"
     });
     vi.mocked(listContexts).mockResolvedValue([
       { name: "prod", cluster_server: null, namespace: "default", is_active: true, source: "/home/u/.kube/config" },

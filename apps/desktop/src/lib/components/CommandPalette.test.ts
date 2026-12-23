@@ -94,7 +94,7 @@ beforeEach(() => {
     { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
   ];
   // Opened before, so its health is checked and shown.
-  openedContexts.record(clusters.contexts[1]);
+  for (const c of clusters.contexts.slice(0, 2)) openedContexts.record(c);
   clusters.identityColors = { prod: "blue", staging: "magenta" };
   clusters.connectionState = "connected";
 });
@@ -214,6 +214,7 @@ describe("cluster rows (Tonal §8.6)", () => {
 
   it("says of a cluster never opened that it was not", async () => {
     openedContexts.reset();
+    openedContexts.record(clusters.contexts[0]);
     render(CommandPalette);
     await flush();
     expect(clusterRow("staging")).toHaveTextContent("Not opened yet");

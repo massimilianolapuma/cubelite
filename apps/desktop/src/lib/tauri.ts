@@ -282,6 +282,12 @@ export type ContextInfo = {
   is_active: boolean;
   /** Kubeconfig file that defines this context (first file wins). */
   source?: string | null;
+  /**
+   * The files that supply its cluster (server, CA) and its user (exec plugin,
+   * token): `source`, else the first that defines the name; null when none does.
+   */
+  cluster_source?: string | null;
+  user_source?: string | null;
 };
 
 /** One file of the resolved kubeconfig list, in merge order. */
@@ -307,6 +313,11 @@ export type KubeconfigSources = {
   spec: string;
   sources: KubeconfigSource[];
   origin: KubeconfigOrigin;
+  /**
+   * ~/.kube/config for the default resolution, whether it exists or not: the
+   * one file of that list the user chose. Null for a list the user wrote.
+   */
+  primary?: string | null;
 };
 
 /** Why no kubeconfig loaded: no listed file exists, or one cannot be read as a kubeconfig. */

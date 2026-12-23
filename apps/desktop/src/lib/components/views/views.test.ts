@@ -78,6 +78,8 @@ beforeEach(() => {
     { name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true },
     { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
   ];
+  // The active one was opened.
+  openedContexts.record(clusters.contexts[0]);
   clusters.identityColors = { prod: "blue", staging: "magenta" };
   clusters.loaded = true;
   clusters.error = null;
@@ -268,7 +270,7 @@ describe("AllClustersView", () => {
   });
 
   it("aggregates stats across clusters and shows bars on every online card", () => {
-    openedContexts.record(clusters.contexts.find((c) => c.name === "staging")!);
+    for (const c of clusters.contexts) openedContexts.record(c);
     resources.pods = [pod(), pod({ name: "api-1", ready: false, phase: "Pending" })];
     health.byContext = {
       staging: {
@@ -391,7 +393,7 @@ describe("AllClustersView", () => {
   });
 
   it("gives every card a disc that shows on the card, and a name that says the cluster and its health", () => {
-    openedContexts.record(clusters.contexts.find((c) => c.name === "staging")!);
+    for (const c of clusters.contexts) openedContexts.record(c);
     render(AllClustersView);
     const staging = screen.getByText("staging").closest<HTMLElement>("[data-tint]")!;
     expect(staging).toHaveAccessibleName("staging, Unknown");

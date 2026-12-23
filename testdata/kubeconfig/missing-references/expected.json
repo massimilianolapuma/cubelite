@@ -8,6 +8,9 @@
       "server": "https://lab-1.example.net:6443",
       "user": null,
       "namespace": "default",
+      "file": "01-config.yaml",
+      "cluster_file": "01-config.yaml",
+      "user_file": null,
       "auth": { "kind": "none" }
     },
     {
@@ -16,6 +19,9 @@
       "server": "https://lab-1.example.net:6443",
       "user": "ghost",
       "namespace": "default",
+      "file": "01-config.yaml",
+      "cluster_file": "01-config.yaml",
+      "user_file": null,
       "auth": { "kind": "none" }
     },
     {
@@ -24,6 +30,9 @@
       "server": null,
       "user": "team-b",
       "namespace": "team-b",
+      "file": "01-config.yaml",
+      "cluster_file": null,
+      "user_file": "01-config.yaml",
       "auth": { "kind": "exec", "command": "kubelogin", "args": ["get-token", "--login", "azurecli"] }
     }
   ],

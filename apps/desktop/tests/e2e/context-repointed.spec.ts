@@ -65,7 +65,7 @@ test("a file added in Preferences that wins the context: the lists behind show t
 
 test("a file found in ~/.kube takes the context: it is closed, and opens on a click", async ({ page }) => {
   // Default resolution: ~/.kube/config and what is beside it. The user listed none of it.
-  await boot(page, { kubeconfig: { ...FIXTURES.kubeconfig, origin: "default" } });
+  await boot(page, { kubeconfig: { ...FIXTURES.kubeconfig, origin: "default", primary: "/home/test/.kube/config" } });
   await page.getByText("api-0", { exact: true }).click();
   await page.evaluate(() => {
     window.__repointed = {
