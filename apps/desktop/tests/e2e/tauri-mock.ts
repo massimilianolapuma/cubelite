@@ -77,6 +77,8 @@ declare global {
     __kubeconfigError?: Record<string, unknown> | null;
     /** Test hook: the arguments of every `watch_kubeconfig` call, in order (#740). */
     __kubeconfigWatches?: Record<string, unknown>[];
+    /** Test hook: the context of every `probe_cluster` call, in order. */
+    __probed?: string[];
     /** Test hook: while true, `start_port_forward` waits for `__answerForwards()`. */
     __holdForwards?: boolean;
     __answerForwards?: () => void;
@@ -953,6 +955,14 @@ export const FIXTURES = {
 };
 
 /** Serializable init script installing the IPC mock; `overrides` replace fixtures by key. */
+/**
+ * An init script: the user has opened staging before, so that its health is
+ * checked. A context never opened is not (tests/e2e/opened-contexts.spec.ts).
+ */
+export const stagingOpened = (): void => {
+  window.localStorage.setItem("cubelite.openedContexts", JSON.stringify([{ name: "staging", server: "https://staging:6443" }]));
+};
+
 export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): string {
   const fixtures = JSON.stringify({ ...FIXTURES, ...overrides });
   return `
@@ -1628,6 +1638,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       case "list_daemonsets":
         return [{ name: "node-agent", namespace: "default" }];
       case "probe_cluster":
+        (window.__probed ??= []).push(args.context);
         if (fixtures.probes[args.context]) return { context: args.context, ...fixtures.probes[args.context] };
         return args.context === "staging"
           ? { context: args.context, reachable: false, version: null, node_count: null, pod_count: null, issue_pod_count: null, capacity: null, error: "connection timed out" }

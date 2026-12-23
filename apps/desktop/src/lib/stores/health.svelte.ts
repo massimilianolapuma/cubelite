@@ -1,13 +1,17 @@
 /**
- * Background reachability probes for every kube context, so the rail
- * badges and the All-Clusters dashboard show real health instead of
- * "unknown" for inactive clusters.
+ * Background reachability probes for the active context and those the user
+ * has opened, so the rail badges and the All-Clusters dashboard show real
+ * health instead of "unknown" for inactive clusters. A context never opened
+ * is not contacted (`openedContexts`).
  */
 
-import { probeCluster, type CapacityTotals } from "#lib/tauri.ts";
+import { untrack } from "svelte";
+import { probeCluster, type CapacityTotals, type ContextInfo } from "#lib/tauri.ts";
 import { isRefusal } from "#lib/overview-summary.ts";
 import { app } from "./app.svelte";
+import { contextKey } from "./cluster-ref";
 import { clusters } from "./clusters.svelte";
+import { openedContexts } from "./opened-contexts.svelte";
 import { settings } from "./settings.svelte";
 
 const PROBE_INTERVAL_MS = 60_000;
@@ -30,10 +34,14 @@ class HealthStore {
   byContext = $state<Record<string, ClusterHealth>>({});
 
   #timer: ReturnType<typeof setInterval> | null = null;
-  #probing = false;
+  /** Stops following the active cluster (`start`). */
+  #stopFollowing: (() => void) | null = null;
+  /** The contexts the round that runs has asked, as keys; null when none runs. */
+  #round: readonly (string | null)[] | null = null;
 
   for(contextName: string): ClusterHealth {
-    const known = this.byContext[contextName];
+    // Own properties only: a context may be named "constructor" (#609).
+    const known = Object.hasOwn(this.byContext, contextName) ? this.byContext[contextName] : undefined;
     if (known !== undefined && known.repoint === app.repointsOf(contextName)) return known;
     return (
       {
@@ -44,72 +52,113 @@ class HealthStore {
         issuePodCount: null,
         capacity: null,
         reason: null,
-        lastSeen: settings.lastSeen.value[contextName] ?? null,
+        lastSeen: Object.hasOwn(settings.lastSeen.value, contextName) ? settings.lastSeen.value[contextName] : null,
       }
     );
   }
 
-  /** Probe every discovered context in parallel (skips if already running). */
-  async probeAll(): Promise<void> {
-    const kc = app.kubeconfigPath;
-    if (!kc || this.#probing) return;
-    this.#probing = true;
-    const contexts = clusters.contexts;
-    const repoints = new Map(contexts.map((c) => [c.name, app.repointsOf(c.name)]));
-    try {
-      const results = await Promise.all(
-        contexts.map((c) =>
-          probeCluster(kc, c.name, { summary: true }).catch((e: unknown) => ({
-            context: c.name,
-            reachable: false,
-            version: null,
-            node_count: null,
-            pod_count: null,
-            issue_pod_count: null,
-            capacity: null,
-            error: e instanceof Error ? e.message : String(e),
-          })),
-        ),
-      );
+  /**
+   * This context's health is checked: it is the active one, or one the user
+   * has opened. No other is contacted: a probe runs the exec plugin of its
+   * kubeconfig and sends its credentials.
+   */
+  watches(context: ContextInfo): boolean {
+    return context.name === app.activeCluster || openedContexts.has(context);
+  }
 
-      const now = new Date().toISOString();
-      const next: Record<string, ClusterHealth> = {};
-      const seen = { ...settings.lastSeen.value };
-      for (const r of results) {
-        const repoint = repoints.get(r.context);
-        if (repoint !== app.repointsOf(r.context)) continue;
-        // A 403 is an answer: the user may not read /version, the cluster is there (#764).
-        const answered = r.reachable || isRefusal(r.error ?? "");
-        if (answered) seen[r.context] = now;
-        next[r.context] = {
-          state: answered ? "connected" : "unreachable",
-          version: r.version,
-          nodeCount: r.node_count,
-          podCount: r.pod_count,
-          issuePodCount: r.issue_pod_count,
-          capacity: r.capacity,
-          reason: answered ? null : r.error,
-          lastSeen: seen[r.context] ?? null,
-          repoint,
-        };
-      }
-      this.byContext = next;
-      settings.lastSeen.value = seen;
+  /** Probe every watched context in parallel (skips if already running). */
+  async probeAll(): Promise<void> {
+    if (!app.kubeconfigPath || this.#round !== null) return;
+    const contexts = clusters.contexts.filter((c) => this.watches(c));
+    this.#round = contexts.map((c) => contextKey(c.name));
+    try {
+      const found = await this.#probe(contexts);
+      // One opened meanwhile keeps what was found of it; one that has gone drops out.
+      const kept = clusters.contexts
+        .filter((c) => this.watches(c) && Object.hasOwn(this.byContext, c.name))
+        .map((c) => [c.name, this.byContext[c.name]]);
+      this.byContext = { ...Object.fromEntries(kept), ...found };
     } finally {
-      this.#probing = false;
+      this.#round = null;
     }
+  }
+
+  /** The health of `contexts`, each asked once; none for a context a reload made another server meanwhile. */
+  async #probe(contexts: readonly ContextInfo[]): Promise<Record<string, ClusterHealth>> {
+    const kc = app.kubeconfigPath;
+    const asked = contexts.map((c) => ({ name: c.name, repoint: app.repointsOf(c.name) }));
+    const results = await Promise.all(
+      asked.map(({ name }) =>
+        probeCluster(kc, name, { summary: true }).catch((e: unknown) => ({
+          context: name,
+          reachable: false,
+          version: null,
+          node_count: null,
+          pod_count: null,
+          issue_pod_count: null,
+          capacity: null,
+          error: e instanceof Error ? e.message : String(e),
+        })),
+      ),
+    );
+
+    const now = new Date().toISOString();
+    const found: Record<string, ClusterHealth> = {};
+    const seen = { ...settings.lastSeen.value };
+    for (const [i, r] of results.entries()) {
+      const { name, repoint } = asked[i];
+      if (repoint !== app.repointsOf(name)) continue;
+      // A 403 is an answer: the user may not read /version, the cluster is there (#764).
+      const answered = r.reachable || isRefusal(r.error ?? "");
+      if (answered) seen[name] = now;
+      found[name] = {
+        state: answered ? "connected" : "unreachable",
+        version: r.version,
+        nodeCount: r.node_count,
+        podCount: r.pod_count,
+        issuePodCount: r.issue_pod_count,
+        capacity: r.capacity,
+        reason: answered ? null : r.error,
+        lastSeen: seen[name] ?? null,
+        repoint,
+      };
+    }
+    settings.lastSeen.value = seen;
+    return found;
+  }
+
+  /**
+   * The active cluster was never probed, as one opened for the first time: its
+   * version and its counts would wait for the next round. Once it is connected
+   * they are asked at once.
+   */
+  async #probeOpened(): Promise<void> {
+    const context = clusters.contexts.find((c) => c.name === app.activeCluster);
+    if (!context || this.for(context.name).state !== "unknown") return;
+    if (this.#round?.includes(contextKey(context.name))) return;
+    const found = await this.#probe([context]);
+    this.byContext = { ...this.byContext, ...found };
   }
 
   /** Start periodic probing (immediate first run). */
   start(): void {
     this.stop();
     void this.probeAll();
+    this.#stopFollowing = $effect.root(() => {
+      $effect(() => {
+        void contextKey(app.activeCluster);
+        if (app.connecting !== null || clusters.connectionState !== "connected") return;
+        untrack(() => void this.#probeOpened());
+      });
+    });
     this.#timer = setInterval(() => void this.probeAll(), PROBE_INTERVAL_MS);
   }
 
   stop(): void {
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = null;
+    this.#stopFollowing?.();
+    this.#stopFollowing = null;
   }
 }
 

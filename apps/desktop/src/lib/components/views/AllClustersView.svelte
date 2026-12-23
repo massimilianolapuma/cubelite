@@ -41,6 +41,7 @@
 		)
 	);
 	const totals = $derived(dashboardTotals(snapshots));
+	const watched = $derived(clusters.contexts.filter((ctx) => health.watches(ctx)).length);
 
 	function clickCluster(name: string) {
 		if (name === app.activeCluster) {
@@ -54,9 +55,10 @@
 	// not been probed yet is unknown, not offline.
 	const anyUnreachable = $derived(snapshots.some((s) => s.state === 'unreachable'));
 
-	/** What a screen reader hears for a card: the cluster, its health, what needs attention. */
-	function cardName(name: string, health: string, attention: number | null): string {
+	/** What a screen reader hears for a card: the cluster, its health, or that it is not checked, what needs attention. */
+	function cardName(name: string, health: string, checked: boolean, attention: number | null): string {
 		const parts = [name, health];
+		if (!checked) parts.push('not checked until you open it');
 		if (attention) parts.push(`${attention} ${attention === 1 ? 'pod needs' : 'pods need'} attention`);
 		return parts.join(', ');
 	}
@@ -73,7 +75,7 @@
 		<h1 class="type-display">All Clusters</h1>
 		{#if clusters.contexts.length > 0}
 			<p class="type-body-sm text-text-muted">
-				{totals.watched} context{totals.watched === 1 ? '' : 's'} · {totals.pods} pods
+				{clusters.contexts.length} context{clusters.contexts.length === 1 ? '' : 's'} · {totals.pods} pods
 			</p>
 		{/if}
 	</div>
@@ -115,19 +117,20 @@
 			<StatCard label="Total pods" value={totals.pods} />
 			<!-- Pods that are not ready or restart hard: not the warning events the top bar counts. -->
 			<StatCard label="Pods needing attention" value={totals.warnings} tone={totals.warnings > 0 ? 'warn' : 'ok'} />
-			<StatCard label="Contexts watched" value={totals.watched} />
+			<StatCard label="Contexts watched" value={watched} />
 		</div>
 
 		<div class="grid grid-cols-[repeat(auto-fill,minmax(330px,1fr))] gap-3">
 			{#each clusters.contexts as ctx, i (ctx.name)}
 				{@const snap = snapshots[i]}
 				{@const badge = badgeFor(snap.state)}
+				{@const checked = health.watches(ctx)}
 				{@const identity = clusters.identityFor(ctx.name)}
 				<!-- Each card carries its own cluster's tint (Tonal §4.1), whatever the window shows. -->
 				<button
 					type="button"
 					class="card focus-ring flex flex-col gap-3 rounded-lg bg-surface-container-high p-4 text-left hover:bg-surface-container-top"
-					aria-label={cardName(ctx.name, badge.label, snap.warnings)}
+					aria-label={cardName(ctx.name, badge.label, checked, snap.warnings)}
 					data-tint
 					data-identity={identity}
 					data-state={snap.state}
@@ -186,6 +189,12 @@
 						{:else}
 							<p class="type-body-sm text-text-muted">metrics unavailable</p>
 						{/if}
+					{/if}
+
+					{#if !checked}
+						<!-- Why it is unknown, and what to do: checking it would run its kubeconfig's
+						     credential plugin, which waits for the user to open it. -->
+						<p class="type-body-sm text-text-muted" data-testid="not-checked">Not checked until you open it</p>
 					{/if}
 
 					{#if snap.state === 'unreachable'}

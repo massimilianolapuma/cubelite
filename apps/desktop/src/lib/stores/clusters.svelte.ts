@@ -27,6 +27,7 @@ import { dynamic } from "./dynamic.svelte";
 import { logPanel } from "./logPanel.svelte";
 import { mutations } from "./mutations.svelte";
 import { namespaceAccess } from "./namespace-access.svelte";
+import { openedContexts } from "./opened-contexts.svelte";
 import { portforward } from "./portforward.svelte";
 import { resources } from "./resources.svelte";
 import { settings } from "./settings.svelte";
@@ -212,7 +213,7 @@ class ClustersStore {
         return;
       }
       if (epoch !== this.#switchEpoch) return;
-      app.activeCluster = name;
+      this.#open(name);
       // Nothing is known of the target until its probe or load answers: the
       // state on screen must not stay the previous cluster's (#712).
       this.connectionState = "unknown";
@@ -330,7 +331,7 @@ class ClustersStore {
     const activeSurvives = app.activeCluster !== null && names.includes(app.activeCluster);
     const connectingSurvives = app.connecting !== null && names.includes(app.connecting);
     if (!activeSurvives && !connectingSurvives) {
-      const next = this.contexts.find((c) => c.is_active)?.name ?? this.contexts[0]?.name ?? null;
+      const next = this.firstContext();
       if (next) {
         try {
           await this.switchCluster(next);
@@ -338,7 +339,8 @@ class ClustersStore {
           toasts.push(`Failed to switch context: ${errorMessage(e)}`, "err");
         }
       } else {
-        // Nothing left to switch to: a switch or a return in flight ends here.
+        // Nothing to switch to by itself: a switch or a return in flight ends
+        // here, and the clusters there are can be opened from All Clusters.
         this.#switchEpoch++;
         this.#origin = null;
         app.connecting = null;
@@ -346,8 +348,10 @@ class ClustersStore {
         app.activeCluster = null;
         this.connectionState = "unknown";
         this.unreachableReason = null;
+        this.#stopSessions();
         await resources.stopWatching();
         resources.clear();
+        if (this.contexts.length > 0) app.navigate("dashboard");
       }
     } else if (activeSurvives && reason === "file-change" && app.connecting === null) {
       // A switch in flight will load the resources itself.
@@ -394,6 +398,7 @@ class ClustersStore {
       settings.identityColors.value,
     );
     settings.identityColors.value = this.identityColors;
+    openedContexts.seed(contexts);
 
     app.repointed(moved);
     for (const name of moved) {
@@ -436,11 +441,29 @@ class ClustersStore {
       return moved.includes(connecting) ? { name: connecting, told: false, done: this.#switchTo(connecting, true) } : null;
     }
     if (!activeMoved) return null;
+    this.#open(active);
     // Ends a retry or a Cancel's return still running for the old server.
     this.#switchEpoch++;
     app.resetForClusterSwitch(this.contextNamespace(active), true);
     this.#stopSessions();
     return { name: active, told: true, done: this.retry() };
+  }
+
+  /** `name` is the active cluster from now on, and one that was opened. */
+  #open(name: string): void {
+    app.activeCluster = name;
+    const context = this.contexts.find((c) => c.name === name);
+    if (context) openedContexts.record(context);
+  }
+
+  /**
+   * The context to connect to when the user has picked none: the kubeconfig's
+   * current one, else the first that was opened before. Null for none of these:
+   * connecting runs the context's exec plugin and sends its credentials, so one
+   * never opened waits for the user to open it.
+   */
+  firstContext(): string | null {
+    return (this.contexts.find((c) => c.is_active) ?? this.contexts.find((c) => openedContexts.has(c)))?.name ?? null;
   }
 
   /** Forward and log sessions target pods of the cluster left. */
@@ -511,7 +534,7 @@ class ClustersStore {
     // Drops what the target loaded and the loads still running for it.
     if (origin.cleared) resources.clear();
     if (app.activeCluster !== from) {
-      app.activeCluster = from;
+      this.#open(from);
       void dynamic.discover(from);
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === from }));
       // Its state as it was, until its reload says otherwise (#712).
@@ -556,7 +579,7 @@ class ClustersStore {
     const stay = app.activeCluster !== origin.cluster ? app.activeCluster : origin.written;
     if (stay === null) return;
     if (app.activeCluster !== stay) {
-      app.activeCluster = stay;
+      this.#open(stay);
       void dynamic.discover(stay);
       app.resetForClusterSwitch(this.contextNamespace(stay));
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === stay }));
@@ -574,7 +597,7 @@ class ClustersStore {
 
   /** The app's first connect: the kubeconfig's current context, already in use. */
   async connectFirst(name: string): Promise<void> {
-    app.activeCluster = name;
+    this.#open(name);
     app.openNamespaces(this.contextNamespace(name));
     await this.retry();
   }

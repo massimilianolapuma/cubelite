@@ -277,6 +277,7 @@
 								{#each clusters.contexts as ctx, i (ctx.name)}
 									{@const look =
 										healthLook[ctx.name === app.activeCluster ? clusters.connectionState : health.for(ctx.name).state]}
+									{@const word = health.watches(ctx) ? look.word : 'Not opened yet'}
 									<!-- The row carries its own cluster's tint (Tonal §4.1), whichever cluster is active. -->
 									<Command.Item
 										value={ctx.name}
@@ -301,7 +302,7 @@
 										     that needs attention is written out. -->
 										<span class="flex shrink-0 items-center gap-1.5 {look.tone}" data-testid="cluster-health">
 											<StatusGlyph state={look.glyph} />
-											<span class={look.glyph === 'ok' ? 'sr-only' : 'type-body-sm text-text-muted'}>{look.word}</span>
+											<span class={look.glyph === 'ok' ? 'sr-only' : 'type-body-sm text-text-muted'}>{word}</span>
 										</span>
 										{#if i < 5}
 											<Kbd label="{modLabel}{i + 1}" />

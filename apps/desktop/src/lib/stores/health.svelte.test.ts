@@ -19,8 +19,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 import { probeCluster } from "#lib/tauri.ts";
 import { health } from "./health.svelte";
+import { flushSync } from "svelte";
 import { app } from "./app.svelte";
 import { clusters } from "./clusters.svelte";
+import { openedContexts } from "./opened-contexts.svelte";
 import { settings } from "./settings.svelte";
 import { installLocalStorageMock } from "./storage-mock";
 
@@ -34,6 +36,77 @@ beforeEach(() => {
     { name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true },
     { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
   ];
+  // Both opened before: what the probe says of them is what these tests are about.
+  for (const c of clusters.contexts) openedContexts.record(c);
+  app.activeCluster = null;
+  app.connecting = null;
+  clusters.connectionState = "unknown";
+});
+
+describe("which contexts are probed", () => {
+  const up = (context: string) => ({
+    context,
+    reachable: true,
+    version: "v1.30.2",
+    node_count: 1,
+    pod_count: 1,
+    issue_pod_count: 0,
+    capacity: null,
+    error: null,
+  });
+  /** A context of a file dropped in ~/.kube, never opened. */
+  const dropped = { name: "dropped", cluster_server: "https://dropped:6443", namespace: "default", is_active: false };
+  const probed = () => vi.mocked(probeCluster).mock.calls.map(([, name]) => name);
+
+  beforeEach(() => {
+    vi.mocked(probeCluster).mockImplementation(async (_kc, context) => up(context));
+    clusters.contexts = [...clusters.contexts, dropped];
+  });
+
+  it("the opened ones, not one never opened: it stays unknown", async () => {
+    await health.probeAll();
+    expect(probed()).toEqual(["prod", "staging"]);
+    expect(health.for("dropped").state).toBe("unknown");
+    expect(clusters.contexts.map((c) => health.watches(c))).toEqual([true, true, false]);
+    expect(settings.lastSeen.value.dropped).toBeUndefined();
+  });
+
+  it("one named like an object's own member is unknown as any other", () => {
+    expect(health.for("constructor")).toMatchObject({ state: "unknown", version: null, lastSeen: null });
+  });
+
+  it("the active one, whether recorded or not", async () => {
+    app.activeCluster = "dropped";
+    await health.probeAll();
+    expect(probed()).toContain("dropped");
+    expect(health.watches(dropped)).toBe(true);
+  });
+
+  it("not one opened by the same name on another server", async () => {
+    clusters.contexts = [{ ...clusters.contexts[1], cluster_server: "https://elsewhere:6443" }];
+    await health.probeAll();
+    expect(probed()).toEqual([]);
+  });
+
+  it("one just opened is probed once it is connected, not a minute later", async () => {
+    health.start();
+    await vi.waitFor(() => expect(health.for("prod").version).toBe("v1.30.2"));
+    vi.mocked(probeCluster).mockClear();
+    app.activeCluster = "dropped";
+    app.connecting = "dropped";
+    flushSync();
+    expect(probed()).toEqual([]);
+    app.connecting = null;
+    clusters.connectionState = "connected";
+    await vi.waitFor(() => expect(health.for("dropped").version).toBe("v1.30.2"));
+    expect(probed()).toEqual(["dropped"]);
+    expect(health.for("prod").version).toBe("v1.30.2");
+    // Known by now: going back to it asks nothing.
+    app.activeCluster = "prod";
+    flushSync();
+    expect(probed()).toEqual(["dropped"]);
+    health.stop();
+  });
 });
 
 describe("health.probeAll", () => {
@@ -145,7 +218,7 @@ describe("health.probeAll", () => {
       error: "timeout",
     });
     clusters.contexts = [
-      { name: "staging", cluster_server: null, namespace: "default", is_active: false },
+      { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
     ];
 
     await health.probeAll();

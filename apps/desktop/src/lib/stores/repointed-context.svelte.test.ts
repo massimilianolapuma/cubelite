@@ -49,6 +49,7 @@ import { logPanel } from "./logPanel.svelte";
 import { mutations, SCALE_DEBOUNCE_MS } from "./mutations.svelte";
 import { namespaceAccess } from "./namespace-access.svelte";
 import { namespaceMemory } from "./namespace-memory.svelte";
+import { openedContexts } from "./opened-contexts.svelte";
 import { portforward } from "./portforward.svelte";
 import { resourceEditor } from "./resourceEditor.svelte";
 import { resources } from "./resources.svelte";
@@ -516,5 +517,72 @@ describe("a port forward still starting", () => {
     expect(await answered()).toBe(true);
     expect(portforward.sessions).toHaveLength(2);
     expect(tauri.stopPortForward).not.toHaveBeenCalled();
+  });
+});
+
+describe("which contexts count as opened", () => {
+  const opened = (name: string) => openedContexts.has(clusters.contexts.find((c) => c.name === name)!);
+  beforeEach(() => openedContexts.reset());
+
+  it("one the user switches to, from the moment it becomes active", async () => {
+    vi.mocked(tauri.setContext).mockResolvedValueOnce(undefined);
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("lab");
+    expect(opened("lab")).toBe(false);
+    await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+    expect(opened("lab")).toBe(true);
+    await clusters.cancelSwitch();
+  });
+
+  it("the one the app starts on", async () => {
+    await clusters.connectFirst("default");
+    expect([opened("default"), opened("lab")]).toEqual([true, false]);
+  });
+
+  it("the active one, on the server a reload gives it", async () => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await clusters.reloadKubeconfig("file-change");
+    expect(opened("default")).toBe(true);
+  });
+
+  it("not one whose context could not be written", async () => {
+    vi.mocked(tauri.setContext).mockRejectedValueOnce(new Error("read-only file"));
+    await clusters.switchCluster("lab");
+    expect(opened("lab")).toBe(false);
+  });
+});
+
+describe("a kubeconfig that says no current context", () => {
+  const lab2: File = { source: "/x/new.yaml", server: "https://new:6443" };
+  beforeEach(() => openedContexts.reset());
+
+  it("starts on one that was opened before, else on none", () => {
+    clusters.contexts = [
+      { name: "new", cluster_server: "https://new:6443", namespace: "default", is_active: false },
+      { name: "lab", cluster_server: LAB, namespace: "default", is_active: false },
+    ];
+    expect(clusters.firstContext()).toBeNull();
+    openedContexts.record(clusters.contexts[1]);
+    expect(clusters.firstContext()).toBe("lab");
+    clusters.contexts = clusters.contexts.map((c) => ({ ...c, is_active: c.name === "new" }));
+    expect(clusters.firstContext()).toBe("new");
+  });
+
+  it("when the active one goes, nothing never opened is connected to: All Clusters is shown", async () => {
+    await portforward.start("default", "db-0", 0, 5432);
+    app.view = "pods";
+    specs[BOTH] = { new: lab2 };
+    sent = [];
+    await clusters.reloadKubeconfig("file-change");
+    expect(sent).toEqual([]);
+    expect([app.activeCluster, app.view, nodes()]).toEqual([null, "dashboard", []]);
+    expect(portforward.sessions).toEqual([]);
+  });
+
+  it("when the active one goes, the app moves to one that was opened", async () => {
+    openedContexts.record({ name: "lab", cluster_server: LAB });
+    specs[BOTH] = { new: lab2, lab };
+    await clusters.reloadKubeconfig("file-change");
+    expect([app.activeCluster, nodes()]).toEqual(["lab", [LAB]]);
   });
 });

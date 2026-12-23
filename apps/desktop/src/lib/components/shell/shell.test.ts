@@ -38,6 +38,7 @@ import ClusterRail from "./ClusterRail.svelte";
 import Sidebar from "./Sidebar.svelte";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
+import { openedContexts } from "#lib/stores/opened-contexts.svelte.ts";
 import { health } from "#lib/stores/health.svelte.ts";
 import { lists } from "#lib/stores/lists.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
@@ -82,6 +83,8 @@ beforeEach(() => {
     { name: "prod-aks", cluster_server: "https://prod.azmk8s.io:443", namespace: "default", is_active: true },
     { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
   ];
+  // Opened before, so its health is checked and shown.
+  openedContexts.record(clusters.contexts[1]);
   clusters.identityColors = { "prod-aks": "blue", staging: "magenta" };
   clusters.connectionState = "connected";
   resources.pods = [];
@@ -547,6 +550,16 @@ describe("ClusterRail", () => {
     render(ClusterRail);
     expect(screen.getByRole("button", { name: "prod-aks, connected" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "staging, not connected" })).toBeInTheDocument();
+  });
+
+  it("says of a context never opened that it is not checked until it is, in the name and the tooltip", () => {
+    openedContexts.reset();
+    render(ClusterRail);
+    const staging = screen.getByRole("button", { name: "staging, not checked until you open it" });
+    expect(staging.title).toMatch(/^staging · Not checked until you open it/);
+    expect(staging.querySelector("[data-glyph]")).toHaveAttribute("data-glyph", "unknown");
+    // The active one is checked, recorded or not.
+    expect(screen.getByRole("button", { name: "prod-aks, connected" }).title).not.toContain("Not checked");
   });
 
   it("gives every avatar its own cluster's tint and marks the active one", () => {

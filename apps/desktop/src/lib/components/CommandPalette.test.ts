@@ -43,6 +43,7 @@ import CommandPalette from "./CommandPalette.svelte";
 import DeletePodDialog from "./DeletePodDialog.svelte";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
+import { openedContexts } from "#lib/stores/opened-contexts.svelte.ts";
 import { health } from "#lib/stores/health.svelte.ts";
 import { logPanel } from "#lib/stores/logPanel.svelte.ts";
 import { elastic } from "#lib/stores/elastic.svelte.ts";
@@ -92,6 +93,8 @@ beforeEach(() => {
     { name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true },
     { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
   ];
+  // Opened before, so its health is checked and shown.
+  openedContexts.record(clusters.contexts[1]);
   clusters.identityColors = { prod: "blue", staging: "magenta" };
   clusters.connectionState = "connected";
 });
@@ -207,6 +210,15 @@ describe("cluster rows (Tonal §8.6)", () => {
     await flush();
     expect(prod).toHaveTextContent("Not connected");
     expect(prod.querySelector("[data-glyph]")).toHaveAttribute("data-glyph", "unknown");
+  });
+
+  it("says of a cluster never opened that it was not", async () => {
+    openedContexts.reset();
+    render(CommandPalette);
+    await flush();
+    expect(clusterRow("staging")).toHaveTextContent("Not opened yet");
+    expect(clusterRow("staging")!.querySelector("[data-glyph]")).toHaveAttribute("data-glyph", "unknown");
+    expect(clusterRow("prod")).not.toHaveTextContent("Not opened yet");
   });
 
   it("writes the health word out only when a cluster is not connected; connected keeps it for screen readers", async () => {

@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The deployments of all namespaces come in one request instead of one per namespace, so they are there sooner on a cluster with many namespaces (#704). When the cluster refuses that request, the namespaces are asked one by one, as before.
+- Only the clusters you have opened are checked in the background. CubeLite used to ask every context of your kubeconfig for its health each minute, which runs the context's credential plugin and sends its credentials, also for a file just dropped in ~/.kube. It now asks the active context and those you have opened before, told apart by name and server. One never opened says "Not checked until you open it" on the rail and in All Clusters, and "Not opened yet" in the palette; "Contexts watched" counts the checked ones. Opening it once is enough, also after a restart. After the update, the contexts that had answered before go on being checked. When the kubeconfig names no current context, or the active one is gone from it, CubeLite moves to one you have opened before, or shows All Clusters; it used to connect to the first in the list.
 
 ### Fixed
 

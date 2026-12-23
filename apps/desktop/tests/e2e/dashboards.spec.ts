@@ -1,6 +1,6 @@
 import { type Locator, type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
-import { FIXTURES, tauriMockScript } from "./tauri-mock";
+import { FIXTURES, stagingOpened, tauriMockScript } from "./tauri-mock";
 
 // Long text on the dashboards stays in its box (Tonal §8.4, §9.2 "Long names").
 
@@ -59,6 +59,7 @@ test("a long warning message on the Overview does not widen the page", async ({ 
 
 test("an unreachable cluster's long reason stays inside its card on All Clusters", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 600 });
+  await page.addInitScript(stagingOpened);
   await boot(page, {
     probes: {
       staging: { reachable: false, version: null, node_count: null, pod_count: null, issue_pod_count: null, capacity: null, error: LONG_REASON },

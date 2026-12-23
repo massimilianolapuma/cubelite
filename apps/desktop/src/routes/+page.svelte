@@ -92,8 +92,7 @@
 				unKubeconfigChanged = await listen(KUBECONFIG_CHANGED, () => {
 					void clusters.reloadKubeconfig('file-change');
 				});
-				const active =
-					clusters.contexts.find((c) => c.is_active)?.name ?? clusters.contexts[0]?.name ?? null;
+				const active = clusters.firstContext();
 				app.activeCluster = active;
 				if (active) {
 					app.view = 'overview';

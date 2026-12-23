@@ -34,7 +34,6 @@ export interface DashboardTotals {
   online: number;
   pods: number;
   warnings: number;
-  watched: number;
 }
 
 /**
@@ -78,6 +77,5 @@ export function dashboardTotals(snapshots: ClusterSnapshot[]): DashboardTotals {
     online: online.length,
     pods: online.reduce((sum, s) => sum + (s.pods ?? 0), 0),
     warnings: online.reduce((sum, s) => sum + (s.warnings ?? 0), 0),
-    watched: snapshots.length,
   };
 }
