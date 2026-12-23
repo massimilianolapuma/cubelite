@@ -7,7 +7,7 @@ use tauri::Manager;
 
 use clipboard::{ClearAtExit, ClipboardState, EXIT_WAIT};
 use commands::cluster_access::{
-    cluster_settings, make_cluster_read_only, make_cluster_writable, run_ticker,
+    cluster_settings, create_config_dir, make_cluster_read_only, make_cluster_writable, run_ticker,
     set_cluster_access_preferences, set_cluster_environment, set_environment_variants,
     ClusterAccessState,
 };
@@ -59,7 +59,7 @@ fn cluster_access_state(config_dir: tauri::Result<std::path::PathBuf>) -> Cluste
             return ClusterAccessState::in_memory();
         }
     };
-    if let Err(e) = std::fs::create_dir_all(&dir) {
+    if let Err(e) = create_config_dir(&dir) {
         eprintln!(
             "cluster settings: cannot create {} ({e}); kept in memory",
             dir.display()
