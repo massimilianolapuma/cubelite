@@ -444,9 +444,17 @@ class ResourcesStore {
     return counts;
   }
 
-  /** The pods of all namespaces, as the last load of all counted them; null when none did. */
+  /**
+   * The pods of all namespaces: the sum of `podCountsByNamespace` over the
+   * namespaces of the cluster, and the selected ones where they cannot be listed.
+   * Null when one of them was not counted, or all never were.
+   */
   get allPodCount(): number | null {
-    return this.#allNsPodCounts === null ? null : Object.values(this.#allNsPodCounts).reduce((sum, n) => sum + n, 0);
+    if (this.#allNsPodCounts === null) return null;
+    const counts = this.podCountsByNamespace;
+    const listed = this.namespaces.map((ns) => ns.name);
+    const names = listed.length > 0 ? listed : [...new Set([...Object.keys(counts), ...(app.namespaces ?? [])])];
+    return names.reduce<number | null>((sum, name) => (sum === null || !(name in counts) ? null : sum + counts[name]), 0);
   }
 
   /**

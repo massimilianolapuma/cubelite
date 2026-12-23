@@ -164,6 +164,39 @@ describe("podCountsByNamespace", () => {
     expect(resources.podCountsByNamespace["constructor"]).toBeUndefined();
   });
 
+  it("the count of all is the sum of the namespaces listed, the live ones too (#704)", async () => {
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("c", "kube-system")]));
+    await resources.load();
+    app.namespaces = ["default"];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped(["a", "b", "c", "d", "e"].map((n) => pod(n, "default"))));
+    await resources.load();
+    expect(resources.allPodCount).toBe(6);
+    // One that left the cluster is in no row: nor in the sum.
+    vi.mocked(listNamespaces).mockResolvedValue(namespaces.filter((ns) => ns.name !== "kube-system"));
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")]));
+    await resources.load();
+    expect(resources.allPodCount).toBe(1);
+    // One that nobody counted: no sum, it would be short of its pods.
+    vi.mocked(listNamespaces).mockResolvedValue([...namespaces, { name: "fresh", phase: "Active" }]);
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")]));
+    await resources.load();
+    expect(resources.allPodCount).toBeNull();
+    // Selected, it is counted.
+    app.namespaces = ["fresh"];
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("x", "fresh")]));
+    await resources.load();
+    expect(resources.allPodCount).toBe(3);
+  });
+
+  it("without the namespace list, no count of all while a selected one is not counted (#704)", async () => {
+    vi.mocked(listNamespaces).mockRejectedValue("namespaces is forbidden");
+    vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default")]));
+    await resources.load();
+    expect(resources.allPodCount).toBe(1);
+    app.namespaces = ["typed"];
+    expect(resources.allPodCount).toBeNull();
+  });
+
   it("the count of all is the one of the last look at all (#704)", async () => {
     expect(resources.allPodCount).toBeNull();
     vi.mocked(listPods).mockResolvedValueOnce(scoped([pod("a", "default"), pod("c", "kube-system")]));
