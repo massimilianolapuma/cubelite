@@ -86,10 +86,10 @@ declare global {
     __forwardStops?: string[];
     /**
      * Test hook: contexts the kubeconfig makes another server from now on: its
-     * address and its pods. The app hears of it on the next `kubeconfig-changed`
+     * address, its pods and the file it is in, when that is another one. The app hears of it on the next `kubeconfig-changed`
      * or change of the list.
      */
-    __repointed?: Record<string, { server: string; pods: { name: string; namespace: string }[] }>;
+    __repointed?: Record<string, { server: string; source?: string; pods: { name: string; namespace: string }[] }>;
   }
 }
 
@@ -960,7 +960,9 @@ export const FIXTURES = {
  * checked. A context never opened is not (tests/e2e/opened-contexts.spec.ts).
  */
 export const stagingOpened = (): void => {
-  window.localStorage.setItem("cubelite.openedContexts", JSON.stringify([{ name: "staging", server: "https://staging:6443" }]));
+  window.localStorage.setItem("cubelite.openedContexts", JSON.stringify([
+    { name: "staging", server: "https://staging:6443", source: "/home/test/.kube/team.yaml" },
+  ]));
 };
 
 export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): string {
@@ -1432,7 +1434,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
             : fixtures.contexts
         ).map((c) => {
           const other = window.__repointed?.[c.name];
-          return other ? { ...c, cluster_server: other.server } : c;
+          return other ? { ...c, cluster_server: other.server, source: other.source ?? c.source } : c;
         });
       case "get_current_context": return "prod-aks";
       case "set_context": {

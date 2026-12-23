@@ -4,14 +4,14 @@
 // src/lib/stores/repointed-context.svelte.test.ts.
 import { type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
-import { tauriMockScript } from "./tauri-mock";
+import { FIXTURES, tauriMockScript } from "./tauri-mock";
 
 const MOVED =
   "prod-aks changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped";
 
-async function boot(page: Page) {
+async function boot(page: Page, overrides: Partial<typeof FIXTURES> = {}) {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.addInitScript(tauriMockScript());
+  await page.addInitScript(tauriMockScript(overrides));
   await page.addInitScript(() => {
     window.localStorage.setItem("cubelite.onboardingSeen", "true");
   });
@@ -61,4 +61,31 @@ test("a file added in Preferences that wins the context: the lists behind show t
   await page.keyboard.press("Escape");
   await expect(page.getByText("lab-0", { exact: true })).toBeVisible();
   await expect(page.getByText("api-0", { exact: true })).toHaveCount(0);
+});
+
+test("a file found in ~/.kube takes the context: it is closed, and opens on a click", async ({ page }) => {
+  // Default resolution: ~/.kube/config and what is beside it. The user listed none of it.
+  await boot(page, { kubeconfig: { ...FIXTURES.kubeconfig, origin: "default" } });
+  await page.getByText("api-0", { exact: true }).click();
+  await page.evaluate(() => {
+    window.__repointed = {
+      "prod-aks": { server: "https://lab:6443", source: "/home/test/.kube/dropped.yaml", pods: [{ name: "lab-0", namespace: "default" }] },
+    };
+    window.__probed = [];
+  });
+  await page.evaluate(() => window.__emitTauriEvent?.("kubeconfig-changed", { paths: ["/home/test/.kube/dropped.yaml"] }));
+  await expect(
+    page.getByText(
+      "prod-aks now comes from another kubeconfig file, /home/test/.kube/dropped.yaml. It was closed, with its port forwards and logs: open it to use it.",
+    ),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "All Clusters" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "api-0" })).toHaveCount(0);
+  const card = page.getByRole("button", { name: "prod-aks, Unknown, not checked until you open it" });
+  await expect(card).toBeVisible();
+  expect(await page.evaluate(() => window.__probed)).toEqual([]);
+
+  await card.click();
+  await page.getByRole("complementary").getByText("Pods", { exact: true }).click();
+  await expect(page.getByText("lab-0", { exact: true })).toBeVisible();
 });

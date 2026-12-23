@@ -586,6 +586,7 @@ describe("ClusterRail", () => {
       ...c,
       source: c.name === "staging" ? "/home/u/.kube/team.yaml" : "/home/u/.kube/config",
     }));
+    openedContexts.record(clusters.contexts[1]);
     const { unmount } = render(ClusterRail);
     expect(screen.getByTitle("staging")).toBeInTheDocument();
     unmount();

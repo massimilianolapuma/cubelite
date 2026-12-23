@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installLocalStorageMock } from "./storage-mock";
 
-// Which clusters the user has opened, by context name and server: only those
-// are probed in the background.
+// Which clusters the user has opened, by context name, server and kubeconfig
+// file: only those are probed in the background.
 
 const KEY = "cubelite.openedContexts";
-const PROD = { name: "prod", cluster_server: "https://prod:6443" };
-const LAB = { name: "lab", cluster_server: "https://lab:6443" };
+const PROD = { name: "prod", cluster_server: "https://prod:6443", source: "/k/config" };
+const LAB = { name: "lab", cluster_server: "https://lab:6443", source: "/k/lab.yaml" };
 
 /** The store as a new start of the app reads it. */
 async function start(saved: Record<string, unknown> = {}) {
@@ -34,7 +34,7 @@ describe("opened contexts", () => {
     opened.seed([PROD, LAB]);
     opened.record(LAB);
     opened.record(LAB);
-    expect(stored()).toEqual([{ name: "lab", server: "https://lab:6443" }]);
+    expect(stored()).toEqual([{ name: "lab", server: "https://lab:6443", source: "/k/lab.yaml" }]);
     const again = await start({ [KEY]: stored() });
     again.opened.seed([PROD, LAB]);
     expect([again.opened.has(PROD), again.opened.has(LAB)]).toEqual([false, true]);
@@ -47,6 +47,17 @@ describe("opened contexts", () => {
     expect(opened.has(moved)).toBe(false);
     opened.record(moved);
     expect([opened.has(LAB), opened.has(moved)]).toEqual([true, true]);
+  });
+
+  it("the same name and server from another file is another context: its credentials are that file's", async () => {
+    const { opened, settings } = await start({ "cubelite.lastSeen": { lab: "2026-12-01T00:00:00Z" } });
+    const dropped = { ...LAB, source: "/k/dropped.yaml" };
+    opened.record(LAB);
+    expect(opened.has(dropped)).toBe(false);
+    opened.record(dropped);
+    expect([opened.has(LAB), opened.has(dropped)]).toEqual([true, true]);
+    // The server is the one that was seen.
+    expect(settings.lastSeen.value.lab).toBe("2026-12-01T00:00:00Z");
   });
 
   it("when a name is opened on another server, when the old one was last seen is not said of it", async () => {
@@ -70,7 +81,7 @@ describe("opened contexts", () => {
       const { opened } = await start(lastSeen);
       opened.seed([PROD, LAB, { name: "bare", cluster_server: null }]);
       expect([opened.has(PROD), opened.has(LAB)]).toEqual([true, false]);
-      expect(stored()).toEqual([{ name: "prod", server: "https://prod:6443" }]);
+      expect(stored()).toEqual([{ name: "prod", server: "https://prod:6443", source: "/k/config" }]);
     });
 
     it("waits for a kubeconfig with contexts, and happens once", async () => {
@@ -90,7 +101,7 @@ describe("opened contexts", () => {
   });
 
   it("what cannot be read of the saved list is left out, the rest kept", async () => {
-    const { opened } = await start({ [KEY]: [{ name: "prod", server: "https://prod:6443" }, { name: "lab" }, 3, null] });
+    const { opened } = await start({ [KEY]: [{ name: "prod", server: "https://prod:6443", source: "/k/config" }, { name: "lab", server: "https://lab:6443" }, 3, null] });
     opened.seed([PROD, LAB]);
     expect([opened.has(PROD), opened.has(LAB)]).toEqual([true, false]);
   });

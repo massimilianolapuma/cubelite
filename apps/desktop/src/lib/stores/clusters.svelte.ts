@@ -79,6 +79,8 @@ interface SwitchOrigin {
   reset: boolean;
   /** A kubeconfig reload made `cluster` another server since: the return opens it anew (`session` is of the old one). */
   moved: boolean;
+  /** The kubeconfig file `cluster` came from then. */
+  source: string | null;
   /** Its connection state and reason, shown again at once on a return (#712). */
   state: ConnectionState;
   reason: string | null;
@@ -182,6 +184,7 @@ class ClustersStore {
           cleared: false,
           reset: false,
           moved: false,
+          source: this.#sourceOf(app.activeCluster),
           state: this.connectionState,
           reason: this.unreachableReason,
         };
@@ -306,14 +309,17 @@ class ClustersStore {
     // A newer reload has been taken over: this one read an older kubeconfig.
     if (seq < this.#reloaded) return true;
     this.#reloaded = seq;
+    const sources = new Map(this.contexts.map((c) => [c.name, c.source ?? null]));
     const moved = this.#takeOver(read.found, read.contexts);
-    const reopening = this.#leaveMoved(moved);
+    const reopening = this.#leaveMoved(moved, sources);
 
     // The labels of the contexts now loaded (#662); a vanished one drops out.
     await clusterSettings.load(this.contexts.map((c) => c.name));
     // A file change keeps the list, so its watch stays as it is.
     if (reason !== "file-change") await this.#restartKubeconfigWatch();
-    if (reopening !== null && reopening.told) {
+    if (reopening?.done === null) {
+      this.#tellClosed(reopening.name);
+    } else if (reopening !== null && reopening.told) {
       toasts.push(
         `${reopening.name} changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped`,
         "warn",
@@ -339,19 +345,9 @@ class ClustersStore {
           toasts.push(`Failed to switch context: ${errorMessage(e)}`, "err");
         }
       } else {
-        // Nothing to switch to by itself: a switch or a return in flight ends
-        // here, and the clusters there are can be opened from All Clusters.
-        this.#switchEpoch++;
-        this.#origin = null;
-        app.connecting = null;
-        mutations.cancelDrafts();
-        app.activeCluster = null;
-        this.connectionState = "unknown";
-        this.unreachableReason = null;
-        this.#stopSessions();
-        await resources.stopWatching();
-        resources.clear();
-        if (this.contexts.length > 0) app.navigate("dashboard");
+        // Nothing to switch to by itself: the clusters there are can be opened
+        // from All Clusters.
+        this.#close();
       }
     } else if (activeSurvives && reason === "file-change" && app.connecting === null) {
       // A switch in flight will load the resources itself.
@@ -418,10 +414,15 @@ class ClustersStore {
    * Of the contexts in `moved`, the one on screen, connected to or to come
    * back to is another cluster now, and is left as a switch leaves one: in the
    * same step as the new path, so that nothing of it can be acted on. Then it
-   * is opened again. Null when none of them is reopened here; `told` when the
-   * user had it on screen, with no switch running.
+   * is opened again, or closed when it is not to be connected to by itself
+   * (`#opensByItself`): `done` is null then. Null when none of them was open;
+   * `told` when the user had it on screen, with no switch running. `sources`:
+   * the file each context came from before.
    */
-  #leaveMoved(moved: readonly string[]): { name: string; told: boolean; done: Promise<void> } | null {
+  #leaveMoved(
+    moved: readonly string[],
+    sources: ReadonlyMap<string, string | null>,
+  ): { name: string; told: boolean; done: Promise<void> | null } | null {
     const active = app.activeCluster;
     const connecting = app.connecting;
     const origin = this.#origin;
@@ -438,9 +439,18 @@ class ClustersStore {
     }
     if (connecting !== null) {
       // The switch goes on, from the start if its target is another server.
-      return moved.includes(connecting) ? { name: connecting, told: false, done: this.#switchTo(connecting, true) } : null;
+      if (!moved.includes(connecting)) return null;
+      if (this.#opensByItself(connecting, sources.get(connecting))) {
+        return { name: connecting, told: false, done: this.#switchTo(connecting, true) };
+      }
+      this.#close();
+      return { name: connecting, told: true, done: null };
     }
     if (!activeMoved) return null;
+    if (!this.#opensByItself(active, sources.get(active))) {
+      this.#close();
+      return { name: active, told: true, done: null };
+    }
     this.#open(active);
     // Ends a retry or a Cancel's return still running for the old server.
     this.#switchEpoch++;
@@ -457,13 +467,69 @@ class ClustersStore {
   }
 
   /**
+   * The one rule for a connection the user did not ask for: at the start, or
+   * when a reload takes the active context away or makes it another. Connecting
+   * runs the exec plugin of the context's file and sends its credentials, and
+   * any file found in ~/.kube is merged by itself. So only a context that was
+   * opened before, from the same file on the same server, or one of a file the
+   * user chose: KUBECONFIG, the list in Preferences, ~/.kube/config. Any other
+   * waits for the user to open it.
+   *
+   * `openFrom`: the file the cluster open now came from. That file may give it
+   * another server, as it may give it another exec command: it is trusted.
+   */
+  #opensByItself(name: string, openFrom?: string | null): boolean {
+    const context = this.contexts.find((c) => c.name === name);
+    if (context === undefined) return false;
+    const source = context.source ?? null;
+    if (openedContexts.has(context) || source === openFrom) return true;
+    // Default resolution lists ~/.kube/config first, whether it exists or not.
+    return app.kubeconfigOrigin !== "default" || (source !== null && source === app.kubeconfigSources[0]?.path);
+  }
+
+  /**
    * The context to connect to when the user has picked none: the kubeconfig's
-   * current one, else the first that was opened before. Null for none of these:
-   * connecting runs the context's exec plugin and sends its credentials, so one
-   * never opened waits for the user to open it.
+   * current one, else the first that was opened before. Null when that takes
+   * the user (`#opensByItself`).
    */
   firstContext(): string | null {
-    return (this.contexts.find((c) => c.is_active) ?? this.contexts.find((c) => openedContexts.has(c)))?.name ?? null;
+    const current = this.contexts.find((c) => c.is_active)?.name;
+    if (current !== undefined && this.#opensByItself(current)) return current;
+    return this.contexts.find((c) => openedContexts.has(c))?.name ?? null;
+  }
+
+  #sourceOf(name: string | null): string | null {
+    return this.contexts.find((c) => c.name === name)?.source ?? null;
+  }
+
+  /**
+   * No cluster is open from now on: the one that was is left as a switch leaves
+   * one, whatever switch or return runs ends here, and All Clusters shows.
+   */
+  #close(): void {
+    this.#switchEpoch++;
+    this.#origin = null;
+    app.connecting = null;
+    mutations.cancelDrafts();
+    if (clusterSettings.pendingUnlock?.name === app.activeCluster) clusterSettings.cancelPendingUnlock();
+    app.activeCluster = null;
+    this.connectionState = "unknown";
+    this.unreachableReason = null;
+    this.#stopSessions();
+    void resources.stopWatching();
+    resources.stopAutoRefresh();
+    resources.clear();
+    app.namespaceMenuOpen = false;
+    app.resetForClusterSwitch(null, true);
+    if (this.contexts.length > 0) app.navigate("dashboard");
+  }
+
+  /** Why a cluster was closed, and what to do: its context is another file's now. */
+  #tellClosed(name: string): void {
+    toasts.push(
+      `${name} now comes from another kubeconfig file, ${this.#sourceOf(name)}. It was closed, with its port forwards and logs: open it to use it.`,
+      "warn",
+    );
   }
 
   /** Forward and log sessions target pods of the cluster left. */
@@ -529,6 +595,12 @@ class ClustersStore {
     const from = this.contexts.some((c) => c.name === origin.cluster) ? origin.cluster : null;
     if (from === null) {
       await this.#stayCancelled(origin);
+      return;
+    }
+    if (origin.moved && !this.#opensByItself(from, origin.source)) {
+      // The kubeconfig keeps the context the switch wrote: `from` is not opened.
+      this.#close();
+      this.#tellClosed(from);
       return;
     }
     // Drops what the target loaded and the loads still running for it.

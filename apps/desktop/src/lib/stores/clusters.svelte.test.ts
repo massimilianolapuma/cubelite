@@ -1084,7 +1084,7 @@ describe("reloadKubeconfig", () => {
       origin: "default",
     });
     vi.mocked(listContexts).mockResolvedValue([
-      { name: "prod", cluster_server: null, namespace: "default", is_active: true },
+      { name: "prod", cluster_server: null, namespace: "default", is_active: true, source: "/home/u/.kube/config" },
     ]);
   });
 
