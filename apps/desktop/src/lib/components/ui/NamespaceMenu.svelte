@@ -29,7 +29,8 @@
 		withNames,
 		type NamespaceRow
 	} from '#lib/namespace-menu.ts';
-	import { fits, type NamespaceSelection } from '#lib/namespace-scope.ts';
+	import { leftOutText } from '#lib/namespace-memory.ts';
+	import { fits, joined, type NamespaceSelection } from '#lib/namespace-scope.ts';
 	import { matchNamespaces, NAMESPACE_NAME_RULE, offeredNamespaces } from '#lib/namespaces.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { clusters } from '#lib/stores/clusters.svelte.ts';
@@ -87,6 +88,12 @@
 	const onCluster = $derived(new Set(listed));
 	/** Known to be gone: there is a list, and it is not in it. */
 	const gone = (name: string) => !visit.typed && listed.length > 0 && !onCluster.has(name);
+
+	/**
+	 * Remembered for this cluster and left out when it opened (#704 §5.6): said for
+	 * the rest of the session, but not of one that is back or checked again.
+	 */
+	const leftOut = $derived(app.leftOut.filter((name) => !onCluster.has(name) && !pending?.includes(name)));
 
 	const names = $derived(
 		visit.typed
@@ -297,6 +304,10 @@
 		act();
 	}
 
+	/** What the field is described by: the lines above the list, read as the menu opens, then the keys. */
+	const about = $derived(
+		[visit.typed ? id('note') : '', leftOut.length > 0 ? id('left-out') : '', id('keys')].filter((part) => part !== '').join(' ')
+	);
 	const highlighted = $derived(at === -1 ? undefined : id(`row-${active}`));
 	// Texts take the menu's width instead of giving it theirs.
 	const WIDE = 'w-0 min-w-full shrink-0';
@@ -365,7 +376,7 @@
 				aria-autocomplete="list"
 				aria-activedescendant={highlighted}
 				aria-invalid={invalid ? 'true' : undefined}
-				aria-describedby={invalid ? id('rule') : visit.typed ? `${id('note')} ${id('keys')}` : id('keys')}
+				aria-describedby={invalid ? id('rule') : about}
 				autocomplete="off"
 				autocapitalize="off"
 				spellcheck="false"
@@ -392,6 +403,12 @@
 		</div>
 		{#if visit.typed}
 			{@render line(`You are not allowed to list namespaces on ${cluster}. Type the ones you can use.`, id('note'))}
+		{/if}
+		{#if leftOut.length > 0}
+			<!-- The tooltip has every name: of many, the line says three. -->
+			<div class={WIDE} title={joined(leftOut, 'and')} data-left-out>
+				{@render line(leftOutText(leftOut), id('left-out'))}
+			</div>
 		{/if}
 		{#if invalid}
 			<p id={id('rule')} class="type-body-sm px-3 py-1 text-text {WIDE}">{NAMESPACE_NAME_RULE}</p>

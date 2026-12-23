@@ -46,7 +46,8 @@ import {
 } from "#lib/tauri.ts";
 import { errorMessage } from "#lib/errors.ts";
 import { NEEDS_NAMESPACE_LIST } from "#lib/list-state.ts";
-import { MAX_NAMESPACES, type NamespaceSelection } from "#lib/namespace-scope.ts";
+import { leftOutToast } from "#lib/namespace-memory.ts";
+import { MAX_NAMESPACES, normalize, selectionKey, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import { fallbackText, isNamespaceName } from "#lib/namespaces.ts";
 import { isRefusal } from "#lib/overview-summary.ts";
 import { isKindView } from "#lib/resource-kinds.ts";
@@ -56,6 +57,7 @@ import { app } from "./app.svelte";
 import { onScreen } from "./cluster-ref";
 import { dynamic } from "./dynamic.svelte";
 import { namespaceAccess } from "./namespace-access.svelte";
+import { namespaceMemory } from "./namespace-memory.svelte";
 import { settings } from "./settings.svelte";
 import { toasts } from "./toasts.svelte";
 
@@ -222,7 +224,8 @@ class ResourcesStore {
   #watchGen = 0;
   /** The lists are watched, or their watches are starting. */
   #watching = false;
-  #fallbackToast: number | null = null;
+  /** The toasts that say why other namespaces are shown than were asked for. */
+  #namespaceToasts: number[] = [];
   #reloadTimer: ReturnType<typeof setTimeout> | null = null;
   /** Ends the wait the first event of a burst started, however many follow. */
   #reloadDeadline: ReturnType<typeof setTimeout> | null = null;
@@ -316,6 +319,8 @@ class ResourcesStore {
       if (opening !== null && isNamespaceName(opening) && allRefused) {
         return await this.#fallBack(cluster, opening);
       }
+      const gone = this.#goneSinceRestore(cluster, nsRefused);
+      if (gone.length > 0) return await this.#leaveOut(cluster, gone);
       void this.#loadMetrics(kc, selected, cluster, current);
       // Keep the currently open extra view in sync with refresh/watch cycles.
       if (isExtraKind(app.view)) void this.loadKind(app.view);
@@ -334,21 +339,71 @@ class ResourcesStore {
   async #fallBack(cluster: string, namespace: string): Promise<boolean> {
     app.namespaces = [namespace];
     app.fellBackTo = namespace;
-    const loading = this.load();
-    // Watches a connect has already started are on all namespaces: move them.
-    if (this.#watching) void this.startWatching();
-    const answered = await loading;
+    // One may say that all namespaces are shown.
+    this.dismissNamespaceToasts();
+    const answered = await this.#reselected();
     // Not once the user has chosen, or left (a cancelled switch included).
     if (answered && app.fellBackTo === namespace && onScreen({ kubeconfig: app.kubeconfigPath, cluster })) {
-      this.#fallbackToast = toasts.push(fallbackText(cluster, namespace, this.listRefused("pods")), "warn");
+      this.#tell(fallbackText(cluster, namespace, this.listRefused("pods")));
+      // Remembered as a choice is: the next time the cluster opens on it.
+      namespaceMemory.store(cluster, [namespace]);
     }
     return answered;
   }
 
-  /** The toast of a fallback goes when what it says is over: a choice, or a switch. */
-  dismissFallbackToast(): void {
-    if (this.#fallbackToast !== null) toasts.dismiss(this.#fallbackToast);
-    this.#fallbackToast = null;
+  /**
+   * The remembered namespaces that `cluster` no longer has, asked once per
+   * restore (#704 §5.6). A refused list settles it too: nothing can be said of
+   * them. An empty one is no list: it stays to be asked, as it does while
+   * another cluster is being connected to.
+   */
+  #goneSinceRestore(cluster: string, refused: boolean): readonly string[] {
+    if (app.uncheckedRestore === null || !onScreen({ kubeconfig: app.kubeconfigPath, cluster })) return [];
+    if (refused) app.uncheckedRestore = null;
+    if (this.namespaces.length === 0) return [];
+    const there = new Set(this.namespaces.map((ns) => ns.name));
+    const gone = (app.namespaces ?? []).filter((name) => !there.has(name));
+    if (gone.length === 0) app.uncheckedRestore = null;
+    return gone;
+  }
+
+  /**
+   * Show what is left of a remembered selection without `gone`, remember that,
+   * and say so. With nothing left the cluster opens as one with nothing
+   * remembered: on all namespaces, with the fallback if it refuses them.
+   */
+  async #leaveOut(cluster: string, gone: readonly string[]): Promise<boolean> {
+    const left = normalize((app.namespaces ?? []).filter((name) => !gone.includes(name)));
+    if (left === null) app.openingNamespace = app.uncheckedRestore?.openingNamespace ?? null;
+    app.uncheckedRestore = null;
+    app.namespaces = left;
+    app.leftOut = gone;
+    namespaceMemory.leaveOut(cluster, left);
+    const answered = await this.#reselected();
+    // As they were left out here: not after a switch, nor after a choice.
+    const fellBack = left === null && app.fellBackTo !== null;
+    const shown = fellBack || app.namespaceKey === selectionKey(left);
+    if (app.leftOut === gone && shown && onScreen({ kubeconfig: app.kubeconfigPath, cluster })) {
+      this.#tell(leftOutToast(cluster, gone, fellBack ? undefined : left));
+    }
+    return answered;
+  }
+
+  /** Load the selection the app has just changed by itself, and move to it the watches a connect already started. */
+  #reselected(): Promise<boolean> {
+    const loading = this.load();
+    if (this.#watching) void this.startWatching();
+    return loading;
+  }
+
+  #tell(message: string): void {
+    this.#namespaceToasts.push(toasts.push(message, "warn"));
+  }
+
+  /** They go when what they say is over: a choice, or a switch. */
+  dismissNamespaceToasts(): void {
+    for (const id of this.#namespaceToasts) toasts.dismiss(id);
+    this.#namespaceToasts = [];
   }
 
   /**
@@ -714,7 +769,7 @@ class ResourcesStore {
     this.#loadSeq++;
     this.#extraSeq++;
     this.#overviewSeq++;
-    this.dismissFallbackToast();
+    this.dismissNamespaceToasts();
     // A reload due now would fill the lists again with what was just cleared.
     this.#cancelReload();
     this.pods = [];

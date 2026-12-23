@@ -169,8 +169,8 @@ class ClustersStore {
 
   /**
    * Switch the active cluster (rail click / palette / ⌘1–5).
-   * Shows the connecting overlay (cancellable), resets namespace +
-   * selections, fail-fast probes the cluster (short-timeout client) and
+   * Shows the connecting overlay (cancellable), opens the target's namespaces
+   * (the remembered ones, else all), resets selections, fail-fast probes the cluster (short-timeout client) and
    * lands connected or unreachable. Calling it again while a switch is in
    * flight preempts the previous one.
    */
@@ -460,7 +460,7 @@ class ClustersStore {
   /** The app's first connect: the kubeconfig's current context, already in use. */
   async connectFirst(name: string): Promise<void> {
     app.activeCluster = name;
-    app.openingNamespace = this.contextNamespace(name);
+    app.openNamespaces(this.contextNamespace(name));
     await this.retry();
   }
 

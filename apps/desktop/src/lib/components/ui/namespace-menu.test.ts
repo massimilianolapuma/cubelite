@@ -22,7 +22,10 @@ import { closeMenus } from "#lib/escape-key.ts";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
 import { namespaceAccess } from "#lib/stores/namespace-access.svelte.ts";
+import { namespaceMemory } from "#lib/stores/namespace-memory.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
+import { installLocalStorageMock } from "#lib/stores/storage-mock.ts";
+import { toasts } from "#lib/stores/toasts.svelte.ts";
 import NamespaceDropdown from "./NamespaceDropdown.svelte";
 
 // The namespace menu (#704): what it lists, what the keys and the two click
@@ -35,6 +38,9 @@ const named = (names: string[]) => names.map((name) => ({ name, phase: "Active" 
 const pod = (namespace: string, name: string) => ({ namespace, name, phase: "Running", labels: {} }) as unknown as PodInfo;
 
 beforeEach(() => {
+  installLocalStorageMock();
+  namespaceMemory.turnOff();
+  app.leftOut = [];
   resources.clear();
   namespaceAccess.reset();
   app.kubeconfigPath = "/kc";
@@ -528,6 +534,105 @@ describe("a change applies once, when the menu closes", () => {
     } finally {
       vi.mocked(listPods).mockImplementation(ok);
     }
+  });
+});
+
+describe("remembering (#704)", () => {
+  it("a change is remembered once, on the cluster of the menu; looking is not one", async () => {
+    app.rememberNamespaces(true);
+    namespaceMemory.forgetAll();
+    const store = vi.spyOn(namespaceMemory, "store");
+    await open(["shop-api"]);
+    store.mockClear();
+    namespaceMemory.forgetAll();
+    await press("Escape");
+    await closed();
+    expect(store).not.toHaveBeenCalled();
+    await fireEvent.click(chip());
+    await fireEvent.click(box("payments"));
+    await fireEvent.click(box("default"));
+    expect(store).not.toHaveBeenCalled();
+    await press("Escape");
+    await closed();
+    expect(store.mock.calls).toEqual([["prod", ["default", "payments", "shop-api"]]]);
+    store.mockRestore();
+  });
+
+  it.each<[string, () => unknown]>([
+    ["is done", () => (app.activeCluster = "other")],
+    ["has started", () => (app.connecting = "other")],
+  ])("a change dropped because a switch %s is remembered nowhere", async (_when, change) => {
+    await open(["shop-api"]);
+    namespaceMemory.turnOn();
+    await fireEvent.click(box("payments"));
+    change();
+    await closed();
+    expect(namespaceMemory.count).toBe(0);
+  });
+});
+
+describe("the remembered namespaces that are gone (#704)", () => {
+  const line = () => document.querySelector("[data-left-out]");
+
+  it("one line says which, above the list, and the field is described by it", async () => {
+    app.leftOut = ["shop-old"];
+    await open(["shop-api"]);
+    expect(line()).toHaveTextContent("shop-old is no longer on this cluster, so it was left out.");
+    expect(line()!.querySelector('svg[data-glyph="warn"]')).not.toBeNull();
+    expect(line()!.compareDocumentPosition(screen.getByRole("listbox")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The focus goes to the field: what it says is read there, before the keys.
+    expect(field()).toHaveAccessibleDescription(
+      "shop-old is no longer on this cluster, so it was left out. Enter shows only the highlighted namespace, Space adds or removes it.",
+    );
+    // Not a row.
+    expect(rows()).not.toContainEqual(expect.stringContaining("shop-old"));
+    expect(highlighted()).toBe("shop-api");
+  });
+
+  it("a choice takes the toast of the restore away; the line stays", async () => {
+    namespaceMemory.turnOn();
+    namespaceMemory.store("prod", ["shop-api", "shop-old"]);
+    app.openNamespaces("default");
+    await resources.load();
+    const told = () => toasts.items.filter((t) => t.message.startsWith("shop-old is no longer on prod"));
+    expect(told()).toHaveLength(1);
+    render(NamespaceDropdown);
+    await fireEvent.click(chip());
+    await screen.findByRole("combobox");
+    await fireEvent.click(box("payments"));
+    expect(told()).toHaveLength(1);
+    await press("Escape");
+    await closed();
+    expect(told()).toHaveLength(0);
+    expect(app.leftOut).toEqual(["shop-old"]);
+  });
+
+  it("stays after a choice and at the next visit", async () => {
+    app.leftOut = ["shop-old"];
+    await open(["shop-api"]);
+    await fireEvent.click(box("payments"));
+    expect(line()).toBeInTheDocument();
+    await press("Escape");
+    await closed();
+    await fireEvent.click(chip());
+    expect(line()).toHaveTextContent("shop-old");
+  });
+
+  it("of many it names three, and has them all in its tooltip", async () => {
+    app.leftOut = Array.from({ length: 30 }, (_, i) => `old-${i + 10}`);
+    await open();
+    expect(line()).toHaveTextContent("old-10, old-11, old-12 and 27 more are no longer on this cluster, so they were left out.");
+    expect(line()!.closest("[title]")).toHaveAttribute("title", expect.stringContaining("old-38 and old-39"));
+  });
+
+  it("does not say it of one that is back, or that the user has checked again", async () => {
+    app.leftOut = ["shop-new", "shop-old"];
+    await open(["shop-old"]);
+    expect(line()).toHaveTextContent("shop-new is no longer on this cluster");
+    resources.namespaces = named([...NAMES, "shop-new"]);
+    flushSync();
+    expect(line()).toBeNull();
+    expect(field()).toHaveAccessibleDescription(/^Enter shows only/);
   });
 });
 

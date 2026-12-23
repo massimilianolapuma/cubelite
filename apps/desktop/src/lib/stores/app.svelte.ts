@@ -4,6 +4,7 @@
 
 import { untrack } from "svelte";
 import { lists, type ListsSession } from "./lists.svelte";
+import { namespaceMemory } from "./namespace-memory.svelte";
 import { GENERIC_VIEWS, isCustomView, type CustomView } from "#lib/resource-kinds.ts";
 import { fits, normalize, selectionKey, single, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import type { DeploymentInfo, KubeconfigOrigin, KubeconfigSource, PodInfo } from "#lib/tauri.ts";
@@ -78,6 +79,8 @@ export interface ClusterSession {
   view: View;
   namespaces: NamespaceSelection;
   openingNamespace: string | null;
+  uncheckedRestore: { openingNamespace: string | null } | null;
+  leftOut: readonly string[];
   fellBackTo: string | null;
   selectedPod: PodInfo | null;
   selectedDeployment: DeploymentInfo | null;
@@ -125,6 +128,15 @@ class AppState {
   openingNamespace: string | null = null;
   /** The namespace the app fell back to and still shows; null when it did not, or the user has chosen since. */
   fellBackTo = $state<string | null>(null);
+  /**
+   * The namespaces shown are remembered ones, and the cluster has not said yet
+   * which of them it still has (#704 §5.6): asked once per restore, until its
+   * namespace list is read or refused, or the user chooses. `openingNamespace`
+   * is what that one is again if none is left. Null when there is nothing to check.
+   */
+  uncheckedRestore: { openingNamespace: string | null } | null = null;
+  /** The remembered namespaces that were left out because the cluster no longer has them, for the menu. */
+  leftOut = $state.raw<readonly string[]>([]);
   /** The top bar's namespace menu is open. */
   namespaceMenuOpen = $state(false);
   /** Lists show namespace groups: the preference is on and more than one namespace can show (#547). */
@@ -239,15 +251,47 @@ class AppState {
   deploymentFilter = $state("");
 
   /**
-   * The user's choice of namespaces, or of all (null): nothing replaces it
-   * (#764). False, and nothing changed, for more than `MAX_NAMESPACES`.
+   * The user's choice of namespaces, or of all (null), made on `cluster`:
+   * nothing replaces it (#764), and it is what is remembered there. False, and
+   * nothing changed, for more than `MAX_NAMESPACES`, or for another cluster.
    */
-  selectNamespaces(namespaces: readonly string[] | null): boolean {
-    if (!fits(normalize(namespaces))) return false;
-    this.namespaces = namespaces;
+  selectNamespaces(namespaces: readonly string[] | null, cluster: string | null = this.activeCluster): boolean {
+    const chosen = normalize(namespaces);
+    if (!fits(chosen) || cluster !== this.activeCluster) return false;
+    this.namespaces = chosen;
     this.openingNamespace = null;
+    this.uncheckedRestore = null;
     this.fellBackTo = null;
+    if (cluster !== null) namespaceMemory.store(cluster, chosen);
     return true;
+  }
+
+  /**
+   * The active cluster opens, before its first load: on the namespaces
+   * remembered for it (#704), else on all, where `contextNamespace` is the way
+   * out if it refuses them (#764). What is remembered was the user's choice,
+   * all namespaces too: no fallback replaces it.
+   */
+  openNamespaces(contextNamespace: string | null): void {
+    const remembered = this.activeCluster === null ? undefined : namespaceMemory.recall(this.activeCluster);
+    this.namespaces = remembered ?? null;
+    this.openingNamespace = remembered === undefined ? contextNamespace : null;
+    this.uncheckedRestore = remembered ? { openingNamespace: contextNamespace } : null;
+    this.fellBackTo = null;
+    this.leftOut = [];
+  }
+
+  /**
+   * The preference "Remember namespaces". On, it starts from what the active
+   * cluster shows; not while that one has yet to answer where it opens: all
+   * namespaces, stored then, would keep it from ever falling back.
+   */
+  rememberNamespaces(on: boolean): void {
+    if (!on) return namespaceMemory.turnOff();
+    namespaceMemory.turnOn();
+    if (this.activeCluster !== null && this.openingNamespace === null) {
+      namespaceMemory.store(this.activeCluster, this.namespaces);
+    }
   }
 
   navigate(view: View): void {
@@ -259,14 +303,13 @@ class AppState {
   }
 
   /**
-   * Reset per-cluster state on switch (spec: all namespaces, clear selections).
-   * `openingNamespace` is the new context's, for a cluster that refuses "all".
+   * Reset per-cluster state on switch, once `activeCluster` is the new one: its
+   * namespaces (`openNamespaces`), nothing open or filtered. `contextNamespace`
+   * is the new context's, for a cluster that refuses "all".
    */
-  resetForClusterSwitch(openingNamespace: string | null = null): void {
+  resetForClusterSwitch(contextNamespace: string | null = null): void {
     lists.resetSession();
-    this.namespaces = null;
-    this.openingNamespace = openingNamespace;
-    this.fellBackTo = null;
+    this.openNamespaces(contextNamespace);
     this.selectedPod = null;
     this.selectedDeployment = null;
     this.selectedNode = null;
@@ -283,6 +326,8 @@ class AppState {
       view: this.view,
       namespaces: this.namespaces,
       openingNamespace: this.openingNamespace,
+      uncheckedRestore: this.uncheckedRestore,
+      leftOut: this.leftOut,
       fellBackTo: this.fellBackTo,
       selectedPod: this.selectedPod,
       selectedDeployment: this.selectedDeployment,
@@ -303,6 +348,8 @@ class AppState {
     this.view = session.view;
     this.namespaces = session.namespaces;
     this.openingNamespace = session.openingNamespace;
+    this.uncheckedRestore = session.uncheckedRestore;
+    this.leftOut = session.leftOut;
     this.fellBackTo = session.fellBackTo;
     this.selectedPod = session.selectedPod;
     this.selectedDeployment = session.selectedDeployment;

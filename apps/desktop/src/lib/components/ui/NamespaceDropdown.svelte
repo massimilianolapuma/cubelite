@@ -43,7 +43,7 @@
 			if (!open && wasOpen) {
 				const made = change;
 				change = null;
-				if (made !== null) void apply(made);
+				if (made !== null) void apply(made, visit.cluster);
 			}
 			wasOpen = open;
 		});
@@ -51,12 +51,13 @@
 
 	/** Counts the loads started here: only the last one goes on to the watches. */
 	let applied = 0;
-	async function apply({ namespaces, picked }: { namespaces: NamespaceSelection; picked: boolean }) {
+	/** `on`: the cluster the menu was opened on, where the change is made and remembered. */
+	async function apply({ namespaces, picked }: { namespaces: NamespaceSelection; picked: boolean }, on: string | null) {
 		const same = selectionKey(namespaces) === app.namespaceKey;
 		if (same && !picked) return;
 		// A choice, also when it is what the app fell back to (#764).
-		if (!app.selectNamespaces(namespaces)) return;
-		resources.dismissFallbackToast();
+		if (!app.selectNamespaces(namespaces, on)) return;
+		resources.dismissNamespaceToasts();
 		if (same) return;
 		const turn = ++applied;
 		const [cluster, key] = [app.activeCluster, app.namespaceKey];
