@@ -291,7 +291,8 @@ Shown after a duration is chosen, unless turned off in Preferences (§6.3). Buil
  │                                                    │
  │ Production · for 15 minutes                        │  type-body-sm
  │ Actions in CubeLite will change this cluster:      │
- │ apply, delete, restart, scale, resources, shell.   │
+ │ apply, delete, restart, scale, roll back,          │
+ │ resources, cordon, drain, shell.                   │
  │ It goes back to read-only after 15 minutes or      │
  │ when CubeLite quits.                               │
  │                                                    │

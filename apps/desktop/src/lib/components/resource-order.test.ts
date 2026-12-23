@@ -22,6 +22,7 @@ function pod(name: string, overrides: Partial<PodInfo> = {}): PodInfo {
     node: null,
     pod_ip: null,
     qos_class: null,
+    has_controller: true,
     containers: [],
     labels: {},
     creation_timestamp: null,

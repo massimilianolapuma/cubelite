@@ -56,6 +56,7 @@ const pod: PodInfo = {
   node: null,
   pod_ip: null,
   qos_class: null,
+  has_controller: true,
   containers: [],
   labels: {},
   creation_timestamp: null,
@@ -103,6 +104,26 @@ describe("DeletePodDialog", () => {
     expect(within(facts).getByText("Namespace").nextElementSibling).toHaveTextContent("default");
     expect(within(facts).getByText("Cluster").nextElementSibling).toHaveTextContent("prod");
     expect(screen.getByRole("button", { name: "Delete Pod" })).toBeDisabled();
+  });
+
+  it("says that a pod with no controller will not come back, with a shape", () => {
+    const bare = { ...pod, has_controller: false };
+    const { unmount } = render(DeletePodDialog, { props: { pod: bare, cluster: "prod", onCancel: vi.fn(), onConfirm: vi.fn() } });
+    const words = screen.getByTestId("delete-consequence");
+    expect(words).toHaveTextContent("This deletes the pod for good. It has no controller: it will not come back.");
+    expect(words.querySelector("[data-glyph='warn']")).not.toBeNull();
+    unmount();
+    render(DeletePodDialog, { props: { pod: bare, cluster: "prod", restart: true, onCancel: vi.fn(), onConfirm: vi.fn() } });
+    expect(screen.getByTestId("delete-consequence")).toHaveTextContent(
+      "A restart deletes the pod and leaves it to its controller to create it again. This pod has no controller: it will not come back.",
+    );
+  });
+
+  it("says that a controller may create the pod again", () => {
+    render(DeletePodDialog, { props: { pod, cluster: "prod", onCancel: vi.fn(), onConfirm: vi.fn() } });
+    const words = screen.getByTestId("delete-consequence");
+    expect(words).toHaveTextContent("This deletes the pod. Its workload controller may create it again.");
+    expect(words.querySelector("[data-glyph]")).toBeNull();
   });
 
   it("names the cluster it was opened on, not the one active now (#685)", () => {

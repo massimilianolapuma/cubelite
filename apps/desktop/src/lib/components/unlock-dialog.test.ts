@@ -32,7 +32,7 @@ const prod: ContextEnvironment = {
 };
 const lab: ContextEnvironment = { ...prod, name: "dol-lab-aks", environment: null, detected: null };
 
-const ACTIONS = "Actions in CubeLite will change this cluster: apply, delete, restart, scale, resources, shell.";
+const ACTIONS = "Actions in CubeLite will change this cluster: apply, delete, restart, scale, roll back, resources, cordon, drain, shell.";
 
 function pending(name: string, duration: UnlockFor): void {
   clusterSettings.pendingUnlock = { name, duration };

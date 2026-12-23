@@ -195,6 +195,31 @@ test("the backend refuses a write to a read-only cluster, and the app says why i
   });
 });
 
+test("Restart of a pod with no controller asks first: it would not come back", async ({ page }) => {
+  const bare = { ...FIXTURES.pods[0], name: "debug-shell", has_controller: false };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(tauriMockScript({ pods: [bare, { ...FIXTURES.pods[0], name: "api-owned" }] }));
+  await page.addInitScript(() => window.localStorage.setItem("cubelite.onboardingSeen", "true"));
+  await page.goto("/");
+  await page.getByRole("complementary").getByText("Pods", { exact: true }).click();
+  await page.getByRole("button", { name: /^debug-shell\b/ }).first().click();
+  await page.getByRole("dialog", { name: "debug-shell" }).getByRole("button", { name: "Restart" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete Pod" });
+  await expect(dialog.getByTestId("delete-consequence")).toHaveText(
+    /A restart deletes the pod and leaves it to its controller to create it again\.\s*This pod has no controller: it will not come back\./,
+  );
+  await expect(page.getByText("Pod debug-shell deleted")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "debug-shell" })).toBeVisible();
+  await page.getByRole("dialog", { name: "debug-shell" }).getByRole("button", { name: "Close" }).click();
+
+  // With a controller it restarts at once (#254).
+  await page.getByRole("button", { name: /^api-owned\b/ }).first().click();
+  await page.getByRole("dialog", { name: "api-owned" }).getByRole("button", { name: "Restart" }).click();
+  await expect(page.getByText("Pod api-owned deleted")).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+});
+
 test("keyboard: Tab reaches the disabled Shell and Restart, each described by the reason", async ({ page }) => {
   await boot(page);
   const panel = await openPod(page);

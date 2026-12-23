@@ -44,6 +44,8 @@ export type PodInfo = {
   creation_timestamp: string | null;
   /** The Deployment whose ReplicaSet controls the pod; null for any other owner or none, absent from an older core. */
   deployment?: string | null;
+  /** A controller creates the pod again once it is deleted; false for one created by hand, gone for good. */
+  has_controller: boolean;
 };
 
 export type NamespaceInfo = {

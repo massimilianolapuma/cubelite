@@ -184,7 +184,7 @@ pub enum DrainPlanError {
 }
 
 /// The pod's controller owner reference, when there is one.
-fn controller_of(pod: &Pod) -> Option<PodOwner> {
+pub(crate) fn controller_of(pod: &Pod) -> Option<PodOwner> {
     pod.metadata
         .owner_references
         .as_ref()?

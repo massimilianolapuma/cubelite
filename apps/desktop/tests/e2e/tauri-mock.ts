@@ -760,6 +760,7 @@ export const FIXTURES = {
       node: "node-1",
       pod_ip: "10.0.0.5",
       qos_class: "Burstable",
+      has_controller: true,
       containers: [
         { name: "worker", image: "ghcr.io/x/worker:2.1", ready: true, sidecar: false, resources: WORKER_RESOURCES },
         { name: "envoy", image: "ghcr.io/x/envoy:1.29", ready: true, sidecar: true, resources: ENVOY_RESOURCES },
@@ -780,6 +781,7 @@ export const FIXTURES = {
       node: null,
       pod_ip: null,
       qos_class: null,
+      has_controller: true,
       containers: [{ name: "worker", image: "ghcr.io/x/worker:2.1", ready: false }] as ContainerFixture[],
       labels: { app: "worker" },
       creation_timestamp: "2026-07-11T08:00:00Z",

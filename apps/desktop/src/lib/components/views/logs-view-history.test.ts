@@ -54,6 +54,7 @@ function pod(name: string, namespace = "shop"): PodInfo {
     node: null,
     pod_ip: null,
     qos_class: null,
+    has_controller: true,
     containers: [],
     labels: { app: name.split("-")[0] ?? name },
     creation_timestamp: null,

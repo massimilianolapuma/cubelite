@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::limits::{active_override, detect_manager, OVERRIDE_ANNOTATION};
 use crate::metrics::{parse_cpu_millis, parse_memory_bytes};
+use crate::nodes::controller_of;
 use crate::resources::{
     ConfigMapInfo, ConfigMapKeyInfo, ContainerInfo, ContainerResourcesInfo, CronJobInfo,
     DeploymentConditionInfo, DeploymentInfo, IngressInfo, JobInfo, NamespaceInfo, NodeInfo,
@@ -355,6 +356,7 @@ pub(crate) fn pod_to_info(pod: Pod) -> Option<PodInfo> {
     let labels = pod.metadata.labels.clone().unwrap_or_default();
     let creation = creation_timestamp(&pod.metadata);
     let deployment = pod_deployment(&pod);
+    let has_controller = controller_of(&pod).is_some();
 
     let spec = pod.spec.unwrap_or_default();
     let status = pod.status.unwrap_or_default();
@@ -414,6 +416,7 @@ pub(crate) fn pod_to_info(pod: Pod) -> Option<PodInfo> {
         labels,
         creation_timestamp: creation,
         deployment,
+        has_controller,
     })
 }
 
@@ -1584,6 +1587,27 @@ mod tests {
             let info = pod_to_info(pod).unwrap();
             assert_eq!(info.deployment, None, "{name:?}");
         }
+    }
+
+    #[test]
+    fn pod_info_says_whether_a_controller_would_create_the_pod_again() {
+        for kind in ["ReplicaSet", "StatefulSet", "Job", "DaemonSet", "Rollout"] {
+            let info = pod_to_info(owned_pod("api-0", None, Some((kind, "api")))).unwrap();
+            assert!(info.has_controller, "{kind}");
+        }
+        let bare = pod_to_info(owned_pod("debug", None, None)).unwrap();
+        assert!(!bare.has_controller);
+        assert_eq!(
+            serde_json::to_value(&bare).unwrap()["has_controller"],
+            false
+        );
+
+        // An owner that is not the controller only has the pod collected with it.
+        let mut owned = owned_pod("debug", None, Some(("ConfigMap", "app")));
+        for owner in owned.metadata.owner_references.iter_mut().flatten() {
+            owner.controller = None;
+        }
+        assert!(!pod_to_info(owned).unwrap().has_controller);
     }
 
     #[test]

@@ -84,7 +84,7 @@
 	<Modal title="Make {pending.name} writable?" width={440} onClose={() => clusterSettings.cancelPendingUnlock()}>
 		<div class="type-body-sm flex flex-col gap-2 text-text-muted">
 			<p class="font-semibold text-text">{summary}</p>
-			<p>Actions in CubeLite will change this cluster: apply, delete, restart, scale, resources, shell.</p>
+			<p>Actions in CubeLite will change this cluster: apply, delete, restart, scale, roll back, resources, cordon, drain, shell.</p>
 			<p><KeepTogether text={ending} /></p>
 			<label class="mt-2 flex items-center gap-2 text-text">
 				<input type="checkbox" class={CHECKBOX} bind:checked={dontAskAgain} />

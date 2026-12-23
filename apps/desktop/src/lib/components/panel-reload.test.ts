@@ -49,6 +49,7 @@ function pod(overrides: Partial<PodInfo> = {}): PodInfo {
     node: "node-1",
     pod_ip: "10.0.0.7",
     qos_class: "Burstable",
+    has_controller: true,
     containers: [{ name: "api", image: "registry.example/api:1.4", ready: true }],
     labels: {},
     creation_timestamp: null,

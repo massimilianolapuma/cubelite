@@ -55,6 +55,7 @@ function pod(overrides: Partial<PodInfo> = {}): PodInfo {
     node: null,
     pod_ip: null,
     qos_class: null,
+    has_controller: true,
     containers: [],
     labels: {},
     creation_timestamp: null,
@@ -150,6 +151,40 @@ describe("the Delete pod dialog and a cluster switch", () => {
     request.resolve();
     await settle();
     expect(deleteDialog()).toBeNull();
+  });
+});
+
+describe("the panel's Restart of a pod with no controller", () => {
+  const press = (name: string) => fireEvent.click(within(panel()).getByRole("button", { name }));
+
+  it("asks through the Delete dialog, and deletes nothing until it is confirmed", async () => {
+    app.selectedPod = pod({ has_controller: false });
+    render(PodsView);
+    await press("Restart");
+    expect(deletePod).not.toHaveBeenCalled();
+    expect(deleteDialog()).toHaveTextContent(/A restart deletes the pod.*it will not come back\./);
+    await fireEvent.click(within(deleteDialog()!).getByRole("button", { name: "Cancel" }));
+    expect(deleteDialog()).toBeNull();
+    expect(deletePod).not.toHaveBeenCalled();
+
+    await press("Restart");
+    await fireEvent.click(within(deleteDialog()!).getByRole("button", { name: "Delete Pod" }));
+    await vi.waitFor(() => expect(deletePod).toHaveBeenCalledWith(KC, "default", "api-0", "prod"));
+  });
+
+  it("its Delete does not speak of a restart", async () => {
+    app.selectedPod = pod({ has_controller: false });
+    render(PodsView);
+    await press("Delete");
+    expect(deleteDialog()).toHaveTextContent("This deletes the pod for good.");
+    expect(deleteDialog()).not.toHaveTextContent("restart");
+  });
+
+  it("with a controller, it restarts at once (#254)", async () => {
+    render(PodsView);
+    await press("Restart");
+    expect(deleteDialog()).toBeNull();
+    await vi.waitFor(() => expect(deletePod).toHaveBeenCalledOnce());
   });
 });
 

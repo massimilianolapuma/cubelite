@@ -330,6 +330,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     node: null,
     pod_ip: null,
     qos_class: null,
+    has_controller: true,
     containers: [],
     labels: {},
     creation_timestamp: null,
