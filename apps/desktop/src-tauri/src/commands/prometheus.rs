@@ -353,6 +353,13 @@ mod tests {
     use super::super::test_cluster::{memory_keychain, ApiServer, KubeconfigFile, CA_A, CA_B};
     use super::*;
 
+    #[test]
+    fn only_a_lost_or_refused_connection_is_opened_again() {
+        let gone: Result<(), _> = Err(PromError::Connect("refused".into()));
+        let large: Result<(), _> = Err(PromError::TooLarge(1));
+        assert!(must_reconnect(&gone) && !must_reconnect(&large));
+    }
+
     #[tokio::test]
     async fn a_connection_never_outlives_its_cluster() {
         memory_keychain();

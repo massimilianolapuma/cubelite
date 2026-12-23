@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use http_body_util::{BodyExt, LengthLimitError, Limited};
 use k8s_openapi::api::core::v1::{Pod, Service};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
@@ -313,6 +314,66 @@ pub async fn open_service_tunnel(
     })
 }
 
+/// Why a request has no answer to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendError {
+    /// The request cannot be made as configured.
+    Config(String),
+    /// The user-facing reason the endpoint could not be reached.
+    Connect(String),
+    /// The answer is over this many bytes; the rest was not read.
+    TooLarge(usize),
+}
+
+/// A limit in bytes as shown in an error.
+pub(crate) fn size_text(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes >= MIB {
+        format!("{} MiB", bytes / MIB)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// The part of a server's error text that is shown: a sentence, not a page.
+pub(crate) fn short(text: &str) -> String {
+    text.chars().take(200).collect()
+}
+
+/// `e` with its sources: reqwest's top-level text hides TLS/DNS details.
+fn why(e: &(dyn std::error::Error + 'static)) -> String {
+    if e.downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_timeout)
+    {
+        return "timed out after 15 s".to_string();
+    }
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        text = format!("{text}: {s}");
+        source = s.source();
+    }
+    text
+}
+
+/// The text of `body`, read up to `max_bytes`: what answers may send
+/// anything, and it is held whole, then parsed.
+pub(crate) async fn read_limited<B>(body: B, max_bytes: usize) -> Result<String, SendError>
+where
+    B: http_body::Body,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let read = Limited::new(body, max_bytes).collect().await;
+    let bytes = read.map_err(|e| {
+        if e.is::<LengthLimitError>() {
+            SendError::TooLarge(max_bytes)
+        } else {
+            SendError::Connect(why(e.as_ref()))
+        }
+    })?;
+    Ok(String::from_utf8_lossy(&bytes.to_bytes()).into_owned())
+}
+
 /// A request's outcome before the integration reads it.
 #[derive(Debug)]
 pub struct RawResponse {
@@ -323,35 +384,27 @@ pub struct RawResponse {
 }
 
 /// Sends `request` with `authorization` (marked sensitive: kept out of
-/// HTTP/2 compression tables and debug output). The error text is the
-/// user-facing reason the endpoint could not be reached.
+/// HTTP/2 compression tables and debug output), and reads its answer,
+/// whatever the status, up to `max_bytes`.
 pub async fn send(
     request: reqwest::RequestBuilder,
     authorization: Option<&str>,
-) -> Result<RawResponse, String> {
+    max_bytes: usize,
+) -> Result<RawResponse, SendError> {
     let request = match authorization {
         Some(h) => {
-            let mut value = reqwest::header::HeaderValue::from_str(h)
-                .map_err(|_| "Credentials contain invalid characters".to_string())?;
+            let mut value = reqwest::header::HeaderValue::from_str(h).map_err(|_| {
+                SendError::Config("Credentials contain invalid characters".to_string())
+            })?;
             value.set_sensitive(true);
             request.header(reqwest::header::AUTHORIZATION, value)
         }
         None => request,
     };
-    let response = request.send().await.map_err(|e| {
-        if e.is_timeout() {
-            "timed out after 15 s".to_string()
-        } else {
-            // Chain the source: reqwest's top-level text hides TLS/DNS details.
-            let mut text = e.to_string();
-            let mut source = std::error::Error::source(&e);
-            while let Some(s) = source {
-                text = format!("{text}: {s}");
-                source = s.source();
-            }
-            text
-        }
-    })?;
+    let response = request
+        .send()
+        .await
+        .map_err(|e| SendError::Connect(why(&e)))?;
     let status = response.status().as_u16();
     if (300..400).contains(&status) {
         // Redirects are refused (see `http_builder`): say where it pointed.
@@ -366,7 +419,7 @@ pub async fn send(
             body: format!("redirect to {location} not followed: use that URL as the endpoint"),
         });
     }
-    let body = response.text().await.map_err(|e| e.to_string())?;
+    let body = read_limited(reqwest::Body::from(response), max_bytes).await?;
     Ok(RawResponse { status, body })
 }
 
@@ -737,6 +790,66 @@ pub async fn detect_all(client: Client) -> Result<Detected, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_answer_is_read_up_to_the_limit_whatever_its_status() {
+        for status in [200, 404, 500] {
+            for (size, fits) in [(1024, true), (1025, false), (2048, false)] {
+                // Not awaited: its write may fail when the client hangs up.
+                let (url, _server) =
+                    crate::test_support::mock_server(vec![(status, "x".repeat(size))]).await;
+                let answer = send(
+                    http_builder(false).build().expect("client").get(url),
+                    None,
+                    1024,
+                )
+                .await;
+                match answer {
+                    Ok(r) => assert!(fits && r.body.len() == size && r.status == status, "{size}"),
+                    Err(e) => assert!(!fits && e == SendError::TooLarge(1024), "{size}: {e:?}"),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_that_does_not_say_its_length_is_limited_too() {
+        let body = |size: usize| {
+            let chunks = vec![
+                Ok::<_, std::io::Error>("x".repeat(size - 24)),
+                Ok("y".repeat(24)),
+            ];
+            chunked(chunks)
+        };
+        assert_eq!(
+            read_limited(body(1024), 1024).await.map(|b| b.len()),
+            Ok(1024)
+        );
+        assert_eq!(
+            read_limited(body(1025), 1024).await,
+            Err(SendError::TooLarge(1024))
+        );
+        // The API server's proxy answers with a kube body.
+        let kube = |size: usize| kube::client::Body::from("x".repeat(size).into_bytes());
+        assert_eq!(
+            read_limited(kube(1024), 1024).await.map(|b| b.len()),
+            Ok(1024)
+        );
+        assert_eq!(
+            read_limited(kube(1025), 1024).await,
+            Err(SendError::TooLarge(1024))
+        );
+    }
+
+    /// A body of `chunks`, without a length.
+    fn chunked(
+        chunks: Vec<Result<String, std::io::Error>>,
+    ) -> impl http_body::Body<Data = std::io::Cursor<String>, Error = std::io::Error> {
+        let frames = chunks
+            .into_iter()
+            .map(|c| c.map(|text| http_body::Frame::data(std::io::Cursor::new(text))));
+        http_body_util::StreamBody::new(futures::stream::iter(frames))
+    }
 
     #[test]
     fn shared_endpoints_must_be_external() {

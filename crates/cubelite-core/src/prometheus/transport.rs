@@ -18,7 +18,7 @@ use super::{
     Sparklines, SPARKLINE_RANGE, SPARKLINE_STEP,
 };
 use crate::integration::{
-    self, open_service_tunnel, service_host, ServiceTunnel, TunnelError, REQUEST_TIMEOUT,
+    self, open_service_tunnel, service_host, SendError, ServiceTunnel, TunnelError, REQUEST_TIMEOUT,
 };
 
 /// What goes in `Authorization`.
@@ -49,9 +49,28 @@ struct Answer {
     from_api_server: bool,
 }
 
+/// The largest answers read. Sparklines of 27,000 pods fit in the first; the
+/// Metrics section asks for ten charts at once, each of some tens of KiB.
+#[derive(Clone, Copy)]
+struct Limits {
+    answer: usize,
+    chart: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            answer: 32 * 1024 * 1024,
+            chart: 4 * 1024 * 1024,
+        }
+    }
+}
+
 /// An open connection to a Prometheus endpoint.
 pub struct PromConnection {
     route: Route,
+    /// Tests lower them.
+    limits: Limits,
     /// Alerting rules for Open in Grafana on an alert (#530).
     pub(crate) rules: super::alerts::RulesCache,
 }
@@ -105,6 +124,14 @@ pub fn proxy_base(namespace: &str, service: &str, port: u16, https: bool) -> Str
     )
 }
 
+fn send_error(e: SendError) -> PromError {
+    match e {
+        SendError::Config(t) => PromError::Config(t),
+        SendError::Connect(t) => PromError::Connect(t),
+        SendError::TooLarge(limit) => PromError::TooLarge(limit),
+    }
+}
+
 fn tunnel_error(e: TunnelError) -> PromError {
     match e {
         TunnelError::Config(t) => PromError::Config(t),
@@ -148,6 +175,7 @@ pub async fn connect(
                     auth: credential,
                     _tunnel: None,
                 },
+                limits: Limits::default(),
                 rules: Default::default(),
             })
         }
@@ -171,9 +199,12 @@ pub async fn connect(
                     client: client.clone(),
                     base: proxy_base(namespace, service, *port, *https),
                 },
+                limits: Limits::default(),
                 rules: Default::default(),
             };
-            let probe = proxy.fetch("/api/v1/status/buildinfo").await?;
+            let probe = proxy
+                .fetch("/api/v1/status/buildinfo", proxy.limits.answer)
+                .await?;
             match (probe.from_api_server, probe.status) {
                 // Prometheus answered (an old one may lack build info).
                 (false, _) => return Ok(proxy),
@@ -210,6 +241,7 @@ pub async fn connect(
                     auth: Credential::None,
                     _tunnel: Some(tunnel),
                 },
+                limits: Limits::default(),
                 rules: Default::default(),
             })
         }
@@ -256,24 +288,28 @@ fn encode(pairs: &[(&str, String)]) -> String {
 }
 
 impl PromConnection {
-    /// GET `path` (from `/api/v1/…`) with a 15 s limit on every route.
-    async fn fetch(&self, path: &str) -> Result<Answer, PromError> {
+    /// GET `path` (from `/api/v1/…`) with a 15 s limit and at most
+    /// `max_bytes` of answer, on every route and for every status.
+    async fn fetch(&self, path: &str, max_bytes: usize) -> Result<Answer, PromError> {
         match &self.route {
             Route::Proxy { client, base } => {
                 let request = http::Request::get(format!("{base}{path}"))
                     .body(kube::client::Body::from(Vec::new()))
                     .map_err(|e| PromError::Config(e.to_string()))?;
                 let exchange = async {
-                    let response = client.send(request).await?;
+                    let response = client
+                        .send(request)
+                        .await
+                        .map_err(|e| PromError::Connect(e.to_string()))?;
                     let status = response.status().as_u16();
-                    let bytes = response.into_body().collect_bytes().await?;
-                    Ok::<_, kube::Error>((status, bytes))
+                    let body = integration::read_limited(response.into_body(), max_bytes)
+                        .await
+                        .map_err(send_error)?;
+                    Ok::<_, PromError>((status, body))
                 };
-                let (status, bytes) = tokio::time::timeout(REQUEST_TIMEOUT, exchange)
+                let (status, body) = tokio::time::timeout(REQUEST_TIMEOUT, exchange)
                     .await
-                    .map_err(|_| PromError::Connect("timed out after 15 s".to_string()))?
-                    .map_err(|e| PromError::Connect(e.to_string()))?;
-                let body = String::from_utf8_lossy(&bytes).into_owned();
+                    .map_err(|_| PromError::Connect("timed out after 15 s".to_string()))??;
                 // The API server's own errors are `Status` objects; Prometheus
                 // answers `{"status":"error",…}` or its data.
                 let from_api_server = !(200..300).contains(&status)
@@ -294,16 +330,10 @@ impl PromConnection {
                     Credential::Header(h) => Some(h.clone()),
                     Credential::Azure => Some(format!("Bearer {}", azure::token().await?)),
                 };
-                let response =
-                    integration::send(http.get(format!("{base}{path}")), header.as_deref())
-                        .await
-                        .map_err(|e| {
-                            if e.starts_with("Credentials contain") {
-                                PromError::Config(e)
-                            } else {
-                                PromError::Connect(e)
-                            }
-                        })?;
+                let request = http.get(format!("{base}{path}"));
+                let response = integration::send(request, header.as_deref(), max_bytes)
+                    .await
+                    .map_err(send_error)?;
                 if response.status == 401 && matches!(auth, Credential::Azure) {
                     // Expired, revoked or another tenant: fetch a new one next time.
                     azure::forget().await;
@@ -319,7 +349,11 @@ impl PromConnection {
 
     /// GET `path`, parsed as JSON (also used by the alerts list, #530).
     pub(crate) async fn get(&self, path: &str) -> Result<Value, PromError> {
-        let answer = self.fetch(path).await?;
+        self.get_within(path, self.limits.answer).await
+    }
+
+    async fn get_within(&self, path: &str, max_bytes: usize) -> Result<Value, PromError> {
+        let answer = self.fetch(path, max_bytes).await?;
         if !(200..300).contains(&answer.status) {
             return Err(PromError::Http {
                 status: answer.status,
@@ -337,13 +371,24 @@ impl PromConnection {
         end: u64,
         step: u64,
     ) -> Result<Value, PromError> {
+        self.range_within(query, (start, end, step), self.limits.answer)
+            .await
+    }
+
+    async fn range_within(
+        &self,
+        query: &str,
+        (start, end, step): (u64, u64, u64),
+        max_bytes: usize,
+    ) -> Result<Value, PromError> {
         let params = encode(&[
             ("query", query.to_string()),
             ("start", start.to_string()),
             ("end", end.to_string()),
             ("step", step.to_string()),
         ]);
-        unwrap_data(self.get(&format!("/api/v1/query_range?{params}")).await?)
+        let path = format!("/api/v1/query_range?{params}");
+        unwrap_data(self.get_within(&path, max_bytes).await?)
     }
 
     /// Instant `query` → `data`.
@@ -467,7 +512,7 @@ impl PromConnection {
             } else {
                 start
             };
-            self.query_range(q, from, end, step)
+            self.range_within(q, (from, end, step), self.limits.chart)
                 .await
                 .and_then(|data| parse_series(&data, label))
         }))
@@ -619,4 +664,96 @@ pub async fn detect(client: Client) -> Result<Vec<DetectedPrometheus>, PromError
         )
     });
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{mock_client, mock_server, prom_endpoint, prom_matrix};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn an_answer_over_the_limit_is_an_error_of_its_own_on_both_routes() {
+        let large = json!({ "status": "success", "data": "x".repeat(1024) });
+        for status in [200u16, 503] {
+            let (url, _server) = mock_server(vec![(status, large.to_string())]).await;
+            let mut direct = connect(None, &prom_endpoint(&url), &PromAuth::None)
+                .await
+                .expect("connect");
+            direct.limits.answer = 512;
+            assert_eq!(direct.query("up").await, Err(PromError::TooLarge(512)));
+
+            let body = large.clone();
+            let (client, _server) = mock_client(move |_, _| {
+                (
+                    http::StatusCode::from_u16(status).expect("status"),
+                    body.clone(),
+                )
+            });
+            let proxy = PromConnection {
+                route: Route::Proxy {
+                    client: client.client(),
+                    base: String::new(),
+                },
+                limits: Limits {
+                    answer: 512,
+                    chart: 512,
+                },
+                rules: Default::default(),
+            };
+            assert_eq!(proxy.query("up").await, Err(PromError::TooLarge(512)));
+        }
+        let limits = Limits::default();
+        assert_eq!((limits.answer, limits.chart), (32 << 20, 4 << 20));
+        assert_eq!(
+            PromError::TooLarge(limits.answer).to_string(),
+            "Prometheus sent an answer that is too large (over 32 MiB): narrow the time range or the namespaces"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chart_over_its_own_limit_leaves_the_others() {
+        let request: MetricsRequest = serde_json::from_value(json!({
+            "namespace": "shop", "workload": { "kind": "pod", "name": "api-0" },
+            "range": "1h", "perContainer": false
+        }))
+        .expect("request");
+        let charts = metrics_queries(&request, None).len();
+        // The connection answers in any order: one of the charts is too large.
+        let mut answers = vec![prom_matrix(json!([])); charts];
+        answers[0].1 = json!({ "status": "success", "data": "x".repeat(1024) }).to_string();
+        let (url, _server) = mock_server(answers).await;
+        let endpoint = prom_endpoint(&url);
+        let mut conn = connect(None, &endpoint, &PromAuth::None)
+            .await
+            .expect("connect");
+        conn.limits.chart = 512;
+        let result = conn.metrics(&endpoint, &request).await.expect("metrics");
+        let errors: Vec<_> = result
+            .charts
+            .iter()
+            .filter_map(|c| c.error.as_ref())
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].contains("too large (over 512 bytes)"),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_json_error_text_is_cut_as_any_other() {
+        let long = "x".repeat(5000);
+        let body = json!({ "status": "error", "error": long });
+        assert_eq!(error_reason(&body.to_string(), 500), "x".repeat(200));
+        assert_eq!(error_reason(&long, 500), "x".repeat(200));
+        let reason = "x".repeat(200);
+        assert_eq!(
+            unwrap_data(body),
+            Err(PromError::Http {
+                status: 400,
+                reason
+            })
+        );
+    }
 }

@@ -147,6 +147,11 @@ fn method(auth: &EsAuth) -> &'static str {
 
 use vault::blocking as keychain;
 
+/// A dead tunnel or a network change: the next call connects again.
+fn must_reconnect<T>(result: &Result<T, ElasticError>) -> bool {
+    matches!(result, Err(ElasticError::Connect(_)))
+}
+
 fn text(e: ElasticError) -> String {
     e.to_string()
 }
@@ -239,7 +244,7 @@ pub async fn elastic_search(
     let key: ConnKey = (kubeconfig_path, context);
     let conn = connection(&state, &key, &endpoint).await?;
     let result = conn.search(&endpoint, &query).await;
-    if let Err(ElasticError::Connect(_)) = &result {
+    if must_reconnect(&result) {
         state.connections.invalidate(&key, &conn).await;
     }
     result.map_err(text)
@@ -746,6 +751,13 @@ mod tests {
         };
         assert!(link("").expect_err("refused").contains("but no field"));
         assert!(link("cluster").expect("url").contains("cluster"));
+    }
+
+    #[test]
+    fn only_a_lost_connection_is_opened_again() {
+        let gone: Result<(), _> = Err(ElasticError::Connect("refused".into()));
+        let large: Result<(), _> = Err(ElasticError::TooLarge(1));
+        assert!(must_reconnect(&gone) && !must_reconnect(&large));
     }
 
     #[test]

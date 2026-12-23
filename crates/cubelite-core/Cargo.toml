@@ -18,6 +18,9 @@ base64 = "0.23"
 # The digest of a cluster's CA, part of its identity (the version the desktop uses).
 sha2 = "0.11"
 http = "1"
+# Reads an answer up to a limit, from reqwest and kube alike (both use these).
+http-body = "1"
+http-body-util = "0.1"
 flate2 = "1"
 # HTTPS to Elasticsearch (#500); rustls with the ring provider already in the tree.
 url = "2"
