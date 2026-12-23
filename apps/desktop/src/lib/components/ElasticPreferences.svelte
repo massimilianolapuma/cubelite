@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import AuthFields from '#lib/components/integrations/AuthFields.svelte';
 	import ClusterFilterFields from '#lib/components/integrations/ClusterFilterFields.svelte';
 	import DetectedServices from '#lib/components/integrations/DetectedServices.svelte';
@@ -93,9 +93,12 @@
 	/** The form as loaded before a carry: what Override's unsaved edits compare against. */
 	let baseline: string | null = null;
 
-	function snapshot(): string {
+	/** Edited while its save was under way: what was saved must not be loaded over that. */
+	let editedInSave = false;
+
+	/** What the form holds, as text; `typed` are the credentials. */
+	function snapshot(typed = [auth.username, auth.password, auth.secret]): string {
 		const { mode, namespace, service, port, https, url, skipTlsVerify } = form;
-		const typed = [auth.username, auth.password, auth.secret];
 		const fields = [indexPattern, preset, kibanaUrl, kibanaService, clusterField, clusterValue];
 		return JSON.stringify([mode, namespace, service, port, https, url, skipTlsVerify, fields, typed]);
 	}
@@ -116,6 +119,10 @@
 		const e = saved;
 		const v = view;
 		const ctx = context;
+		if (editedInSave) {
+			if (e) untrack(() => void refreshStoredMethod(scope.forBackend(v, e)));
+			return;
+		}
 		loadForm(e, v, ctx);
 		untrack(() => (loaded = baseline ?? snapshot()));
 		baseline = null;
@@ -292,17 +299,34 @@
 		}
 		const v = view;
 		const endpoint = draft();
+		// What is saved is the form as it is now; what is typed until it is done is not.
+		const sent = snapshot();
+		const sentAuth = auth.typed();
+		const cleared = snapshot(['', '', '']);
+		const typed = typedAuth();
+		const storedMethod = auth.stored ?? 'unknown';
+		const unasked = !saved && auth.unasked;
+		const before = saved && scope.forBackend(v, saved);
 		void run('save', async () => {
+			// "No authentication" on a new endpoint: what the keychain has for another one would be in its
+			// way. When that cannot be read nothing is removed.
+			const inTheWay =
+				unasked && endpoint
+					? await elasticAuthMethod(app.kubeconfigPath, ctx, scope.forBackend(v, endpoint)).then(
+							(stored) => stored.otherEndpoint,
+							() => false
+						)
+					: false;
 			const refused = await saveCredentials({
-				saved: saved && scope.forBackend(v, saved),
+				saved: before,
 				endpoint: endpoint && scope.forBackend(v, endpoint),
-				typed: typedAuth(),
-				storedMethod: auth.stored ?? 'unknown',
+				typed: typed ?? (inTheWay ? NONE : null),
+				storedMethod,
 				none: NONE,
 				save: (e, a) => elasticSaveAuth(app.kubeconfigPath, ctx, e, a),
 				special: async (e, moved) => {
-					if (auth.method !== 'eck-user' || (auth.stored === 'eck-user' && !moved)) return false;
-					auth.setStored(await elasticUseEckCredentials(app.kubeconfigPath, ctx, e));
+					if (sentAuth.method !== 'eck-user' || (storedMethod === 'eck-user' && !moved)) return false;
+					await elasticUseEckCredentials(app.kubeconfigPath, ctx, e);
 					return true;
 				}
 			});
@@ -310,7 +334,13 @@
 				result = refused;
 				return;
 			}
-			auth.saved();
+			// Another context's form is there now: none of it was saved.
+			const shown = ctx === context && v === view;
+			if (shown) {
+				editedInSave = snapshot() !== sent || auth.method !== sentAuth.method;
+				auth.saved(sentAuth);
+				loaded = cleared;
+			}
 			let notice: FormResult | null = null;
 			if (v === 'default') {
 				elastic.setDefault(endpoint);
@@ -322,11 +352,12 @@
 				if (!endpoint) integrations.dismissKind(ctx, 'elasticsearch');
 				toasts.push(endpoint ? `Elasticsearch saved for ${ctx}` : `Elasticsearch off for ${ctx}`, 'ok');
 			}
+			// The saved endpoint is loaded again here, which reads the stored method: not waited for.
+			await tick();
+			editedInSave = false;
+			if (notice && shown) result = notice;
 			// A changed endpoint or Kibana service must not keep old forwards.
 			await elasticDisconnect(ctx);
-			if (endpoint) await refreshStoredMethod(scope.forBackend(v, endpoint));
-			loaded = snapshot();
-			if (notice) result = notice;
 		});
 	}
 

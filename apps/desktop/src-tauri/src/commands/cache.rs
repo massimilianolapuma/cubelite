@@ -219,6 +219,10 @@ impl<E: Clone + PartialEq, C> ConnCache<E, C> {
     }
 }
 
+/// How many forwards to one service stay open while the cluster cannot be
+/// told: each click opens one.
+const MOST_KEPT: usize = 5;
+
 /// A port-forward to a web UI.
 struct Forward {
     key: ConnKey,
@@ -233,7 +237,7 @@ struct Forward {
 ///
 /// More than one when it cannot be told that they go to one cluster: a new
 /// one is opened then, and those before stay, as a browser tab may be using
-/// them. The newest is last.
+/// them, up to [`MOST_KEPT`]. The newest is last.
 #[derive(Default)]
 pub(crate) struct ServiceForwards {
     list: Mutex<Vec<Forward>>,
@@ -303,6 +307,12 @@ impl ServiceForwards {
             TunnelError::Config(t) | TunnelError::Connect(t) => t,
         })?;
         let port = tunnel.local_port;
+        let same = |f: &Forward| f.key == key && f.service == service;
+        while list.iter().filter(|f| same(f)).count() >= MOST_KEPT {
+            if let Some(oldest) = list.iter().position(same) {
+                list.remove(oldest);
+            }
+        }
         list.push(Forward {
             key,
             service,
@@ -422,6 +432,24 @@ mod tests {
 
         forwards.forget("forwards").await;
         assert!(!is_open(second).await && !is_open(third).await);
+    }
+
+    #[tokio::test]
+    async fn at_most_five_forwards_stay_open_while_the_cluster_cannot_be_told() {
+        let server = ApiServer::start().await;
+        server.set_uid(None);
+        let file = KubeconfigFile::new("forwards", &server.url, CA_A);
+        let forwards = ServiceForwards::default();
+        let port = || forwards.port(file.path(), "forwards".into(), web());
+        let mut ports = Vec::new();
+        for _ in 0..7 {
+            ports.push(port().await.expect("forward"));
+        }
+        let mut open = Vec::new();
+        for port in ports {
+            open.push(is_open(port).await);
+        }
+        assert_eq!(open, [false, false, true, true, true, true, true]);
     }
 
     #[cfg(unix)]

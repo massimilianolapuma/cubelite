@@ -39,6 +39,12 @@ pub struct ClusterIdentity {
     /// system's roots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ca_sha256: Option<String>,
+    /// SHA-256 of the command and arguments of the user's exec plugin. Behind
+    /// one gateway address they can be all that names the cluster, so they
+    /// stand in for a UID that was never read. Its environment is left out:
+    /// it can hold secrets, and changes with how the app was started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exec_sha256: Option<String>,
     /// UID of `kube-system`, when it could be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     uid: Option<String>,
@@ -67,7 +73,10 @@ pub enum NoUid {
     /// The API server did not answer; asking again would wait as long.
     #[error("timed out after 15 s")]
     TimedOut,
-    /// The API server's or transport's text.
+    /// The API server could not be reached: the transport's text.
+    #[error("{0}")]
+    Unreachable(String),
+    /// The API server answered, without telling it.
     #[error("{0}")]
     Refused(String),
 }
@@ -116,14 +125,19 @@ impl Reached {
     }
 
     /// Whether another cluster can come to answer in the same way while the
-    /// file stays as it is: a server on this computer, or one that does not
-    /// prove who it is. Its UID must then be asked at each use.
+    /// file stays as it is: a server on this computer, one that does not
+    /// prove who it is, or one with a CA of its own at a private address (the
+    /// VM of minikube, Docker Desktop), where a cluster made again keeps
+    /// both. Its UID must then be asked at each use.
     pub fn can_change_hands(&self) -> bool {
-        !self.identity.verified || is_local(&self.identity.server)
+        let identity = &self.identity;
+        !identity.verified
+            || is_local(&identity.server)
+            || (identity.ca_sha256.is_some() && is_private(&identity.server))
     }
 
     /// The identity, before anything is asked.
-    pub(crate) fn identity(&self) -> &ClusterIdentity {
+    pub fn identity(&self) -> &ClusterIdentity {
         &self.identity
     }
 
@@ -136,6 +150,7 @@ impl Reached {
                 verified,
                 tls_server_name: None,
                 ca_sha256: None,
+                exec_sha256: None,
                 uid: None,
             },
             exec: None,
@@ -172,6 +187,34 @@ fn is_local(server: &str) -> bool {
     }
 }
 
+/// Whether `server` has a private address, or a name under `.internal`
+/// (`kubernetes.docker.internal`).
+fn is_private(server: &str) -> bool {
+    let Ok(url) = url::Url::parse(server) else {
+        return false;
+    };
+    match url.host() {
+        Some(url::Host::Domain(name)) => name.trim_end_matches('.').ends_with(".internal"),
+        Some(url::Host::Ipv4(ip)) => ip.is_private() || ip.is_link_local(),
+        // fc00::/7 and fe80::/10.
+        Some(url::Host::Ipv6(ip)) => {
+            let first = ip.segments()[0];
+            first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+        }
+        None => false,
+    }
+}
+
+/// One digest of `parts`, each with its length: no two lists share it.
+fn sha256<'a>(parts: impl Iterator<Item = &'a [u8]>) -> String {
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part);
+    }
+    base64::engine::general_purpose::STANDARD.encode(digest.finalize())
+}
+
 impl ClusterIdentity {
     /// What the configuration says, without the UID.
     fn of(config: &Config) -> Self {
@@ -183,54 +226,65 @@ impl ClusterIdentity {
             // The order of a bundle says nothing about the cluster.
             let mut certs: Vec<&Vec<u8>> = certs.iter().collect();
             certs.sort();
-            let mut digest = Sha256::new();
-            for der in certs {
-                digest.update((der.len() as u64).to_be_bytes());
-                digest.update(der);
-            }
-            base64::engine::general_purpose::STANDARD.encode(digest.finalize())
+            sha256(certs.into_iter().map(Vec::as_slice))
+        });
+        let exec_sha256 = config.auth_info.exec.as_ref().map(|exec| {
+            let args = exec.args.iter().flatten();
+            sha256(exec.command.iter().chain(args).map(String::as_bytes))
         });
         Self {
             server: normalized(&config.cluster_url.to_string()),
             verified,
             tls_server_name: config.tls_server_name.clone().filter(|_| verified),
             ca_sha256,
+            exec_sha256,
             uid: None,
         }
     }
 
-    /// Whether it tells the cluster from every other one: a server that is
-    /// not verified does so only with its UID.
+    /// Whether a secret can be kept for it: the UID is known, or its
+    /// certificate proves an address that is not on this computer. A local
+    /// address is every local cluster, also with one CA (minikube's).
     pub fn is_told(&self) -> bool {
-        self.verified || self.uid.is_some()
+        self.uid.is_some() || (self.verified && !self.is_local())
     }
 
-    /// Whether `self` and `now` are of one cluster.
+    /// Whether its API server is on this computer.
+    pub fn is_local(&self) -> bool {
+        is_local(&self.server)
+    }
+
+    /// Whether its UID could be read.
+    pub fn has_uid(&self) -> bool {
+        self.uid.is_some()
+    }
+
+    /// Whether `now` is the cluster `self` was found to be when something was
+    /// saved for it, or opened to it. The two are not alike: a UID known then
+    /// and not read now leaves it unknown, as a cluster that has another one
+    /// only needs to refuse the question.
     pub fn same_as(&self, now: &Self) -> SameCluster {
         use SameCluster::{No, Unknown, Yes};
         let same_uid = match (&self.uid, &now.uid) {
             (Some(a), Some(b)) => Some(a == b),
             _ => None,
         };
-        let same_server = self.server == now.server;
-        let local = is_local(&self.server) && is_local(&now.server);
         // A server that stopped proving who it is, or began to, is not
         // trusted with what the other was: what it says of itself, the UID
         // included, was worth something else.
-        if self.verified != now.verified {
+        if self.verified != now.verified || same_uid == Some(false) {
             return No;
         }
+        let same_server = self.server == now.server;
+        let local = self.is_local() && now.is_local();
         if !self.verified {
             // Anything can answer at its address, so only the UID counts. A
             // local address says nothing (`127.0.0.1:6443` is every local
             // cluster, and the port changes at each start); a remote one
             // must also be the same, as the UID is not proof by itself.
-            if !local && !same_server {
-                return No;
-            }
             return match same_uid {
-                Some(true) => Yes,
-                Some(false) => No,
+                _ if !local && !same_server => No,
+                Some(_) => Yes,
                 None => Unknown,
             };
         }
@@ -239,25 +293,33 @@ impl ClusterIdentity {
             return No;
         }
         let same_name = self.tls_server_name == now.tls_server_name;
-        if local {
-            // minikube keeps one CA for all its clusters, so the UID tells
-            // them apart, and the port, new at each start, is left out.
-            // Without the UID the port is all there is: a different one may
-            // be the same cluster started again, or another.
-            return match same_uid {
-                Some(true) => Yes,
-                Some(false) => No,
-                None if same_server && same_name => Yes,
-                None => Unknown,
+        let same_address = same_server && same_name;
+        // A cluster can move: a new port at each start of minikube, kind and
+        // k3d, a new address of a VM. Its own CA and the UID say it is the
+        // same (minikube has one CA for all its clusters, a gateway one for
+        // all behind it, so the CA alone does not). With the system's roots
+        // the CA says nothing: anyone has a certificate from them, for a name.
+        let can_move = self.ca_sha256.is_some() || (local && same_name);
+        if same_uid == Some(true) {
+            return if can_move || same_address { Yes } else { No };
+        }
+        if self.uid.is_some() {
+            return if can_move || same_address {
+                Unknown
+            } else {
+                No
             };
         }
-        // Its certificate proves the address and the name. Behind a gateway
-        // several clusters share them, and the CA: the UID tells those apart
-        // where it can be read. Where it cannot, they pass for one.
-        if !same_server || !same_name || same_uid == Some(false) {
-            return No;
+        // Its UID was never read: the address is what is left, and behind a
+        // gateway, where clusters share it, the command that signs in.
+        if !same_address {
+            return if local { Unknown } else { No };
         }
-        Yes
+        if self.exec_sha256 == now.exec_sha256 {
+            Yes
+        } else {
+            No
+        }
     }
 
     /// Adds the UID, asked through `client`.
@@ -266,7 +328,10 @@ impl ClusterIdentity {
         let read = tokio::time::timeout(REQUEST_TIMEOUT, namespaces.get(KUBE_SYSTEM)).await;
         let uid = match read {
             Err(_) => Err(NoUid::TimedOut),
-            Ok(Err(e)) => Err(NoUid::Refused(api_error(e).to_string())),
+            Ok(Err(e)) => Err(match api_error(e) {
+                e @ KubeconfigError::Api { .. } => NoUid::Refused(e.to_string()),
+                e => NoUid::Unreachable(e.to_string()),
+            }),
             Ok(Ok(namespace)) => namespace
                 .metadata
                 .uid
@@ -375,13 +440,57 @@ mod tests {
         // Two clusters behind one gateway: the UID tells them, when read.
         assert_eq!(with(a.clone(), "one").same_as(&with(a.clone(), "one")), Yes);
         assert_eq!(with(a.clone(), "one").same_as(&with(a.clone(), "two")), No);
-        assert_eq!(with(a.clone(), "one").same_as(&a), Yes, "not known now");
+        assert_eq!(with(a.clone(), "one").same_as(&a), Unknown, "refused now");
         assert_eq!(a.same_as(&with(a.clone(), "one")), Yes, "not known then");
         assert!(a.is_told());
 
         let json = serde_json::to_string(&with(a.clone(), "one")).expect("json");
         let read: ClusterIdentity = serde_json::from_str(&json).expect("identity");
         assert_eq!(read, with(a, "one"));
+    }
+
+    fn exec(args: &str, env: &str) -> String {
+        format!(
+            "{{exec: {{apiVersion: client.authentication.k8s.io/v1beta1, command: tsh, \
+             args: [{args}], env: [{{name: A, value: '{env}'}}], interactiveMode: Never}}}}"
+        )
+    }
+
+    #[tokio::test]
+    async fn the_sign_in_command_counts_while_the_uid_was_never_read() {
+        let of = |args: &'static str, env: &'static str| async move {
+            reached(REMOTE, "", &exec(args, env)).await.identity
+        };
+        let a = of("--kube-cluster=a", "1").await;
+        assert_eq!(a.same_as(&of("--kube-cluster=a", "2").await), Yes, "env");
+        let b = of("--kube-cluster=b", "1").await;
+        assert_eq!(a.same_as(&b), No);
+        assert_eq!(a.same_as(&with(b.clone(), "two")), No);
+        assert_eq!(of("x, y", "1").await.same_as(&of("xy", "1").await), No);
+        // The UID says more than the command.
+        assert_eq!(with(a.clone(), "one").same_as(&with(b, "one")), Yes);
+        let json = serde_json::to_string(&a).expect("json");
+        assert!(!json.contains("kube-cluster"), "{json}");
+    }
+
+    #[tokio::test]
+    async fn a_cluster_with_its_own_ca_can_move() {
+        let own = ca(&pem("minikube"));
+        let first = with(of("https://192.168.64.2:8443", &own).await, "one");
+        for moved in [
+            "https://192.168.64.9:8443",
+            "https://127.0.0.1:5000",
+            REMOTE,
+        ] {
+            let moved = of(moved, &own).await;
+            assert_eq!(first.same_as(&with(moved.clone(), "one")), Yes);
+            assert_eq!(first.same_as(&with(moved.clone(), "two")), No);
+            assert_eq!(first.same_as(&moved), Unknown);
+        }
+        // With the system's roots its name is what is proven.
+        let public = with(of(REMOTE, "").await, "one");
+        let other = with(of("https://api2.example", "").await, "one");
+        assert_eq!(public.same_as(&other), No);
     }
 
     #[tokio::test]
@@ -410,21 +519,21 @@ mod tests {
             assert_eq!(one.same_as(&again), Unknown);
             assert_eq!(first.same_as(&again), Unknown);
         }
-        assert_eq!(with(first.clone(), "one").same_as(&first), Yes);
+        assert_eq!(with(first.clone(), "one").same_as(&first), Unknown);
+        assert_eq!(first.same_as(&first), Yes, "never read");
+        assert!(!first.is_told() && with(first.clone(), "one").is_told());
         let named = of(
             "https://127.0.0.1:52001",
             &format!("{ca}, tls-server-name: x"),
         )
         .await;
         assert_eq!(first.same_as(&named), Unknown, "a tunnel to another server");
-        // The same UID does not make up for another CA or another place.
+        // The same UID does not make up for another CA.
         let other_ca = of("https://127.0.0.1:52001", "").await;
         assert_eq!(
             with(first.clone(), "one").same_as(&with(other_ca, "one")),
             No
         );
-        let remote = of(REMOTE, &ca).await;
-        assert_eq!(with(first, "one").same_as(&with(remote, "one")), No);
     }
 
     #[tokio::test]
@@ -457,12 +566,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_is_used_while_the_file_says_the_same() {
-        let exec = |cluster: &str| {
-            format!(
-                "{{exec: {{apiVersion: client.authentication.k8s.io/v1beta1, command: tsh, \
-                 args: [--kube-cluster={cluster}], interactiveMode: Never}}}}"
-            )
-        };
+        let exec = |cluster: &str| exec(&format!("--kube-cluster={cluster}"), "1");
         let a = reached(REMOTE, "", &exec("a")).await;
         assert!(a == reached("https://api.example/", "", &exec("a")).await);
         assert!(
@@ -470,15 +574,24 @@ mod tests {
             "another cluster of a gateway"
         );
         assert!(!a.can_change_hands());
+        let own = ca(&pem("minikube"));
         for (server, more) in [
             ("https://127.0.0.1:1", ""),
             ("https://0.0.0.0:1", ""),
             ("https://localhost:1", ""),
             (REMOTE, ", insecure-skip-tls-verify: true"),
             ("http://api.example", ""),
+            ("https://192.168.64.2:8443", &own),
+            ("https://10.0.0.1", &own),
+            ("https://kubernetes.docker.internal:6443", &own),
+            ("https://[fd00::1]:6443", &own),
         ] {
             let reached = reached(server, more, "{token: t}").await;
             assert!(reached.can_change_hands(), "{server}{more}");
+        }
+        for (server, more) in [(REMOTE, own.as_str()), ("https://10.0.0.1", "")] {
+            let reached = reached(server, more, "{token: t}").await;
+            assert!(!reached.can_change_hands(), "{server}{more}");
         }
     }
 

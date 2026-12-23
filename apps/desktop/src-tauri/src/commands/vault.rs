@@ -20,6 +20,8 @@
 //! ([`ClusterIdentity`]), in a field of its own that older versions ignore;
 //! whoever takes the secret compares it (`elastic::check_cluster`).
 
+use std::sync::{Mutex, PoisonError};
+
 use cubelite_core::integration::{DEFAULT_ACCOUNT, DEFAULT_SERVICE_SUFFIX};
 use cubelite_core::ClusterIdentity;
 
@@ -55,8 +57,35 @@ pub(crate) fn read<A: DeserializeOwned>(
     }
 }
 
+/// Held by every write, so that one that depends on a read
+/// ([`replace`]) never undoes another.
+static WRITING: Mutex<()> = Mutex::new(());
+
 /// Stores `record` for `context`; `None` deletes the entry.
 pub(crate) fn write<A: Serialize>(
+    service: &str,
+    context: &str,
+    record: Option<&Stored<A>>,
+) -> Result<(), String> {
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    write_entry(service, context, record)
+}
+
+/// Stores `new` for `context` unless another record took the place of `old`.
+pub(crate) fn replace<A: Serialize + DeserializeOwned + PartialEq>(
+    service: &str,
+    context: &str,
+    old: &Stored<A>,
+    new: &Stored<A>,
+) -> Result<(), String> {
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    if read::<A>(service, context)?.as_ref() != Some(old) {
+        return Ok(());
+    }
+    write_entry(service, context, Some(new))
+}
+
+fn write_entry<A: Serialize>(
     service: &str,
     context: &str,
     record: Option<&Stored<A>>,
@@ -75,7 +104,7 @@ pub(crate) fn write<A: Serialize>(
 }
 
 const MOVED: &str =
-    "The saved credentials belong to another endpoint or TLS setting; save them again for this one";
+    "The saved credentials belong to another endpoint or TLS setting. In Preferences → Integrations, enter them for this one, or save No authentication to remove them.";
 
 /// Keychain service of the default endpoint's credentials.
 fn default_service(service: &str) -> String {
@@ -128,17 +157,45 @@ pub(crate) fn load<A: DeserializeOwned>(
     pick(own, default, shared, binding)
 }
 
-/// [`load`], but not an error for a record of another endpoint: the form
-/// shows "none" then.
+/// What the form shows of the credentials stored for an endpoint; never the
+/// secret.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredMethod {
+    /// The method's name; `none` when nothing is stored for the endpoint.
+    pub(crate) method: &'static str,
+    /// Why they cannot be used now, and what to do.
+    pub(crate) problem: Option<String>,
+    /// What is stored belongs to another endpoint. Said, not hidden as an
+    /// absence: it is known, and saving `none` removes it.
+    pub(crate) other_endpoint: bool,
+}
+
+impl StoredMethod {
+    pub(crate) fn of(method: &'static str, problem: Option<String>) -> Self {
+        Self {
+            method,
+            problem,
+            other_endpoint: false,
+        }
+    }
+}
+
+/// [`load`] for the form: the record, or what to show in its place.
 pub(crate) fn stored<A: DeserializeOwned>(
     service: &str,
     context: &str,
     shared: bool,
     binding: &str,
-) -> Result<Option<Stored<A>>, String> {
+) -> Result<Result<Stored<A>, StoredMethod>, String> {
     match load(service, context, shared, binding) {
-        Err(e) if e == MOVED => Ok(None),
-        other => other,
+        Ok(Some(stored)) => Ok(Ok(stored)),
+        Ok(None) => Ok(Err(StoredMethod::of("none", None))),
+        Err(e) if e == MOVED => Ok(Err(StoredMethod {
+            other_endpoint: true,
+            ..StoredMethod::of("none", Some(e))
+        })),
+        Err(e) => Err(e),
     }
 }
 

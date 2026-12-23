@@ -239,20 +239,22 @@ pub async fn prometheus_save_auth(
     Ok(())
 }
 
-/// The auth method stored for `endpoint`, never the secret; `none` when the
-/// stored one belongs to another endpoint.
+/// The auth method stored for `endpoint`, never the secret; `none`, and
+/// said so, when the stored one belongs to another endpoint.
 #[tauri::command]
 pub async fn prometheus_auth_method(
     context: String,
     endpoint: PromEndpoint,
-) -> Result<String, String> {
+) -> Result<vault::StoredMethod, String> {
     let current = binding(&endpoint)?;
     let stored = keychain(move || {
         vault::stored::<PromAuth>(KEYCHAIN_SERVICE, &context, endpoint.shared, &current)
     })
     .await?;
-    let auth = stored.map_or(PromAuth::None, |s| s.auth);
-    Ok(auth.method().to_string())
+    Ok(match stored {
+        Ok(stored) => vault::StoredMethod::of(stored.auth.method(), None),
+        Err(shown) => shown,
+    })
 }
 
 /// Closes the cached connections of `context` (their port-forwards too)

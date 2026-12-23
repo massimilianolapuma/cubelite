@@ -4,7 +4,7 @@ import { tauriMockScript } from "./tauri-mock";
 
 const REFUSED = "Enter the Elasticsearch credentials for this cluster in Preferences → Integrations: the saved ones are for another cluster.";
 
-type Answer = { method: string; problem: string | null } | { error: string };
+type Answer = { method: string; problem: string | null; otherEndpoint: boolean } | { error: string };
 
 /** Preferences with a saved in-cluster Elasticsearch, whose stored credentials answer after `delay` ms. */
 async function openForm(page: Page, answer: Answer, delay = 0) {
@@ -55,7 +55,7 @@ const savedPattern = (page: Page) =>
   page.evaluate(() => JSON.parse(window.localStorage.getItem("cubelite.elastic.endpoints") ?? "{}")["prod-aks"].indexPattern);
 
 test("credentials refused for this cluster stay shown, and a save of another field keeps them", async ({ page }) => {
-  const { form, select } = await openForm(page, { method: "api-key", problem: REFUSED });
+  const { form, select } = await openForm(page, { method: "api-key", problem: REFUSED, otherEndpoint: false });
   await expect(form.getByRole("alert")).toHaveText(REFUSED);
   await expect(select).toHaveValue("api-key");
   await form.getByLabel("Index pattern").fill("audit-*");
@@ -76,7 +76,7 @@ test("a stored method that cannot be read is not shown as none, nor deleted by a
 });
 
 test("a save before the stored method is known deletes nothing", async ({ page }) => {
-  const { form, select } = await openForm(page, { method: "api-key", problem: null }, 2000);
+  const { form, select } = await openForm(page, { method: "api-key", problem: null, otherEndpoint: false }, 2000);
   await expect(select.locator("option:checked")).toHaveText("Checking…");
   await form.getByLabel("Index pattern").fill("audit-*");
   await form.getByRole("button", { name: "Save" }).click();
@@ -86,11 +86,24 @@ test("a save before the stored method is known deletes nothing", async ({ page }
 });
 
 test("the method the user picks is kept and saved, whatever the keychain answers later", async ({ page }) => {
-  const { form, select } = await openForm(page, { method: "api-key", problem: null }, 1500);
+  const { form, select } = await openForm(page, { method: "api-key", problem: null, otherEndpoint: false }, 1500);
   await expect(select.locator("option:checked")).toHaveText("Checking…");
   await select.selectOption("none");
   await expect(form.getByText("saved in the keychain: api-key")).toBeVisible();
   await expect(select).toHaveValue("none");
   await form.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => saves(page)).toEqual([{ method: "none" }]);
+});
+
+test("an edit typed while the stored method is read after a save is still unsaved", async ({ page }) => {
+  const { form, select } = await openForm(page, { method: "api-key", problem: null, otherEndpoint: false }, 1500);
+  await form.getByLabel("Index pattern").fill("audit-*");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => savedPattern(page)).toBe("audit-*");
+  await form.getByLabel("Index pattern").fill("other-*");
+  await expect(form.getByRole("button", { name: "Save" })).toBeEnabled();
+  await expect(select).toHaveValue("api-key");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Discard unsaved changes?" })).toBeVisible();
+  await expect(form.getByLabel("Index pattern")).toHaveValue("other-*");
 });

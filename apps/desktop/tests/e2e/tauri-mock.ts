@@ -1656,7 +1656,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
           ],
         };
       }
-      case "elastic_auth_method": return { method: "none", problem: null };
+      case "elastic_auth_method": return { method: "none", problem: null, otherEndpoint: false };
       case "integrations_detect": return window.__detectedIntegrations ?? null;
       case "elastic_test":
       case "elastic_save_auth":
@@ -1714,7 +1714,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         };
       case "prometheus_alert_expr":
         return args.alert && args.alert.name === "Watchdog" ? "vector(1)" : "e2e-rule";
-      case "prometheus_auth_method": return "none";
+      case "prometheus_auth_method": return { method: "none", problem: null, otherEndpoint: false };
       case "open_grafana_explore": {
         window.__grafanaOpened = args;
         return null;

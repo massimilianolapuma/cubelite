@@ -1890,16 +1890,25 @@ export function elasticSaveAuth(
   return invoke("elastic_save_auth", { kubeconfigPath, context, endpoint, auth });
 }
 
+/** What the keychain has for an endpoint, without the secret. */
+export interface StoredAuth<M extends string> {
+  method: M;
+  /** Why it cannot be used here, and what to do. */
+  problem: string | null;
+  /** What is stored belongs to another endpoint: `method` is "none", and saving "none" removes it. */
+  otherEndpoint: boolean;
+}
+
 /**
  * Stored method for this endpoint; `none` when the stored credentials belong
- * to another one. `problem` is a text for the user when they cannot be used on
+ * to another one, which `otherEndpoint` says. `problem` is a text for the user when they cannot be used on
  * the cluster `context` means now.
  */
 export function elasticAuthMethod(
   kubeconfigPath: string,
   context: string,
   endpoint: EsEndpoint,
-): Promise<{ method: EsAuthMethod; problem: string | null }> {
+): Promise<StoredAuth<EsAuthMethod>> {
   return invoke("elastic_auth_method", { kubeconfigPath, context, endpoint });
 }
 
@@ -2125,8 +2134,8 @@ export function prometheusSaveAuth(context: string, endpoint: PromEndpoint, auth
 }
 
 /** The stored method for this endpoint (never the secret). */
-export function prometheusAuthMethod(context: string, endpoint: PromEndpoint): Promise<PromAuthMethod> {
-  return invoke<PromAuthMethod>("prometheus_auth_method", { context, endpoint });
+export function prometheusAuthMethod(context: string, endpoint: PromEndpoint): Promise<StoredAuth<PromAuthMethod>> {
+  return invoke("prometheus_auth_method", { context, endpoint });
 }
 
 export function prometheusDisconnect(context: string): Promise<void> {

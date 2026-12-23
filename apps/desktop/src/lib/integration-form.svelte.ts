@@ -3,7 +3,7 @@
  * Prometheus #510): where the endpoint lives and the typed credentials.
  * Secrets are typed here and sent to the keychain; they are never read back.
  */
-import type { IntegrationTarget } from "#lib/tauri.ts";
+import type { IntegrationTarget, StoredAuth } from "#lib/tauri.ts";
 import { errorMessage } from "./errors.ts";
 import { urlProblem, type TargetMode } from "./integration.ts";
 
@@ -82,12 +82,8 @@ export class TargetForm {
   }
 }
 
-/** What the keychain has for an endpoint, without the secret. */
-export interface StoredAuth<M extends string> {
-  method: M;
-  /** Why it cannot be used here, and what to do. */
-  problem: string | null;
-}
+/** What the credentials fields hold at one moment. */
+type Typed = Pick<SecretFields<string>, "method" | "username" | "password" | "secret">;
 
 /**
  * Typed credentials: what the user entered, never what is stored. Nothing is
@@ -108,12 +104,28 @@ export class SecretFields<M extends string> {
   asking = $state(false);
   /** Why the stored credentials are not known, or cannot be used here. */
   problem = $state<string | null>(null);
+  /** The keychain has credentials of another endpoint in this one's place. */
+  #other = false;
   /** Told apart from the answers to earlier questions. */
   #question = 0;
 
-  /** Removing what is stored was asked for, not just shown. */
+  /**
+   * A save must send "none": the user chose it, or it is shown and what is
+   * stored is known to be of another endpoint. Not known is never enough.
+   */
   get removes(): boolean {
-    return this.touched && this.method === "none";
+    return this.method === "none" && (this.touched || this.#other);
+  }
+
+  /** "No authentication" is shown, and the keychain was not asked if that is so. */
+  get unasked(): boolean {
+    return this.method === "none" && !this.touched && this.stored === null;
+  }
+
+  /** What is typed now, for {@link saved}. */
+  typed(): Typed {
+    const { method, username, password, secret } = this;
+    return { method, username, password, secret };
   }
 
   clearSecrets(): void {
@@ -125,6 +137,7 @@ export class SecretFields<M extends string> {
     this.#question++;
     this.method = "none" as M;
     this.touched = false;
+    this.#other = false;
     this.username = "";
     this.stored = null;
     this.asking = false;
@@ -138,10 +151,12 @@ export class SecretFields<M extends string> {
     this.touched = true;
   }
 
-  /** What was typed is in the keychain: the choice is no longer pending. */
-  saved(): void {
-    this.touched = false;
-    this.clearSecrets();
+  /** `sent` is in the keychain: it leaves the form, what was typed since stays. */
+  saved(sent: Typed): void {
+    if (this.method === sent.method) this.touched = false;
+    if (this.username === sent.username) this.username = "";
+    if (this.password === sent.password) this.password = "";
+    if (this.secret === sent.secret) this.secret = "";
   }
 
   /** The stored method became known: shown unless the user chose another. */
@@ -149,6 +164,7 @@ export class SecretFields<M extends string> {
     this.#question++;
     this.asking = false;
     this.problem = null;
+    this.#other = false;
     this.stored = method;
     if (!this.touched) this.method = method;
   }
@@ -158,11 +174,13 @@ export class SecretFields<M extends string> {
     const question = ++this.#question;
     this.asking = true;
     this.problem = null;
+    this.#other = false;
     try {
-      const { method, problem } = await ask();
+      const { method, problem, otherEndpoint } = await ask();
       if (question !== this.#question) return;
       this.setStored(method);
       this.problem = problem;
+      this.#other = otherEndpoint;
     } catch (error) {
       if (question !== this.#question) return;
       this.asking = false;

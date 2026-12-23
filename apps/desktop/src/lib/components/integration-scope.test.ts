@@ -6,12 +6,12 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#lib/tauri.ts")>()),
   elasticTest: vi.fn(),
   elasticSaveAuth: vi.fn(async () => {}),
-  elasticAuthMethod: vi.fn(async () => ({ method: "none", problem: null })),
+  elasticAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   elasticDisconnect: vi.fn(async () => {}),
   prometheusDetect: vi.fn(),
   prometheusTest: vi.fn(),
   prometheusSaveAuth: vi.fn(async () => {}),
-  prometheusAuthMethod: vi.fn(async () => "none"),
+  prometheusAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   prometheusDisconnect: vi.fn(async () => {}),
 }));
 
@@ -47,7 +47,7 @@ const context = (name: string) => ({ name }) as ContextInfo;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(prometheusAuthMethod).mockResolvedValue("none");
+  vi.mocked(prometheusAuthMethod).mockResolvedValue({ method: "none", problem: null, otherEndpoint: false });
   app.activeCluster = "aks-prod";
   app.kubeconfigPath = "/k";
   clusters.contexts = [context("aks-prod"), context("aks-test"), context("minikube")];

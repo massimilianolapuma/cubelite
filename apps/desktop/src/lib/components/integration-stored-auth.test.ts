@@ -40,7 +40,9 @@ const FORMS = [
       elastic.setEndpoint("prod", { target, indexPattern: "logs-*", preset: "ecs", kibanaUrl: null, skipTlsVerify: false }),
     savedUrl: () => (elastic.endpointFor("prod")?.target as { url?: string } | undefined)?.url,
     stored: (method: Promise<"bearer" | "none">) =>
-      vi.mocked(elasticAuthMethod).mockImplementation(async () => ({ method: await method, problem: null })),
+      vi.mocked(elasticAuthMethod).mockImplementation(async () => ({ method: await method, problem: null, otherEndpoint: false })),
+    asked: vi.mocked(elasticAuthMethod),
+    saving: vi.mocked(elasticSaveAuth),
     sent: () => vi.mocked(elasticSaveAuth).mock.calls.map((c) => c[3]),
   },
   {
@@ -50,7 +52,10 @@ const FORMS = [
     setUp: () =>
       prometheus.setEndpoint("prod", { target, cluster: null, grafanaUrl: null, grafanaDatasource: null, skipTlsVerify: false }),
     savedUrl: () => (prometheus.endpointFor("prod")?.target as { url?: string } | undefined)?.url,
-    stored: (method: Promise<"bearer" | "none">) => vi.mocked(prometheusAuthMethod).mockImplementation(() => method),
+    stored: (method: Promise<"bearer" | "none">) =>
+      vi.mocked(prometheusAuthMethod).mockImplementation(async () => ({ method: await method, problem: null, otherEndpoint: false })),
+    asked: vi.mocked(prometheusAuthMethod),
+    saving: vi.mocked(prometheusSaveAuth),
     sent: () => vi.mocked(prometheusSaveAuth).mock.calls.map((c) => c[2]),
   },
 ];
@@ -156,5 +161,132 @@ describe.each(FORMS)("the stored credentials in the $name form", (form) => {
     expect(select()).toHaveDisplayValue("Checking…");
     next.give("none");
     await waitFor(() => expect(select()).toHaveValue("none"));
+  });
+
+  it("are read once after a save, which does not wait for them", async () => {
+    form.stored(Promise.resolve("bearer"));
+    render(form.component);
+    await waitFor(() => expect(select()).toHaveValue("bearer"));
+    const slow = answer();
+    form.stored(slow.pending);
+    form.asked.mockClear();
+    await setUrl(form.url, "https://one.example/path");
+    await click("Save");
+    await waitFor(() => expect(form.savedUrl()).toBe("https://one.example/path"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    expect(form.asked).toHaveBeenCalledTimes(1);
+    expect(app.unsavedEdits()).toEqual([]);
+
+    // Typed before the answer: unsaved, and still so after it.
+    await setUrl(form.url, "https://one.example/other");
+    expect(app.unsavedEdits()).not.toEqual([]);
+    slow.give("bearer");
+    await waitFor(() => expect(select()).toHaveValue("bearer"));
+    expect(app.unsavedEdits()).not.toEqual([]);
+    expect(screen.getByLabelText(form.url)).toHaveValue("https://one.example/other");
+  });
+
+  it("do not cost what is typed while they are being saved", async () => {
+    form.stored(Promise.resolve("none"));
+    render(form.component);
+    await waitFor(() => expect(select()).toHaveValue("none"));
+    await fireEvent.change(select(), { target: { value: "bearer" } });
+    const token = () => screen.getByLabelText("Bearer token");
+    await fireEvent.input(token(), { target: { value: "first" } });
+    let done!: () => void;
+    form.saving.mockImplementationOnce(() => new Promise<void>((resolve) => (done = resolve)));
+    form.stored(Promise.resolve("bearer"));
+    await click("Save");
+    await setUrl(form.url, "https://one.example/other");
+    done();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    expect(screen.getByLabelText(form.url)).toHaveValue("https://one.example/other");
+    expect(app.unsavedEdits()).not.toEqual([]);
+    // What was saved is no longer in the form.
+    expect(token()).toHaveValue("");
+    await setUrl(form.url, "https://one.example");
+    expect(app.unsavedEdits()).toEqual([]);
+  });
+
+  it("stay typed when they are refused", async () => {
+    form.stored(Promise.resolve("none"));
+    render(form.component);
+    await waitFor(() => expect(select()).toHaveValue("none"));
+    await fireEvent.change(select(), { target: { value: "bearer" } });
+    await fireEvent.input(screen.getByLabelText("Bearer token"), { target: { value: "typed" } });
+    form.saving.mockRejectedValueOnce("The credentials were not saved");
+    await click("Save");
+    expect(await screen.findByRole("alert")).toHaveTextContent("were not saved");
+    expect(screen.getByLabelText("Bearer token")).toHaveValue("typed");
+    expect(app.unsavedEdits()).not.toEqual([]);
+  });
+
+  const OTHER = { method: "none", problem: "They belong to another endpoint", otherEndpoint: true } as const;
+
+  it("of another endpoint are removed by a first save with No authentication", async () => {
+    elastic.setEndpoint("prod", null);
+    prometheus.setEndpoint("prod", null);
+    form.asked.mockResolvedValue(OTHER);
+    render(form.component);
+    await fireEvent.click(screen.getByRole("radio", { name: "External" }));
+    await setUrl(form.url, "https://two.example");
+    await click("Save");
+    await waitFor(() => expect(form.savedUrl()).toBe("https://two.example"));
+    expect(form.sent()).toEqual([{ method: "none" }]);
+  });
+
+  it("of another endpoint are said, and removed by a save with No authentication", async () => {
+    form.asked.mockResolvedValue(OTHER);
+    render(form.component);
+    expect(await screen.findByRole("alert")).toHaveTextContent("another endpoint");
+    expect(select()).toHaveValue("none");
+    form.stored(Promise.resolve("none"));
+    await click("Save");
+    await waitFor(() => expect(form.sent()).toEqual([{ method: "none" }]));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("are not removed by a first save when they cannot be read", async () => {
+    elastic.setEndpoint("prod", null);
+    prometheus.setEndpoint("prod", null);
+    form.asked.mockRejectedValue("Keychain error: locked");
+    render(form.component);
+    await fireEvent.click(screen.getByRole("radio", { name: "External" }));
+    await setUrl(form.url, "https://two.example");
+    await click("Save");
+    await waitFor(() => expect(form.savedUrl()).toBe("https://two.example"));
+    expect(form.sent()).toEqual([]);
+  });
+
+  it("are read once after a save that changes nothing else", async () => {
+    form.stored(Promise.resolve("bearer"));
+    render(form.component);
+    await waitFor(() => expect(select()).toHaveValue("bearer"));
+    form.asked.mockClear();
+    await fireEvent.input(screen.getByLabelText("Bearer token"), { target: { value: "new" } });
+    await click("Save");
+    await waitFor(() => expect(form.sent()).toEqual([{ method: "bearer", token: "new" }]));
+    await waitFor(() => expect(app.unsavedEdits()).toEqual([]));
+    await waitFor(() => expect(select()).toHaveValue("bearer"));
+    expect(form.asked).toHaveBeenCalledTimes(1);
+  });
+
+  it("are removed by a first save also when the context changes meanwhile", async () => {
+    elastic.setEndpoint("prod", null);
+    prometheus.setEndpoint("prod", null);
+    const slow = answer();
+    form.asked.mockImplementationOnce(async () => {
+      await slow.pending;
+      return OTHER;
+    });
+    render(form.component);
+    await fireEvent.click(screen.getByRole("radio", { name: "External" }));
+    await setUrl(form.url, "https://two.example");
+    await click("Save");
+    app.activeCluster = "staging";
+    await waitFor(() => expect(screen.queryByLabelText(form.url)).not.toBeInTheDocument());
+    slow.give("none");
+    await waitFor(() => expect(form.savedUrl()).toBe("https://two.example"));
+    expect(form.saving.mock.calls.map((call) => call.includes("prod"))).toEqual([true]);
   });
 });

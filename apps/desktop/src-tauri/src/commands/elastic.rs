@@ -17,9 +17,9 @@ use cubelite_core::elastic::{
 use cubelite_core::elastic::cluster_filter::{self, ClusterFilter};
 use cubelite_core::integration;
 use cubelite_core::prometheus::Workload;
-use cubelite_core::{ClusterIdentity, KubeClient, SameCluster};
+use cubelite_core::{Cluster, ClusterIdentity, KubeClient, NoUid, SameCluster};
 
-use super::vault;
+use super::vault::{self, StoredMethod};
 use super::web_ui::{http_base, open_in_browser};
 use tauri::State;
 
@@ -62,20 +62,53 @@ fn is_secret(auth: &EsAuth) -> bool {
 
 const NO_CLUSTER: &str = "Enter the Elasticsearch credentials again in Preferences → Integrations: the saved ones are from before CubeLite tied them to a cluster, so it cannot tell which cluster they are for. They were not sent.";
 
-const OTHER_CLUSTER: &str = "Enter the Elasticsearch credentials for this cluster in Preferences → Integrations: the saved ones are for another cluster, or the server or the certificate authority of this context changed. They were not sent.";
+const OTHER_CLUSTER: &str = "Enter the Elasticsearch credentials for this cluster in Preferences → Integrations: the saved ones are for another cluster, or the server, the certificate authority or the sign-in command of this context changed. They were not sent.";
 
-/// The cluster `kube` goes to, for a secret to be tied to; what to do when it
-/// cannot be told.
+/// Why the UID of `cluster` is not known.
+fn reason(cluster: &Cluster) -> String {
+    cluster
+        .no_uid
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default()
+}
+
+/// Whether the cluster answered, but does not let this user read its UID.
+fn refuses(cluster: &Cluster) -> bool {
+    matches!(cluster.no_uid, Some(NoUid::Refused(_)))
+}
+
+/// The cluster `kube` goes to, for a secret to be saved for; what to do when
+/// it cannot be told from another one.
 async fn told(kube: &KubeClient) -> Result<&ClusterIdentity, String> {
     let cluster = kube.cluster().await;
     if cluster.identity.is_told() {
         return Ok(&cluster.identity);
     }
-    let reason = cluster.no_uid.as_ref().map(ToString::to_string);
+    let what_to_do = if !refuses(cluster) {
+        "Try again when the cluster runs."
+    } else if cluster.identity.is_local() {
+        "Only its kube-system namespace tells it from the other clusters on this computer: use a user that can read it, or an external https:// endpoint."
+    } else {
+        "Its certificate is not verified, so only its kube-system namespace tells it from another one: use a user that can read it, add the cluster's certificate authority to the kubeconfig, or use an external https:// endpoint."
+    };
     Err(format!(
-        "CubeLite does not save or send Elasticsearch credentials here: it cannot tell this cluster from another one, because its certificate is not verified and its kube-system namespace cannot be read ({}). Add the cluster's certificate authority to the kubeconfig, or use an external https:// endpoint.",
-        reason.unwrap_or_default()
+        "The Elasticsearch credentials were not saved: this cluster could not be asked which one it is ({}). {what_to_do}",
+        reason(cluster)
     ))
+}
+
+/// Said for saved credentials when it is not known which cluster this is.
+fn not_asked(cluster: &Cluster) -> String {
+    let what_to_do = if refuses(cluster) {
+        "Use a user that can read its kube-system namespace. Enter them again only if you know that it is the same cluster."
+    } else {
+        "Try again when the cluster runs."
+    };
+    format!(
+        "The saved Elasticsearch credentials were not sent: this cluster could not be asked which one it is ({}). {what_to_do}",
+        reason(cluster)
+    )
 }
 
 /// Whether using `stored` with `endpoint` depends on the cluster.
@@ -83,34 +116,52 @@ fn is_tied(stored: &vault::Stored<EsAuth>, endpoint: &EsEndpoint) -> bool {
     is_secret(&stored.auth) && matches!(endpoint.target, EsTarget::InCluster { .. })
 }
 
-/// Refuses a secret for an endpoint inside a cluster unless it was saved for
-/// the cluster `kube` goes to.
-async fn check_cluster(stored: &vault::Stored<EsAuth>, kube: &KubeClient) -> Result<(), String> {
+/// The cluster `kube` goes to, if it is the one `stored` was saved for.
+async fn check_cluster<'a>(
+    stored: &vault::Stored<EsAuth>,
+    kube: &'a KubeClient,
+) -> Result<&'a ClusterIdentity, String> {
     let saved_for = stored.cluster.as_ref().ok_or(NO_CLUSTER)?;
-    match saved_for.same_as(told(kube).await?) {
-        SameCluster::Yes => Ok(()),
-        SameCluster::No | SameCluster::Unknown => Err(OTHER_CLUSTER.to_string()),
+    let cluster = kube.cluster().await;
+    match saved_for.same_as(&cluster.identity) {
+        SameCluster::Yes => Ok(&cluster.identity),
+        SameCluster::No => Err(OTHER_CLUSTER.to_string()),
+        SameCluster::Unknown => Err(not_asked(cluster)),
     }
 }
 
 /// Credentials stored for `context` (or the default, #528), usable only with
 /// `endpoint`, on the cluster of the very client that will carry them;
-/// `EsAuth::None` when nothing is stored.
+/// `EsAuth::None` when nothing is stored. A record without the UID of its
+/// cluster gets it here, so that from then on only that cluster passes.
 async fn load_auth(
     context: &str,
     endpoint: &EsEndpoint,
     kube: Option<&KubeClient>,
 ) -> Result<EsAuth, String> {
-    let (binding, shared, context) = (binding(endpoint)?, endpoint.shared, context.to_string());
-    let stored =
-        keychain(move || vault::load(KEYCHAIN_SERVICE, &context, shared, &binding)).await?;
+    let (binding, shared, owner) = (binding(endpoint)?, endpoint.shared, context.to_string());
+    let stored = keychain(move || vault::load(KEYCHAIN_SERVICE, &owner, shared, &binding)).await?;
     let Some(stored) = stored else {
         return Ok(EsAuth::None);
     };
-    if is_tied(&stored, endpoint) {
-        check_cluster(&stored, kube.ok_or("No cluster connection")?).await?;
+    if !is_tied(&stored, endpoint) {
+        return Ok(stored.auth);
     }
-    Ok(stored.auth)
+    let now = check_cluster(&stored, kube.ok_or("No cluster connection")?).await?;
+    let auth = stored.auth.clone();
+    if now.has_uid() && stored.cluster.as_ref().is_some_and(|c| !c.has_uid()) {
+        let completed = vault::Stored {
+            binding: stored.binding.clone(),
+            cluster: Some(now.clone()),
+            auth: auth.clone(),
+        };
+        // An endpoint inside a cluster is never the shared default. They can
+        // be used also when this fails; the next use tries again.
+        let owner = context.to_string();
+        let _ =
+            keychain(move || vault::replace(KEYCHAIN_SERVICE, &owner, &stored, &completed)).await;
+    }
+    Ok(auth)
 }
 
 fn store_auth(
@@ -314,18 +365,8 @@ pub async fn elastic_save_auth(
     Ok(())
 }
 
-/// What the form shows of the stored credentials.
-#[derive(Debug, PartialEq, serde::Serialize)]
-pub struct StoredMethod {
-    /// `none`, `basic`, `api-key`, `bearer`, `eck-user`.
-    method: &'static str,
-    /// Why they cannot be used on the cluster the context means now, and what
-    /// to do.
-    problem: Option<String>,
-}
-
 /// The auth method stored for `endpoint`, never the secret; `none` when the
-/// stored one belongs to another endpoint. One that cannot be used here is
+/// stored one belongs to another endpoint, which is said. One that cannot be used here is
 /// still told, with the reason: the form must not take it for `none`.
 #[tauri::command]
 pub async fn elastic_auth_method(
@@ -341,24 +382,19 @@ async fn auth_method(key: &ConnKey, endpoint: EsEndpoint) -> Result<StoredMethod
     let stored =
         keychain(move || vault::stored::<EsAuth>(KEYCHAIN_SERVICE, &context, shared, &binding))
             .await?;
-    let Some(stored) = stored else {
-        return Ok(StoredMethod {
-            method: method(&EsAuth::None),
-            problem: None,
-        });
+    let stored = match stored {
+        Ok(stored) => stored,
+        Err(shown) => return Ok(shown),
     };
     let usable = if is_tied(&stored, &endpoint) {
         match kube(&key.0, &key.1).await {
-            Ok(kube) => check_cluster(&stored, &kube).await,
+            Ok(kube) => check_cluster(&stored, &kube).await.map(|_| ()),
             Err(e) => Err(e),
         }
     } else {
         Ok(())
     };
-    Ok(StoredMethod {
-        method: method(&stored.auth),
-        problem: usable.err(),
-    })
+    Ok(StoredMethod::of(method(&stored.auth), usable.err()))
 }
 
 /// Uses ECK's `elastic` user for this in-cluster endpoint: checks it can be
@@ -519,7 +555,7 @@ mod tests {
 
     fn stored(method: &'static str, problem: Option<&str>) -> Result<StoredMethod, String> {
         let problem = problem.map(str::to_string);
-        Ok(StoredMethod { method, problem })
+        Ok(StoredMethod::of(method, problem))
     }
 
     fn secret() -> EsAuth {
@@ -568,17 +604,22 @@ mod tests {
         server.set_uid(None);
         let error = refused(&key, &endpoint).await;
         assert!(
-            error.contains("cannot tell this cluster from another one")
+            error.contains("could not be asked which one it is")
                 && error.contains("Forbidden")
-                && error.contains("certificate authority"),
+                && !error.contains("another cluster"),
             "{error}"
         );
         assert_eq!(
             auth_method(&key, endpoint.clone()).await,
             stored("api-key", Some(&error))
         );
-        let saved = save_auth(&key, endpoint.clone(), secret()).await;
-        assert_eq!(saved, Err(error));
+        let error = save_auth(&key, endpoint.clone(), secret())
+            .await
+            .expect_err("not saved");
+        assert!(
+            error.contains("were not saved") && error.contains("on this computer"),
+            "{error}"
+        );
         assert_only_asked_its_uid(&server.requests());
 
         // Without a secret it can be used, but no connection is reused.
@@ -710,26 +751,170 @@ mod tests {
         assert!(old.requests().is_empty() && !new.requests().is_empty());
     }
 
+    /// A record for `cluster`, as saved when it told `uid`.
+    async fn put(key: &ConnKey, uid: Option<&str>) {
+        let reached = cubelite_core::Reached::now(&key.0, Some(&key.1))
+            .await
+            .expect("kubeconfig");
+        let mut cluster = serde_json::to_value(reached.identity()).expect("json");
+        if let Some(uid) = uid {
+            cluster["uid"] = uid.into();
+        }
+        let cluster = serde_json::from_value(cluster).expect("identity");
+        store_auth(&key.1, &in_cluster(), Some(cluster), &secret()).expect("store");
+    }
+
     #[tokio::test]
-    async fn a_verified_cluster_is_told_by_its_ca_also_without_its_uid() {
+    async fn credentials_of_a_cluster_that_does_not_run_wait_for_it() {
         memory_keychain();
-        // Nothing answers here: the UID stays unknown.
-        const SERVER: &str = "https://127.0.0.1:1";
-        let file = KubeconfigFile::new("es-verified", SERVER, CA_A);
+        // Verified, on this computer; nothing answers.
+        let file = KubeconfigFile::new("es-stopped", "https://127.0.0.1:1", CA_A);
         let (key, endpoint) = (file.key(), in_cluster());
+        let saved = save_auth(&key, endpoint.clone(), secret()).await;
+        let error = saved.expect_err("no UID to save them for");
+        assert!(
+            error.contains("were not saved") && error.contains("when the cluster runs"),
+            "{error}"
+        );
+        assert_eq!(
+            auth_method(&key, endpoint.clone()).await,
+            stored("none", None)
+        );
+
+        put(&key, Some("one")).await;
+        for port in [1, 2] {
+            file.write(&format!("https://127.0.0.1:{port}"), CA_A);
+            let error = refused(&key, &endpoint).await;
+            assert!(
+                error.contains("were not sent")
+                    && error.contains("when the cluster runs")
+                    && !error.contains("another cluster"),
+                "{error}"
+            );
+            let shown = auth_method(&key, endpoint.clone()).await;
+            assert_eq!(shown, stored("api-key", Some(&error)));
+        }
+        file.write("https://127.0.0.1:1", CA_B);
+        let shown = auth_method(&key, endpoint.clone()).await;
+        assert_eq!(shown, stored("api-key", Some(OTHER_CLUSTER)));
+        // A kubeconfig that cannot be read does not hide them either.
+        file.write_cluster("server: [");
+        let shown = auth_method(&key, endpoint).await.expect("answer");
+        assert!(shown.method == "api-key" && shown.problem.is_some());
+    }
+
+    /// Loopback in a spelling no kubeconfig has: verified, and it counts as
+    /// remote. Nothing answers.
+    const REMOTE: &str = "https://[::ffff:127.0.0.1]:1";
+
+    #[tokio::test]
+    async fn a_remote_cluster_that_refuses_its_uid_does_not_get_what_was_saved_with_one() {
+        memory_keychain();
+        let file = KubeconfigFile::new("es-gateway", REMOTE, CA_A);
+        let (key, endpoint) = (file.key(), in_cluster());
+        put(&key, Some("one")).await;
+        let error = refused(&key, &endpoint).await;
+        assert!(
+            error.contains("could not be asked which one it is"),
+            "{error}"
+        );
+
+        // Saved while it could not be read: its address and CA are enough.
         save_auth(&key, endpoint.clone(), secret())
             .await
             .expect("save");
-        let method = || auth_method(&key, endpoint.clone());
-        assert_eq!(method().await, stored("api-key", None));
-        for (server, ca) in [(SERVER, CA_B), ("https://127.0.0.1:2", CA_A)] {
-            file.write(server, ca);
-            assert_eq!(method().await, stored("api-key", Some(OTHER_CLUSTER)));
-        }
-        // A kubeconfig that cannot be read does not hide them either.
-        file.write_cluster("server: [");
-        let answer = method().await.expect("answer");
-        assert!(answer.method == "api-key" && answer.problem.is_some());
+        assert_eq!(auth_method(&key, endpoint).await, stored("api-key", None));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn another_sign_in_command_is_another_cluster_while_no_uid_is_known() {
+        memory_keychain();
+        let file = KubeconfigFile::new("es-command", REMOTE, CA_A);
+        let (key, endpoint) = (file.key(), in_cluster());
+        let _runs = file.use_exec_plugin();
+        put(&key, None).await;
+        assert_eq!(
+            auth_method(&key, endpoint.clone()).await,
+            stored("api-key", None)
+        );
+        file.use_user("{token: t}");
+        assert_eq!(
+            auth_method(&key, endpoint).await,
+            stored("api-key", Some(OTHER_CLUSTER))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_record_without_the_uid_gets_it_at_the_first_use() {
+        memory_keychain();
+        let (server, ca) = ApiServer::start_tls().await;
+        let file = KubeconfigFile::new("es-complete", &server.remote_url(), &ca);
+        let (key, endpoint) = (file.key(), in_cluster());
+        server.set_uid(None);
+        save_auth(&key, endpoint.clone(), secret())
+            .await
+            .expect("save");
+        let connect = || async { connection(&ElasticState::default(), &key, &endpoint).await };
+        connect().await.expect("not known then, nor now");
+        server.set_uid(Some("one"));
+        connect().await.expect("not known then");
+        // From now on it must be the same one, and say so.
+        server.set_uid(Some("two"));
+        let error = refused(&key, &endpoint).await;
+        assert!(error.contains("for another cluster"), "{error}");
+        server.set_uid(None);
+        let error = refused(&key, &endpoint).await;
+        assert!(
+            error.contains("could not be asked which one it is"),
+            "{error}"
+        );
+        server.set_uid(Some("one"));
+        connect().await.expect("the same cluster");
+    }
+
+    #[tokio::test]
+    async fn a_verified_cluster_on_this_computer_is_the_same_after_a_restart() {
+        memory_keychain();
+        let (server, ca) = ApiServer::start_tls().await;
+        let file = KubeconfigFile::new("es-restart", "https://127.0.0.1:1", &ca);
+        let (key, endpoint) = (file.key(), in_cluster());
+        // As saved when it was at port 1.
+        put(&key, Some("one")).await;
+        file.write(&server.url, &ca);
+        server.set_uid(Some("one"));
+        connection(&ElasticState::default(), &key, &endpoint)
+            .await
+            .expect("the same cluster on another port");
+        server.set_uid(Some("two"));
+        let error = refused(&key, &endpoint).await;
+        assert!(error.contains("for another cluster"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn what_is_stored_for_another_endpoint_is_said() {
+        memory_keychain();
+        let key = ("/no/such/file".to_string(), "es-moved".to_string());
+        let external = |url: &str| -> EsEndpoint {
+            serde_json::from_value(serde_json::json!({
+                "target": { "kind": "external", "url": url }, "indexPattern": "logs-*"
+            }))
+            .expect("endpoint")
+        };
+        save_auth(&key, external("https://old.example"), secret())
+            .await
+            .expect("save");
+        let new = external("https://new.example");
+        let shown = auth_method(&key, new.clone()).await.expect("answer");
+        assert!(shown.other_endpoint && shown.method == "none");
+        assert!(shown.problem.expect("problem").contains("another endpoint"));
+        save_auth(&key, new.clone(), EsAuth::None)
+            .await
+            .expect("remove");
+        assert_eq!(auth_method(&key, new.clone()).await, stored("none", None));
+        connection(&ElasticState::default(), &key, &new)
+            .await
+            .expect("nothing in the way");
     }
 
     #[cfg(unix)]

@@ -9,8 +9,13 @@ use std::sync::{Arc, LazyLock, Mutex, Once};
 
 use keyring::credential::{Credential, CredentialApi, CredentialBuilderApi};
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio_rustls::{rustls, TlsAcceptor};
+
+/// A connection, with TLS or without.
+trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 
 /// Two self-signed certificates (no private key was kept).
 pub(crate) const CA_A: &str = "-----BEGIN CERTIFICATE-----
@@ -57,8 +62,36 @@ pub(crate) struct ApiServer {
 
 impl ApiServer {
     pub(crate) async fn start() -> Self {
+        Self::serve(None).await
+    }
+
+    /// One that proves who it is, and its CA as PEM: a verified cluster.
+    pub(crate) async fn start_tls() -> (Self, String) {
+        let names = ["127.0.0.1".to_string(), "::ffff:127.0.0.1".to_string()];
+        let made = rcgen::generate_simple_self_signed(names).expect("certificate");
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+        #[allow(deprecated)] // As in the app (#761).
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![made.cert.der().clone()], key.into())
+            .expect("server");
+        let server = Self::serve(Some(TlsAcceptor::from(Arc::new(config)))).await;
+        (server, made.cert.pem())
+    }
+
+    /// Its URL in a spelling of loopback that no kubeconfig has: it counts as
+    /// a remote one.
+    pub(crate) fn remote_url(&self) -> String {
+        self.url.replace("127.0.0.1", "[::ffff:127.0.0.1]")
+    }
+
+    async fn serve(tls: Option<TlsAcceptor>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        let url = format!("{scheme}://{}", listener.local_addr().expect("addr"));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
         let uid = Arc::new(Mutex::new(Some(url.clone())));
@@ -68,7 +101,14 @@ impl ApiServer {
         // Accepted and never answered; closed when the test ends.
         let mut held = Vec::new();
         tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
+            while let Ok((socket, _)) = listener.accept().await {
+                let mut socket: Box<dyn Stream> = match &tls {
+                    None => Box::new(socket),
+                    Some(tls) => match tls.accept(socket).await {
+                        Ok(socket) => Box::new(socket),
+                        Err(_) => continue,
+                    },
+                };
                 let mut head = Vec::new();
                 let mut buf = [0u8; 4096];
                 while !head.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -98,6 +138,7 @@ impl ApiServer {
                     body.len()
                 );
                 let _ = socket.write_all(reply.as_bytes()).await;
+                let _ = socket.shutdown().await;
             }
         });
         Self {
@@ -222,17 +263,23 @@ impl KubeconfigFile {
         let script = self.dir.path().join("plugin");
         let text = format!("echo x >> '{}'\necho '{credential}'\n", count.display());
         std::fs::write(&script, text).expect("write plugin");
-        let old = self.user.lock().expect("user").clone();
-        let new = format!(
+        let user = format!(
             "{{exec: {{apiVersion: client.authentication.k8s.io/v1beta1, command: /bin/sh, \
              args: ['{}'], interactiveMode: Never}}}}",
             script.display()
         );
-        let config = self.dir.path().join("config");
-        let text = std::fs::read_to_string(&config).expect("read kubeconfig");
-        std::fs::write(&config, text.replace(&old, &new)).expect("write kubeconfig");
-        *self.user.lock().expect("user") = new;
+        self.use_user(&user);
         move || std::fs::read_to_string(&count).map_or(0, |runs| runs.lines().count())
+    }
+
+    /// Gives the context another user.
+    #[cfg(unix)]
+    pub(crate) fn use_user(&self, user: &str) {
+        let config = self.dir.path().join("config");
+        let mut old = self.user.lock().expect("user");
+        let text = std::fs::read_to_string(&config).expect("read kubeconfig");
+        std::fs::write(&config, text.replace(&*old, user)).expect("write kubeconfig");
+        *old = user.to_string();
     }
 
     pub(crate) fn path(&self) -> String {
