@@ -1,0 +1,478 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// A context name is not a cluster: a kubeconfig reload can make the active one
+// mean another server. The stores are the real ones; the backend is a
+// kubeconfig (which file wins the name, which server it gives) and one set of
+// objects per server.
+
+interface File {
+  source: string;
+  server: string;
+}
+/** What each kubeconfig spec holds: context name → its file and its server. */
+let specs: Record<string, Record<string, File>>;
+/** The spec `kubeconfig_sources` resolves the list to. */
+let resolved = "";
+/** Requests that reached a server, as "<command> <server>". */
+let sent: string[] = [];
+
+function serverOf(spec: string, context: string | undefined): string {
+  const file = specs[spec]?.[context ?? ""];
+  if (!file) throw new Error(`context ${context} not found`);
+  return file.server;
+}
+function ask<T>(command: string, spec: string, context: string | undefined, answer: (server: string) => T): T {
+  const server = serverOf(spec, context);
+  sent.push(`${command} ${server}`);
+  return answer(server);
+}
+
+vi.mock("#lib/tauri.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#lib/tauri.ts")>();
+  const answer = (name: string) => (name.startsWith("list") ? { items: [], failed: [] } : undefined);
+  return Object.fromEntries(
+    Object.entries(actual).map(([name, value]) => [name, typeof value === "function" ? vi.fn(async () => answer(name)) : value]),
+  );
+});
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(async () => {}) }));
+
+import * as tauri from "#lib/tauri.ts";
+import type { ContextInfo, DeploymentInfo, PodInfo } from "#lib/tauri.ts";
+import { activeClusterRef, elsewhere, onScreen, refKey } from "./cluster-ref";
+import { app } from "./app.svelte";
+import { clusterSettings } from "./cluster-settings.svelte";
+import { clusters } from "./clusters.svelte";
+import { dynamic } from "./dynamic.svelte";
+import { integrations } from "./integrations.svelte";
+import { lists } from "./lists.svelte";
+import { logPanel } from "./logPanel.svelte";
+import { mutations, SCALE_DEBOUNCE_MS } from "./mutations.svelte";
+import { namespaceAccess } from "./namespace-access.svelte";
+import { namespaceMemory } from "./namespace-memory.svelte";
+import { portforward } from "./portforward.svelte";
+import { resourceEditor } from "./resourceEditor.svelte";
+import { resources } from "./resources.svelte";
+import { settings } from "./settings.svelte";
+import { installLocalStorageMock } from "./storage-mock";
+import { toasts } from "./toasts.svelte";
+import { scoped } from "./scoped-mock";
+
+const A = "https://a:6443";
+const B = "https://b:6443";
+const LAB = "https://lab:6443";
+const lab: File = { source: "/x/lab.yaml", server: LAB };
+const BOTH = "/x/a.yaml:/x/b.yaml";
+const ONLY_B = "/x/b.yaml";
+const HOME = "/home/u/.kube/config";
+const MEMORY = "cubelite.namespaces.byContext";
+
+const podOf = (server: string): PodInfo => ({
+  name: "db-0",
+  namespace: "default",
+  phase: "Running",
+  ready: true,
+  restarts: 0,
+  ready_containers: 1,
+  total_containers: 1,
+  node: server,
+  pod_ip: null,
+  qos_class: null,
+  containers: [],
+  labels: {},
+  creation_timestamp: null,
+});
+const deploymentOf = (server: string) =>
+  ({ name: "api", namespace: "default", replicas: server === A ? 5 : 2, images: [], conditions: [] }) as unknown as DeploymentInfo;
+
+const contextsOf = (spec: string): ContextInfo[] =>
+  Object.entries(specs[spec] ?? {}).map(([name, file]) => ({
+    name,
+    cluster_server: file.server,
+    namespace: "default",
+    source: file.source,
+    is_active: name === "default",
+  }));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+const nodes = () => resources.pods.map((p) => p.node);
+let namespaces: Record<string, string[]>;
+
+beforeEach(async () => {
+  vi.useRealTimers();
+  vi.clearAllMocks();
+  installLocalStorageMock();
+  sent = [];
+  specs = {
+    [BOTH]: { default: { source: "/x/a.yaml", server: A }, lab },
+    [ONLY_B]: { default: { source: "/x/b.yaml", server: B }, lab },
+    [HOME]: { default: { source: HOME, server: A }, lab },
+  };
+  namespaces = { [A]: ["default"], [B]: ["default"], [LAB]: ["default"] };
+  resolved = BOTH;
+  vi.mocked(tauri.kubeconfigSources).mockImplementation(async () => ({ spec: resolved, sources: [], origin: "custom" }));
+  vi.mocked(tauri.listContexts).mockImplementation(async (spec) => contextsOf(spec ?? ""));
+  vi.mocked(tauri.clusterSettings).mockRejectedValue(new Error("none"));
+  vi.mocked(tauri.probeCluster).mockImplementation(async (spec, context) =>
+    ask("probe", spec, context, () => ({ context, reachable: true, version: null, node_count: null, pod_count: null, issue_pod_count: null, capacity: null, error: null })),
+  );
+  vi.mocked(tauri.listPods).mockImplementation(async (spec, _ns, c) => ask("pods", spec, c, (s) => scoped([podOf(s)])));
+  vi.mocked(tauri.listDeployments).mockImplementation(async (spec, _ns, c) => ask("deployments", spec, c, (s) => scoped([deploymentOf(s)])));
+  vi.mocked(tauri.listNamespaces).mockImplementation(async (spec, c) =>
+    ask("namespaces", spec, c, (s) => (namespaces[s] ?? ["default"]).map((name) => ({ name, status: "Active" }) as unknown as tauri.NamespaceInfo)),
+  );
+  vi.mocked(tauri.listEvents).mockResolvedValue(scoped([]));
+  vi.mocked(tauri.listPodMetrics).mockResolvedValue(scoped([]));
+  vi.mocked(tauri.clusterCapacity).mockResolvedValue([]);
+  vi.mocked(tauri.discoverResourceKinds).mockResolvedValue([]);
+  let watch = 0;
+  vi.mocked(tauri.watchResources).mockImplementation(async (spec, kind, _ns, c) => ask("watch", spec, c, (s) => `${s} ${kind} ${++watch}`));
+  vi.mocked(tauri.restartDeployment).mockImplementation(async (spec, _ns, _n, c) => ask("restart", spec, c, () => undefined));
+  vi.mocked(tauri.scaleDeployment).mockImplementation(async (spec, _ns, _n, r, c) => ask(`scale ${r}`, spec, c, () => undefined));
+  let forward = 0;
+  vi.mocked(tauri.startPortForward).mockImplementation(async (spec, _ns, _p, _l, _r, c) => ask("forward", spec, c, () => ({ id: `f${++forward}`, localPort: 5432 })));
+  vi.mocked(tauri.getPodContainers).mockResolvedValue([]);
+  toasts.items = [];
+  settings.refreshInterval.value = 0;
+  settings.kubeconfigPaths.value = [];
+  namespaceMemory.turnOff();
+  portforward.sessions = [];
+  app.connecting = null;
+  app.view = "overview";
+  clusters.contexts = [];
+  app.activeCluster = null;
+  await clusters.reloadKubeconfig("startup");
+  await clusters.connectFirst("default");
+  expect(nodes()).toEqual([A]);
+  sent = [];
+});
+
+afterEach(async () => {
+  await resources.stopWatching();
+  resourceEditor.close();
+});
+
+describe.each(["preferences", "file-change"] as const)("the active context means another server after a reload (%s)", (reason) => {
+  /** The default context goes from server A to B: another file wins it, or its file changed. */
+  function repoint(): void {
+    if (reason === "preferences") resolved = ONLY_B;
+    else specs[BOTH].default = { source: "/x/a.yaml", server: B };
+  }
+
+  it("shows the new server's rows and watches it; the old watches are stopped", async () => {
+    repoint();
+    await clusters.reloadKubeconfig(reason);
+    expect(nodes()).toEqual([B]);
+    expect(resources.deployments.map((d) => d.replicas)).toEqual([2]);
+    expect(clusters.connectionState).toBe("connected");
+    expect(vi.mocked(tauri.unwatchResources).mock.calls.map(([id]) => id.split(" ")[0])).toEqual([A, A]);
+    expect(sent.filter((s) => s.startsWith("watch"))).toEqual([`watch ${B}`, `watch ${B}`]);
+  });
+
+  it("clears the old rows in the same step as the new path: nothing on screen can be acted on", async () => {
+    repoint();
+    const contexts = deferred<ContextInfo[]>();
+    vi.mocked(tauri.listContexts).mockReturnValueOnce(contexts.promise);
+    const pods = deferred<void>();
+    const list = vi.mocked(tauri.listPods).getMockImplementation()!;
+    vi.mocked(tauri.listPods).mockImplementation(async (...args) => {
+      await pods.promise;
+      return list(...args);
+    });
+    const reloading = clusters.reloadKubeconfig(reason);
+    await vi.waitFor(() => expect(tauri.listContexts).toHaveBeenCalledTimes(2));
+    // The contexts are not known yet: the rows and the path are still those of one kubeconfig.
+    expect([app.kubeconfigPath, nodes()]).toEqual([BOTH, [A]]);
+    contexts.resolve(contextsOf(resolved));
+    await vi.waitFor(() => expect(nodes()).toEqual([]));
+    expect(app.kubeconfigPath).toBe(resolved);
+    expect(resources.deployments).toEqual([]);
+    expect(clusters.connectionState).toBe("unknown");
+    pods.resolve();
+    await reloading;
+    expect(nodes()).toEqual([B]);
+  });
+
+  it("a scale held in the debounce is dropped", async () => {
+    vi.useFakeTimers();
+    mutations.nudgeScale("default", "api", 5, -1);
+    repoint();
+    await clusters.reloadKubeconfig(reason);
+    expect(mutations.draftScales).toEqual({});
+    await vi.advanceTimersByTimeAsync(SCALE_DEBOUNCE_MS * 2);
+    expect(tauri.scaleDeployment).not.toHaveBeenCalled();
+  });
+
+  it("closes the panel and the filters, and keeps the view", async () => {
+    app.view = "pods";
+    app.selectedPod = resources.pods[0];
+    app.selectedDeployment = resources.deployments[0];
+    app.podFilter = "db";
+    lists.toggleStatus("pods", "Running");
+    repoint();
+    await clusters.reloadKubeconfig(reason);
+    expect([app.selectedPod, app.selectedDeployment, app.podFilter, app.view]).toEqual([null, null, "", "pods"]);
+    app.view = "dashboard";
+  });
+
+  it("stops the port forwards and the logs", async () => {
+    await portforward.start("default", "db-0", 0, 5432);
+    await logPanel.openFor({ namespace: "default", name: "db-0" });
+    repoint();
+    await clusters.reloadKubeconfig(reason);
+    expect(portforward.sessions).toEqual([]);
+    expect(tauri.stopPortForward).toHaveBeenCalledTimes(1);
+    expect(logPanel.open).toBe(false);
+  });
+
+  it("what was started before is no longer of the cluster on screen, and says where it went", async () => {
+    const before = activeClusterRef()!;
+    const answer = deferred<undefined>();
+    vi.mocked(tauri.restartDeployment).mockReturnValueOnce(answer.promise);
+    const restarting = mutations.restartDeployment("default", "api");
+    expect(mutations.isRestarting("default", "api")).toBe(true);
+    repoint();
+    await clusters.reloadKubeconfig(reason);
+    expect(onScreen(before)).toBe(false);
+    expect(refKey(before, "default", "api")).not.toBe(refKey(activeClusterRef()!, "default", "api"));
+    expect(elsewhere(before)).toBe(" on the previous server of default");
+    expect(mutations.isRestarting("default", "api")).toBe(false);
+    sent = [];
+    answer.resolve(undefined);
+    await restarting;
+    expect(toasts.items.at(-1)?.message).toBe("Rollout restart of api triggered on the previous server of default");
+    expect(sent).toEqual([]);
+  });
+
+  it("closes the resources editor and a pending unlock of the context", async () => {
+    app.view = "deployments";
+    vi.mocked(tauri.resourceFacts).mockReturnValue(new Promise(() => {}));
+    void resourceEditor.open(resources.deployments[0]);
+    clusterSettings.pendingUnlock = { name: "default", duration: "always" };
+    repoint();
+    await clusters.reloadKubeconfig(reason);
+    expect(resourceEditor.target).toBeNull();
+    expect(clusterSettings.pendingUnlock).toBeNull();
+  });
+
+  it("forgets what the session learned of the context: its kinds, its integrations, its namespaces", async () => {
+    const found = { elasticsearch: null, prometheus: null, elasticServices: [], prometheusServices: [] };
+    integrations.detected = { default: found as unknown as tauri.DetectedIntegrations };
+    namespaceAccess.remember("default", "of-a");
+    vi.mocked(tauri.integrationsDetect).mockRejectedValue(new Error("no"));
+    vi.mocked(tauri.discoverResourceKinds).mockReturnValue(new Promise(() => {}));
+    expect(dynamic.customKnown).toBe(true);
+    repoint();
+    await clusters.reloadKubeconfig(reason);
+    expect(dynamic.customKnown).toBe(false);
+    expect(integrations.detected.default).toBeUndefined();
+    expect(namespaceAccess.typedOn("default")).toEqual([]);
+    // The backend keeps a connection per context to its Elasticsearch and Prometheus.
+    expect(tauri.elasticDisconnect).toHaveBeenCalledWith("default");
+    expect(tauri.prometheusDisconnect).toHaveBeenCalledWith("default");
+    vi.mocked(tauri.discoverResourceKinds).mockResolvedValue([]);
+    vi.mocked(tauri.integrationsDetect).mockResolvedValue(undefined as never);
+  });
+
+  it("does not touch the remembered namespaces, also when the new server lacks them", async () => {
+    namespaces[A] = ["default", "of-a"];
+    namespaceMemory.turnOn();
+    app.selectNamespaces(["default", "of-a"]);
+    const saved = window.localStorage.getItem(MEMORY);
+    const write = vi.spyOn(window.localStorage, "setItem");
+    repoint();
+    await clusters.reloadKubeconfig(reason);
+    expect(app.namespaces).toEqual(["default"]);
+    expect(write.mock.calls.filter(([key]) => key.includes("namespaces"))).toEqual([]);
+    expect(window.localStorage.getItem(MEMORY)).toBe(saved);
+  });
+
+  it("nor by the fallback of a server that refuses all namespaces", async () => {
+    namespaceMemory.turnOn();
+    const forbidden = new Error('pods is forbidden: User "u" cannot list resource "pods" (code: 403)');
+    vi.mocked(tauri.listPods).mockImplementation(async (_spec, ns) => {
+      if (ns === null) throw forbidden;
+      return scoped([podOf(B)]);
+    });
+    repoint();
+    await clusters.reloadKubeconfig(reason);
+    expect(app.fellBackTo).toBe("default");
+    expect(window.localStorage.getItem(MEMORY)).toBeNull();
+  });
+
+  it("a retry of the old server that is still running lands nothing", async () => {
+    const pods = deferred<ReturnType<typeof scoped<PodInfo>>>();
+    vi.mocked(tauri.listPods).mockReturnValueOnce(pods.promise);
+    const retrying = clusters.retry();
+    repoint();
+    vi.mocked(tauri.listPods).mockRejectedValueOnce(new Error("b is down"));
+    await clusters.reloadKubeconfig(reason);
+    expect(clusters.connectionState).toBe("unreachable");
+    pods.resolve(scoped([podOf(A)]));
+    await retrying;
+    expect([clusters.connectionState, clusters.unreachableReason, nodes()]).toEqual(["unreachable", "b is down", []]);
+  });
+
+  it("says so", async () => {
+    repoint();
+    await clusters.reloadKubeconfig(reason);
+    expect(toasts.items.map((t) => t.message)).toEqual([
+      "default changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped",
+    ]);
+  });
+});
+
+describe("a reload that leaves the active context as it is", () => {
+  it.each(["preferences", "file-change"] as const)("keeps what is on screen (%s)", async (reason) => {
+    await portforward.start("default", "db-0", 0, 5432);
+    app.view = "pods";
+    app.selectedPod = resources.pods[0];
+    app.podFilter = "db";
+    const pod = resources.pods[0];
+    const seen: number[] = [];
+    const stop = $effect.root(() => {
+      $effect.pre(() => {
+        seen.push(resources.pods.length);
+      });
+    });
+    // Another file is added, and another context moves.
+    specs[`${BOTH}:/x/c.yaml`] = { ...specs[BOTH], lab: { source: "/x/c.yaml", server: "https://c:6443" } };
+    resolved = `${BOTH}:/x/c.yaml`;
+    await clusters.reloadKubeconfig(reason);
+    stop();
+    expect(app.selectedPod).toEqual(pod);
+    expect(app.podFilter).toBe("db");
+    expect(portforward.sessions).toHaveLength(1);
+    expect(tauri.stopPortForward).not.toHaveBeenCalled();
+    expect(nodes()).toEqual([A]);
+    expect(seen).not.toContain(0);
+    if (reason === "preferences") expect(sent.filter((s) => s.startsWith("pods"))).toEqual([]);
+    app.selectedPod = null;
+  });
+
+  it("a kubeconfig whose contexts cannot be read changes nothing, and Preferences puts its list back", async () => {
+    resolved = ONLY_B;
+    vi.mocked(tauri.listContexts).mockRejectedValueOnce(new Error("bad yaml"));
+    expect(await clusters.reloadKubeconfig("preferences")).toBe(false);
+    expect([app.kubeconfigPath, nodes()]).toEqual([BOTH, [A]]);
+    expect(toasts.items.at(-1)?.message).toBe("Could not load kubeconfig: bad yaml");
+  });
+
+  it("an older reload that answers after a newer one does not bring the old kubeconfig back", async () => {
+    const first = deferred<ContextInfo[]>();
+    vi.mocked(tauri.listContexts).mockReturnValueOnce(first.promise);
+    const older = clusters.reloadKubeconfig("file-change");
+    await vi.waitFor(() => expect(tauri.listContexts).toHaveBeenCalledTimes(2));
+    resolved = ONLY_B;
+    const newer = clusters.reloadKubeconfig("preferences");
+    await newer;
+    first.resolve(contextsOf(BOTH));
+    expect(await older).toBe(true);
+    expect([app.kubeconfigPath, nodes()]).toEqual([ONLY_B, [B]]);
+  });
+
+  it("another context that moved is discovered again when it is opened", async () => {
+    await clusters.switchCluster("lab");
+    await clusters.switchCluster("default");
+    vi.mocked(tauri.discoverResourceKinds).mockClear();
+    specs[BOTH].lab = { source: "/x/lab.yaml", server: "https://lab2:6443" };
+    await clusters.reloadKubeconfig("preferences");
+    expect(tauri.discoverResourceKinds).not.toHaveBeenCalled();
+    await clusters.switchCluster("lab");
+    expect(vi.mocked(tauri.discoverResourceKinds).mock.calls.map(([, c]) => c)).toEqual(["lab"]);
+  });
+});
+
+describe("a reload while a switch is in flight", () => {
+  it("whose target now means another server starts it again, and Cancel still goes back", async () => {
+    const probe = deferred<tauri.ClusterHealthInfo>();
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(probe.promise);
+    await portforward.start("default", "db-0", 0, 5432);
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+    const second = deferred<tauri.ClusterHealthInfo>();
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(second.promise);
+    specs[BOTH].lab = { source: "/x/lab.yaml", server: "https://lab2:6443" };
+    void clusters.reloadKubeconfig("file-change");
+    await vi.waitFor(() => expect(tauri.probeCluster).toHaveBeenCalledTimes(2));
+    expect(app.connecting).toBe("lab");
+    await clusters.cancelSwitch();
+    expect([app.activeCluster, nodes()]).toEqual(["default", [A]]);
+    expect(portforward.sessions).toHaveLength(1);
+  });
+
+  it("whose target now means another server lands on that one, with nothing of the first", async () => {
+    const pods = deferred<ReturnType<typeof scoped<PodInfo>>>();
+    vi.mocked(tauri.listPods).mockReturnValueOnce(pods.promise);
+    const switching = clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(tauri.listPods).toHaveBeenCalledTimes(2));
+    specs[BOTH].lab = { source: "/x/lab.yaml", server: "https://lab2:6443" };
+    await clusters.reloadKubeconfig("file-change");
+    pods.resolve(scoped([podOf(LAB)]));
+    await switching;
+    expect([app.activeCluster, app.connecting, nodes()]).toEqual(["lab", null, ["https://lab2:6443"]]);
+    expect(clusters.connectionState).toBe("connected");
+  });
+
+  it("a Cancel back to a context that changed meanwhile opens it anew: no panel, forward or log of the old one", async () => {
+    await portforward.start("default", "db-0", 0, 5432);
+    await logPanel.openFor({ namespace: "default", name: "db-0" });
+    app.view = "pods";
+    app.selectedPod = resources.pods[0];
+    app.podFilter = "db";
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await clusters.reloadKubeconfig("file-change");
+    // The switch goes on: only where it came from has changed.
+    expect(app.connecting).toBe("lab");
+    await clusters.cancelSwitch();
+    expect([app.activeCluster, app.view, nodes()]).toEqual(["default", "pods", [B]]);
+    expect([app.selectedPod, app.podFilter]).toEqual([null, ""]);
+    expect(portforward.sessions).toEqual([]);
+    expect(logPanel.open).toBe(false);
+  });
+
+  it("the same before the switch has made its target active", async () => {
+    app.selectedPod = resources.pods[0];
+    vi.mocked(tauri.setContext).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(tauri.setContext).toHaveBeenCalledTimes(1));
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await clusters.reloadKubeconfig("file-change");
+    await clusters.cancelSwitch();
+    expect([app.activeCluster, app.selectedPod, nodes()]).toEqual(["default", null, [B]]);
+  });
+
+  it("does not touch the remembered namespaces on that Cancel, nor on the switch started again", async () => {
+    namespaces[A] = ["default", "of-a"];
+    namespaces[LAB] = ["default", "of-lab"];
+    namespaceMemory.turnOn();
+    app.selectNamespaces(["default", "of-a"]);
+    namespaceMemory.store("lab", ["default", "of-lab"]);
+    const saved = window.localStorage.getItem(MEMORY);
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+    namespaces["https://lab2:6443"] = ["default"];
+    specs[BOTH].lab = { source: "/x/lab.yaml", server: "https://lab2:6443" };
+    await clusters.reloadKubeconfig("file-change");
+    expect([app.activeCluster, app.namespaces]).toEqual(["lab", ["default"]]);
+    expect(window.localStorage.getItem(MEMORY)).toBe(saved);
+
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("default");
+    await vi.waitFor(() => expect(app.activeCluster).toBe("default"));
+    specs[BOTH].lab = { source: "/x/lab.yaml", server: LAB };
+    namespaces[LAB] = ["default"];
+    await clusters.reloadKubeconfig("file-change");
+    await clusters.cancelSwitch();
+    expect([app.activeCluster, app.namespaces]).toEqual(["lab", ["default"]]);
+    expect(window.localStorage.getItem(MEMORY)).toBe(saved);
+  });
+});

@@ -23,6 +23,7 @@
 	import { EndpointScope } from '#lib/integration-scope.svelte.ts';
 	import { SUGGESTED_TEXT } from '#lib/integration-suggest.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { contextKey } from '#lib/stores/cluster-ref.ts';
 	import { clusters } from '#lib/stores/clusters.svelte.ts';
 	import { integrations } from '#lib/stores/integrations.svelte.ts';
 	import { prometheus } from '#lib/stores/prometheus.svelte.ts';
@@ -76,9 +77,10 @@
 
 	// Another context starts on its own endpoint, not an Override in progress.
 	$effect(() => {
-		void context;
+		void contextKey(context);
 		scope.overriding = false;
 		scope.pending = null;
+		detected = null;
 	});
 
 	/** The form as loaded: what "unsaved edits" compare against (#528). */
@@ -253,7 +255,10 @@
 		const ctx = context;
 		if (!ctx) return;
 		void run('detect', async () => {
-			detected = await prometheusDetect(app.kubeconfigPath, ctx);
+			const on = contextKey(ctx);
+			const list = await prometheusDetect(app.kubeconfigPath, ctx);
+			// Services of another cluster by now: not to be picked for this one.
+			if (on === contextKey(app.activeCluster)) detected = list;
 		});
 	}
 

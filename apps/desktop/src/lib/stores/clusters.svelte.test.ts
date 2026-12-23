@@ -19,6 +19,8 @@ vi.mock("#lib/tauri.ts", () => ({
   watchKubeconfig: vi.fn(async () => "kw1"),
   unwatchKubeconfig: vi.fn(async () => undefined),
   integrationsDetect: vi.fn(async () => null),
+  elasticDisconnect: vi.fn(async () => undefined),
+  prometheusDisconnect: vi.fn(async () => undefined),
   discoverResourceKinds: vi.fn(async () => []),
   listResourceTable: vi.fn(async () => ({ columns: [], failed: [], items: [] })),
 }));
@@ -113,10 +115,14 @@ describe("identityFor (#609)", () => {
   });
 });
 
-describe("refresh", () => {
+describe("the contexts of a load", () => {
+  beforeEach(() => {
+    vi.mocked(kubeconfigSources).mockResolvedValue({ spec: "/home/u/.kube/config", sources: [], origin: "default" });
+  });
+
   it("loads contexts and persists identity colors", async () => {
     vi.mocked(listContexts).mockResolvedValue(contexts);
-    await clusters.refresh();
+    await clusters.reloadKubeconfig("startup");
     expect(clusters.contexts).toHaveLength(2);
     expect(clusters.identityFor("prod")).toBe("blue");
     expect(clusters.identityFor("staging")).toBe("magenta");
@@ -126,26 +132,26 @@ describe("refresh", () => {
   it("moves a saved retired color to its successor and saves the result", async () => {
     settings.identityColors.value = { prod: "amber", staging: "pink" };
     vi.mocked(listContexts).mockResolvedValue(contexts);
-    await clusters.refresh();
+    await clusters.reloadKubeconfig("startup");
     expect(settings.identityColors.value).toEqual({ prod: "indigo", staging: "magenta" });
   });
 
   it("records the error when discovery fails", async () => {
     vi.mocked(listContexts).mockRejectedValue(new Error("no kubeconfig"));
-    await clusters.refresh();
+    await clusters.reloadKubeconfig("startup");
     expect(clusters.error).toBe("no kubeconfig");
     // The files kubeconfig_sources resolved could not be read (#740).
     expect(clusters.errorKind).toBe("unreadable");
     expect(clusterSettings.load).not.toHaveBeenCalled();
     vi.mocked(listContexts).mockResolvedValue(contexts);
-    await clusters.refresh();
+    await clusters.reloadKubeconfig("startup");
     expect(clusters.error).toBeNull();
     expect(clusters.errorKind).toBeNull();
   });
 
   it("loads the environment of every context, in rail order (#662)", async () => {
     vi.mocked(listContexts).mockResolvedValue(contexts);
-    await clusters.refresh();
+    await clusters.reloadKubeconfig("startup");
     expect(clusterSettings.load).toHaveBeenCalledWith(["prod", "staging"]);
   });
 });

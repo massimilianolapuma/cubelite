@@ -487,6 +487,7 @@ describe("a change applies once, when the menu closes", () => {
         app.connecting = "other";
       },
     ],
+    ["a kubeconfig reload made the context another server", () => app.repointed(["prod"])],
   ])("dropped: %s", async (_when, change) => {
     await open(["shop-api"]);
     await fireEvent.click(box("payments"));
@@ -560,6 +561,7 @@ describe("remembering (#704)", () => {
   it.each<[string, () => unknown]>([
     ["is done", () => (app.activeCluster = "other")],
     ["has started", () => (app.connecting = "other")],
+    ["was one of servers, by a kubeconfig reload,", () => app.repointed(["prod"])],
   ])("a change dropped because a switch %s is remembered nowhere", async (_when, change) => {
     await open(["shop-api"]);
     namespaceMemory.turnOn();

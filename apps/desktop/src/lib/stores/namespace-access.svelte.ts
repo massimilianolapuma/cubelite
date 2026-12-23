@@ -45,6 +45,13 @@ class NamespaceAccessStore {
     this.#leftOut.set(cluster, normalize([...this.leftOutOn(cluster), ...names]) ?? []);
   }
 
+  /** `cluster` means another server now: what the old one showed is not known of it. */
+  forget(cluster: string): void {
+    this.#typed.delete(cluster);
+    this.#leftOut.delete(cluster);
+    this.#allRefused.delete(cluster);
+  }
+
   reset(): void {
     this.#typed.clear();
     this.#leftOut.clear();

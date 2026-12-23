@@ -294,3 +294,32 @@ describe("integrations banner model (#527)", () => {
     expect(settings.integrationDismissals.value).toEqual({ staging: ["elasticsearch", "prometheus"] });
   });
 });
+
+describe("a context that a kubeconfig reload made another server", () => {
+  it("nothing found on the old one is saved for the new one, nor said", async () => {
+    await detected(ECK);
+    let answer!: (info: typeof ES_INFO) => void;
+    vi.mocked(elasticTest).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const enabling = integrations.enable("prod");
+    app.repointed(["prod"]);
+    integrations.forget("prod");
+    answer(ES_INFO);
+    await enabling;
+    expect(elasticUseEckCredentials).not.toHaveBeenCalled();
+    expect(prometheusTest).not.toHaveBeenCalled();
+    expect([elastic.endpointFor("prod"), prometheus.endpointFor("prod")]).toEqual([null, null]);
+    expect(toasts.items).toEqual([]);
+    expect(integrations.banner).toBeNull();
+    expect(integrations.enabling).toBeNull();
+  });
+
+  it("a detection still running on the old one is dropped", async () => {
+    let answer!: (found: DetectedIntegrations) => void;
+    vi.mocked(integrationsDetect).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const detecting = integrations.detect("prod");
+    app.repointed(["prod"]);
+    answer(ECK);
+    await detecting;
+    expect(integrations.detected.prod).toBeUndefined();
+  });
+});

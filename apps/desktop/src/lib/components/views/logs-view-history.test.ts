@@ -174,6 +174,20 @@ describe("LogsView workload scope and history (#529)", () => {
     expect(logs.scope).toBeNull();
   });
 
+  it("drops the scope, the stream and the history when a reload makes the context another server", async () => {
+    vi.mocked(elasticSearch).mockResolvedValue({ lines: [hit("of the old one", "api-7d9f8b6c5-m4n5q")], total: 1, totalIsLowerBound: false, next: null });
+    logs.scope = { namespace: "shop", workload: { kind: "deployment", name: "api" } };
+    render(LogsView);
+    await fireEvent.click(await screen.findByRole("radio", { name: "History" }));
+    expect(await screen.findByText("of the old one")).toBeInTheDocument();
+    vi.mocked(elasticSearch).mockResolvedValue({ lines: [], total: 0, totalIsLowerBound: false, next: null });
+    vi.mocked(streamLogs).mockClear();
+    app.repointed(["prod"]);
+    await waitFor(() => expect(screen.queryByText("of the old one")).toBeNull());
+    expect(logs.scope).toBeNull();
+    expect(streamLogs).toHaveBeenCalled();
+  });
+
   it("with several namespaces: workloads carry theirs, history asks for one, a scope in the set holds (#704)", async () => {
     app.namespaces = ["billing", "shop"];
     render(LogsView);

@@ -31,6 +31,18 @@ beforeEach(() => {
 });
 
 describe("PrometheusPreferences (#510)", () => {
+  it("services found on the server the context was before a kubeconfig reload are not offered", async () => {
+    vi.mocked(prometheusDetect).mockResolvedValueOnce([
+      { kind: "prometheus", namespace: "monitoring", name: "of-the-old-one", port: 9090, https: false },
+    ]);
+    render(PrometheusPreferences);
+    await fireEvent.click(screen.getByRole("radio", { name: "In cluster" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Detect" }));
+    await screen.findByRole("button", { name: /Use prometheus/ });
+    app.repointed(["prod"]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Use prometheus/ })).toBeNull());
+  });
+
   it("detects an in-cluster Prometheus and saves it with cluster credentials", async () => {
     vi.mocked(prometheusDetect).mockResolvedValueOnce([
       { kind: "prometheus", namespace: "monitoring", name: "prometheus-operated", port: 9090, https: false },

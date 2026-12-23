@@ -6,6 +6,7 @@
 	import { formatAge } from '#lib/age.ts';
 	import { CONFIGMAP_ERRORS, configMapErrorText } from '#lib/configmap-values.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { contextKey } from '#lib/stores/cluster-ref.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import {
@@ -60,7 +61,7 @@
 	// values read from the old one must not stay under it (#695). Tracked here,
 	// not only through loadKind's read of the path.
 	$effect(() => {
-		void [app.namespaceKey, app.activeCluster, app.kubeconfigPath];
+		void [app.namespaceKey, contextKey(app.activeCluster), app.kubeconfigPath];
 		untrack(() => {
 			reveal.reset();
 			copies.reset();

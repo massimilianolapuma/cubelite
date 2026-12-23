@@ -57,6 +57,30 @@ describe("health.probeAll", () => {
     expect(health.for("staging").state).toBe("unreachable");
   });
 
+  it("what a probe said of a context is not said of the server a kubeconfig reload made of it", async () => {
+    vi.mocked(probeCluster).mockImplementation(async (_kc, context) => ({
+      context,
+      reachable: true,
+      version: "v1.30.2",
+      node_count: 3,
+      pod_count: 42,
+      issue_pod_count: 1,
+      capacity: null,
+      error: null,
+    }));
+    await health.probeAll();
+    app.repointed(["prod"]);
+    expect(health.for("prod")).toMatchObject({ state: "unknown", version: null, podCount: null });
+    expect(health.for("staging").version).toBe("v1.30.2");
+    // Nor what a probe that was running then answers.
+    const probing = health.probeAll();
+    app.repointed(["prod"]);
+    await probing;
+    expect(health.for("prod").state).toBe("unknown");
+    await health.probeAll();
+    expect(health.for("prod").state).toBe("connected");
+  });
+
   it("records reachable clusters with version/node count and persists lastSeen", async () => {
     vi.mocked(probeCluster).mockImplementation(async (_kc, context) =>
       context === "prod"

@@ -77,6 +77,12 @@ declare global {
     __kubeconfigError?: Record<string, unknown> | null;
     /** Test hook: the arguments of every `watch_kubeconfig` call, in order (#740). */
     __kubeconfigWatches?: Record<string, unknown>[];
+    /**
+     * Test hook: contexts the kubeconfig makes another server from now on: its
+     * address and its pods. The app hears of it on the next `kubeconfig-changed`
+     * or change of the list.
+     */
+    __repointed?: Record<string, { server: string; pods: { name: string; namespace: string }[] }>;
   }
 }
 
@@ -1405,16 +1411,23 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       case "list_contexts":
         // The same files fail to load here, with list_contexts' plain-text error.
         if (window.__kubeconfigError) throw String(window.__kubeconfigError.message);
-        return customSpec && customSpec.includes(fixtures.extraKubeconfig.path)
-          ? [...fixtures.contexts, fixtures.extraContext]
-          : fixtures.contexts;
+        return (
+          customSpec && customSpec.includes(fixtures.extraKubeconfig.path)
+            ? [...fixtures.contexts, fixtures.extraContext]
+            : fixtures.contexts
+        ).map((c) => {
+          const other = window.__repointed?.[c.name];
+          return other ? { ...c, cluster_server: other.server } : c;
+        });
       case "get_current_context": return "prod-aks";
       case "set_context": {
         fixtures.contexts = fixtures.contexts.map((c) => ({ ...c, is_active: c.name === args.contextName }));
         return null;
       }
       case "list_pods":
-        return fixtures.pods.filter((p) => !args.namespace || p.namespace === args.namespace);
+        return (window.__repointed?.[args.context]?.pods.map((p) => ({ ...fixtures.pods[0], ...p })) ?? fixtures.pods).filter(
+          (p) => !args.namespace || p.namespace === args.namespace,
+        );
       case "list_namespaces": return fixtures.namespaces;
       case "list_deployments":
         return fixtures.deployments.filter((d) => !args.namespace || d.namespace === args.namespace);

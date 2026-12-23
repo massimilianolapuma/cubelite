@@ -35,6 +35,11 @@ export function windowLabelFor(key: string): string {
 class LogWindowsStore {
   /** key → window label of the live pop-out. */
   #open = new Map<string, string>();
+  /**
+   * Keys closed by `closeAll()`: a re-attach their window sent before it
+   * heard of it is dropped, also when the context has kept its name.
+   */
+  readonly #closed = new Set<string>();
 
   has(key: string): boolean {
     return this.#open.has(key);
@@ -46,9 +51,10 @@ class LogWindowsStore {
       if (!isSessionTransfer(event.payload)) return;
       const transfer = event.payload;
       this.#open.delete(transfer.key);
+      const closed = this.#closed.delete(transfer.key);
       // A re-attach racing a cluster switch targets the old cluster's pod:
       // drop it (the pop-out already stopped its streams) (#351).
-      if (app.connecting !== null || transfer.activeCluster !== app.activeCluster) {
+      if (closed || app.connecting !== null || transfer.activeCluster !== app.activeCluster) {
         toasts.push(`Log session for ${transfer.pod} closed: the cluster changed`, "warn");
         return;
       }
@@ -102,6 +108,7 @@ class LogWindowsStore {
       resolveErrored();
     });
     this.#open.set(key, label);
+    this.#closed.delete(key);
     const failed = await Promise.race([ready.then(() => false), errored.then(() => true)]);
     unlistenReady();
     if (failed) return;
@@ -116,8 +123,9 @@ class LogWindowsStore {
 
   /** Cluster switch / app quit: windows close without re-attaching. */
   async closeAll(): Promise<void> {
-    await emit("log-window-close-all");
+    for (const key of this.#open.keys()) this.#closed.add(key);
     this.#open.clear();
+    await emit("log-window-close-all");
   }
 }
 

@@ -8,6 +8,7 @@ import { errorMessage } from "#lib/errors.ts";
 import { selectionKey, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import { prometheusSparklines, type PromEndpoint, type Point, type Sparklines } from "#lib/tauri.ts";
 import { app } from "./app.svelte";
+import { contextKey } from "./cluster-ref";
 import { EndpointStore } from "./endpoints.svelte";
 
 /** Minimum time between two sparkline loads for the same scope. */
@@ -33,7 +34,7 @@ class PrometheusStore extends EndpointStore<PromEndpoint, PrometheusContextSetti
   async loadSparklines(namespaces: NamespaceSelection, now = Date.now()): Promise<void> {
     const context = app.activeCluster;
     const endpoint = this.endpointFor(context);
-    const scope = context && endpoint ? `${context}|${selectionKey(namespaces)}|${JSON.stringify(endpoint)}` : null;
+    const scope = context && endpoint ? `${contextKey(context)}|${selectionKey(namespaces)}|${JSON.stringify(endpoint)}` : null;
     if (scope !== this.#scope) {
       // Another cluster, selection or endpoint: nothing of the old one stays,
       // and a late answer for it is dropped below.

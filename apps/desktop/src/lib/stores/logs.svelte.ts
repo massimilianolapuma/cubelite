@@ -19,6 +19,7 @@ import { errorMessage } from "#lib/errors.ts";
 import { includes } from "#lib/namespace-scope.ts";
 import type { HistoryMapping, LogScope } from "#lib/log-scope.ts";
 import { app } from "./app.svelte";
+import { contextKey } from "./cluster-ref";
 import { persisted } from "./settings.svelte";
 import { toasts } from "./toasts.svelte";
 import { HISTORY_ID_BASE, LogHistory } from "./logHistory.svelte";
@@ -55,12 +56,12 @@ class LogsStore {
   get scope(): LogScope | null {
     const picked = this.#scope;
     if (!picked) return null;
-    return picked.cluster === app.activeCluster && includes(app.namespaces, picked.scope.namespace)
+    return picked.cluster === contextKey(app.activeCluster) && includes(app.namespaces, picked.scope.namespace)
       ? picked.scope
       : null;
   }
   set scope(scope: LogScope | null) {
-    this.#scope = scope ? { scope, cluster: app.activeCluster } : null;
+    this.#scope = scope ? { scope, cluster: contextKey(app.activeCluster) } : null;
   }
   /** Live stream or Elasticsearch history; the stream keeps running in History. */
   source = $state<"live" | "history">("live");
@@ -157,7 +158,7 @@ class LogsStore {
    */
   setHistory(mapping: HistoryMapping, cluster: string | null): void {
     const key =
-      mapping.namespace === null || !cluster ? "" : JSON.stringify([cluster, mapping.namespace, mapping.target]);
+      mapping.namespace === null || !cluster ? "" : JSON.stringify([contextKey(cluster), mapping.namespace, mapping.target]);
     if (key === this.#historyKey) return;
     this.#historyKey = key;
     this.history?.close();

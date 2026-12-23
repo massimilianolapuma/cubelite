@@ -179,6 +179,15 @@ describe("LogsView, namespaces that did not answer (#704)", () => {
     expect(line()).toBeNull();
   });
 
+  it("DaemonSets of the server the context was before a kubeconfig reload are gone", async () => {
+    vi.mocked(listDaemonSets).mockResolvedValue(scoped([{ name: "fluentd", namespace: "c" } as WorkloadRef]));
+    render(LogsView);
+    expect(await screen.findByRole("option", { name: "DaemonSet c/fluentd" })).toBeInTheDocument();
+    vi.mocked(listDaemonSets).mockRejectedValue(new Error("no client"));
+    app.repointed(["prod"]);
+    await vi.waitFor(() => expect(screen.queryByRole("option", { name: "DaemonSet c/fluentd" })).toBeNull());
+  });
+
   it("one namespace without DaemonSets to list says nothing, as before", async () => {
     app.namespaces = ["a"];
     vi.mocked(listDaemonSets).mockResolvedValue(scoped([], [refused("a")]));

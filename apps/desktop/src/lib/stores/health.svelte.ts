@@ -22,6 +22,8 @@ export interface ClusterHealth {
   reason: string | null;
   /** RFC 3339 of the last successful probe (persisted across restarts). */
   lastSeen: string | null;
+  /** `app.repointsOf` of the context probed: after a reload made it another server, this says nothing of it. */
+  repoint?: number;
 }
 
 class HealthStore {
@@ -31,8 +33,10 @@ class HealthStore {
   #probing = false;
 
   for(contextName: string): ClusterHealth {
+    const known = this.byContext[contextName];
+    if (known !== undefined && known.repoint === app.repointsOf(contextName)) return known;
     return (
-      this.byContext[contextName] ?? {
+      {
         state: "unknown",
         version: null,
         nodeCount: null,
@@ -50,9 +54,11 @@ class HealthStore {
     const kc = app.kubeconfigPath;
     if (!kc || this.#probing) return;
     this.#probing = true;
+    const contexts = clusters.contexts;
+    const repoints = new Map(contexts.map((c) => [c.name, app.repointsOf(c.name)]));
     try {
       const results = await Promise.all(
-        clusters.contexts.map((c) =>
+        contexts.map((c) =>
           probeCluster(kc, c.name, { summary: true }).catch((e: unknown) => ({
             context: c.name,
             reachable: false,
@@ -70,6 +76,8 @@ class HealthStore {
       const next: Record<string, ClusterHealth> = {};
       const seen = { ...settings.lastSeen.value };
       for (const r of results) {
+        const repoint = repoints.get(r.context);
+        if (repoint !== app.repointsOf(r.context)) continue;
         // A 403 is an answer: the user may not read /version, the cluster is there (#764).
         const answered = r.reachable || isRefusal(r.error ?? "");
         if (answered) seen[r.context] = now;
@@ -82,6 +90,7 @@ class HealthStore {
           capacity: r.capacity,
           reason: answered ? null : r.error,
           lastSeen: seen[r.context] ?? null,
+          repoint,
         };
       }
       this.byContext = next;

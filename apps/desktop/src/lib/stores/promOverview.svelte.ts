@@ -8,6 +8,7 @@
 import { errorMessage } from "#lib/errors.ts";
 import { prometheusAlerts, prometheusClusterUsage, type Alert, type HostMetrics, type MetricsRange } from "#lib/tauri.ts";
 import { app } from "./app.svelte";
+import { contextKey } from "./cluster-ref";
 import { prometheus } from "./prometheus.svelte";
 
 /** Minimum time between two loads of the same data. */
@@ -35,7 +36,7 @@ class PromOverviewStore {
     const context = app.activeCluster;
     const endpoint = prometheus.endpointFor(context);
     const range = this.range;
-    const scope = context && endpoint ? `${context}|${JSON.stringify(endpoint)}` : null;
+    const scope = context && endpoint ? `${contextKey(context)}|${JSON.stringify(endpoint)}` : null;
     if (scope !== this.#scope) {
       this.#scope = scope;
       this.#usageAt = 0;

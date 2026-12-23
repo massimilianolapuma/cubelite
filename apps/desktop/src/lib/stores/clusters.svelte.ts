@@ -14,6 +14,7 @@ import {
   type ContextInfo,
   type KubeconfigLoadError,
   type KubeconfigLoadErrorKind,
+  type KubeconfigSources,
 } from "#lib/tauri.ts";
 import { assignIdentityColors, type IdentityColor } from "#lib/cluster-identity.ts";
 import { errorMessage } from "#lib/errors.ts";
@@ -25,6 +26,7 @@ import { integrations } from "./integrations.svelte";
 import { dynamic } from "./dynamic.svelte";
 import { logPanel } from "./logPanel.svelte";
 import { mutations } from "./mutations.svelte";
+import { namespaceAccess } from "./namespace-access.svelte";
 import { portforward } from "./portforward.svelte";
 import { resources } from "./resources.svelte";
 import { settings } from "./settings.svelte";
@@ -41,6 +43,11 @@ function loadFailure(e: unknown, customPaths: readonly string[]): KubeconfigLoad
     spec: "",
     message: errorMessage(e),
   };
+}
+
+/** What tells one meaning of a context name from another: the file it comes from and its server. */
+function meaning(context: ContextInfo): string {
+  return JSON.stringify([context.source ?? null, context.cluster_server ?? null]);
 }
 
 /** The unreachable screen's reason after a Cancel with no cluster to go back to (#693). */
@@ -69,6 +76,8 @@ interface SwitchOrigin {
   cleared: boolean;
   /** resetForClusterSwitch() ran since: the return puts `session` back. */
   reset: boolean;
+  /** A kubeconfig reload made `cluster` another server since: the return opens it anew (`session` is of the old one). */
+  moved: boolean;
   /** Its connection state and reason, shown again at once on a return (#712). */
   state: ConnectionState;
   reason: string | null;
@@ -76,7 +85,6 @@ interface SwitchOrigin {
 
 class ClustersStore {
   contexts = $state<ContextInfo[]>([]);
-  loading = $state(false);
   /** The kubeconfig has been read once, whether it worked or not. */
   loaded = $state(false);
   error = $state<string | null>(null);
@@ -103,29 +111,6 @@ class ClustersStore {
     settings.identityColors.value = this.identityColors;
   }
 
-  async refresh(): Promise<void> {
-    this.loading = true;
-    this.error = null;
-    this.errorKind = null;
-    try {
-      this.contexts = await listContexts(app.kubeconfigPath || undefined);
-      this.identityColors = assignIdentityColors(
-        this.contexts.map((c) => c.name),
-        settings.identityColors.value,
-      );
-      settings.identityColors.value = this.identityColors;
-      // The labels of the contexts now loaded (#662); a vanished one drops out.
-      await clusterSettings.load(this.contexts.map((c) => c.name));
-    } catch (e) {
-      // The files kubeconfig_sources found could not be read.
-      this.error = errorMessage(e);
-      this.errorKind = "unreadable";
-    } finally {
-      this.loading = false;
-      this.loaded = true;
-    }
-  }
-
   /**
    * Monotonic switch epoch: bumping it invalidates every in-flight switch,
    * so a newer switch (or a cancel) preempts instead of waiting for the old
@@ -134,6 +119,11 @@ class ClustersStore {
   #switchEpoch = 0;
   /** Origin of the switch in flight; null when none is. */
   #origin: SwitchOrigin | null = null;
+  /** The kubeconfig reload started last, and the last one whose contexts were taken over. */
+  #reloadSeq = 0;
+  #reloaded = 0;
+  /** What every context seen this session meant last (`meaning`), vanished ones included. */
+  #meanings: ReadonlyMap<string, string> = new Map();
   /** The last context write sent, settled or not: each write waits for the one before. */
   #contextWrites: Promise<unknown> = Promise.resolve();
 
@@ -176,6 +166,11 @@ class ClustersStore {
    */
   async switchCluster(name: string): Promise<void> {
     if (app.connecting === name) return;
+    await this.#switchTo(name);
+  }
+
+  /** `reloaded`: a kubeconfig reload starts the switch again, its target being another server now. */
+  async #switchTo(name: string, reloaded = false): Promise<void> {
     const epoch = ++this.#switchEpoch;
     const origin: SwitchOrigin = this.#origin
       ? { ...this.#origin }
@@ -185,6 +180,7 @@ class ClustersStore {
           written: null,
           cleared: false,
           reset: false,
+          moved: false,
           state: this.connectionState,
           reason: this.unreachableReason,
         };
@@ -224,7 +220,7 @@ class ClustersStore {
       // Before any Table load (the open view reloads on this change): loads
       // wait for it to pick the served version (resource-kinds §5.4).
       void dynamic.discover(name);
-      app.resetForClusterSwitch(this.contextNamespace(name));
+      app.resetForClusterSwitch(this.contextNamespace(name), reloaded);
       origin.reset = true;
       landed = true;
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === name }));
@@ -258,8 +254,7 @@ class ClustersStore {
         if (landed && app.activeCluster === name) {
           // Landed, reachable or not: forward and log sessions target pods of the
           // cluster left. Until now they ran on, so a Cancel keeps them (#693).
-          void portforward.stopAll();
-          void logPanel.closeAll();
+          this.#stopSessions();
         }
       }
     }
@@ -272,15 +267,20 @@ class ClustersStore {
    * refresh contexts, keep or re-pick the active cluster and restart the
    * on-disk watcher. Single entry point for startup, Preferences edits and
    * `kubeconfig-changed` events.
+   *
+   * The path and the contexts it holds are taken over together: with the new
+   * path alone, an action would go to whatever server it gives the active
+   * context, under the old one's rows. Reads that overlap keep the newest.
    */
   async reloadKubeconfig(reason: "startup" | "preferences" | "file-change"): Promise<boolean> {
     const customPaths = settings.kubeconfigPaths.value;
+    const seq = ++this.#reloadSeq;
+    let read: { found: KubeconfigSources; contexts: ContextInfo[] };
     try {
-      const { spec, sources, origin } = await kubeconfigSources(customPaths);
-      app.kubeconfigPath = spec;
-      app.kubeconfigSources = sources;
-      app.kubeconfigOrigin = origin;
+      const found = await kubeconfigSources(customPaths);
+      read = { found, contexts: await this.#contextsOf(found) };
     } catch (e) {
+      if (seq < this.#reloaded) return true;
       const failure = loadFailure(e, customPaths);
       if (reason === "preferences" || (reason === "file-change" && this.contexts.length > 0)) {
         // Keep contexts, active cluster, resources and the running watcher:
@@ -302,17 +302,33 @@ class ClustersStore {
       if (reason === "startup") await this.#restartKubeconfigWatch();
       return false;
     }
-    await this.refresh();
+    // A newer reload has been taken over: this one read an older kubeconfig.
+    if (seq < this.#reloaded) return true;
+    this.#reloaded = seq;
+    const moved = this.#takeOver(read.found, read.contexts);
+    const reopening = this.#leaveMoved(moved);
+
+    // The labels of the contexts now loaded (#662); a vanished one drops out.
+    await clusterSettings.load(this.contexts.map((c) => c.name));
     // A file change keeps the list, so its watch stays as it is.
     if (reason !== "file-change") await this.#restartKubeconfigWatch();
-    if (reason === "file-change" && this.error === null) {
+    if (reopening !== null && reopening.told) {
+      toasts.push(
+        `${reopening.name} changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped`,
+        "warn",
+      );
+    } else if (reason === "file-change") {
       toasts.push("Kubeconfig updated", "ok");
+    }
+    if (reason === "startup") return true; // +page.svelte picks the initial cluster
+    if (reopening !== null) {
+      await reopening.done;
+      return true;
     }
 
     const names = this.contexts.map((c) => c.name);
     const activeSurvives = app.activeCluster !== null && names.includes(app.activeCluster);
     const connectingSurvives = app.connecting !== null && names.includes(app.connecting);
-    if (reason === "startup") return true; // +page.svelte picks the initial cluster
     if (!activeSurvives && !connectingSurvives) {
       const next = this.contexts.find((c) => c.is_active)?.name ?? this.contexts[0]?.name ?? null;
       if (next) {
@@ -338,6 +354,99 @@ class ClustersStore {
       await this.retry();
     }
     return true;
+  }
+
+  /** The contexts of the files `kubeconfig_sources` found; what fails there could not be read. */
+  async #contextsOf(found: KubeconfigSources): Promise<ContextInfo[]> {
+    try {
+      return await listContexts(found.spec || undefined);
+    } catch (e) {
+      const failure: KubeconfigLoadError = {
+        kind: "unreadable",
+        origin: found.origin,
+        spec: found.spec,
+        message: errorMessage(e),
+      };
+      throw failure;
+    }
+  }
+
+  /**
+   * The kubeconfig read becomes the app's, in one step. Returns the contexts
+   * that mean another source or server than they last did; what the session
+   * learned of those is forgotten with it.
+   */
+  #takeOver(found: KubeconfigSources, contexts: ContextInfo[]): string[] {
+    const byName = (list: readonly ContextInfo[]) => list.map((c) => [c.name, meaning(c)] as const);
+    const before = new Map([...this.#meanings, ...byName(this.contexts)]);
+    const moved = contexts.filter((c) => (before.get(c.name) ?? meaning(c)) !== meaning(c)).map((c) => c.name);
+    this.#meanings = new Map([...before, ...byName(contexts)]);
+
+    app.kubeconfigPath = found.spec;
+    app.kubeconfigSources = found.sources;
+    app.kubeconfigOrigin = found.origin;
+    this.contexts = contexts;
+    this.error = null;
+    this.errorKind = null;
+    this.loaded = true;
+    this.identityColors = assignIdentityColors(
+      contexts.map((c) => c.name),
+      settings.identityColors.value,
+    );
+    settings.identityColors.value = this.identityColors;
+
+    app.repointed(moved);
+    for (const name of moved) {
+      dynamic.forget(name);
+      integrations.forget(name);
+      namespaceAccess.forget(name);
+      if (Object.hasOwn(settings.lastSeen.value, name)) {
+        const seen = { ...settings.lastSeen.value };
+        delete seen[name];
+        settings.lastSeen.value = seen;
+      }
+    }
+    return moved;
+  }
+
+  /**
+   * Of the contexts in `moved`, the one on screen, connected to or to come
+   * back to is another cluster now, and is left as a switch leaves one: in the
+   * same step as the new path, so that nothing of it can be acted on. Then it
+   * is opened again. Null when none of them is reopened here; `told` when the
+   * user had it on screen, with no switch running.
+   */
+  #leaveMoved(moved: readonly string[]): { name: string; told: boolean; done: Promise<void> } | null {
+    const active = app.activeCluster;
+    const connecting = app.connecting;
+    const origin = this.#origin;
+    if (origin !== null && origin.cluster !== null && moved.includes(origin.cluster)) origin.moved = true;
+    const activeMoved = active !== null && moved.includes(active);
+    if (activeMoved) {
+      mutations.cancelDrafts();
+      void resources.stopWatching();
+      resources.clear();
+      if (origin !== null) origin.cleared = true;
+      this.connectionState = "unknown";
+      this.unreachableReason = null;
+      if (clusterSettings.pendingUnlock?.name === active) clusterSettings.cancelPendingUnlock();
+    }
+    if (connecting !== null) {
+      // The switch goes on, from the start if its target is another server.
+      return moved.includes(connecting) ? { name: connecting, told: false, done: this.#switchTo(connecting, true) } : null;
+    }
+    if (!activeMoved) return null;
+    // Ends a retry or a Cancel's return still running for the old server.
+    this.#switchEpoch++;
+    app.resetForClusterSwitch(this.contextNamespace(active), true);
+    this.#stopSessions();
+    return { name: active, told: true, done: this.retry() };
+  }
+
+  /** Forward and log sessions target pods of the cluster left. */
+  #stopSessions(): void {
+    void portforward.stopAll();
+    void logPanel.closeAll();
   }
 
   async stopKubeconfigWatch(): Promise<void> {
@@ -369,7 +478,6 @@ class ClustersStore {
     this.contexts = [];
     this.error = failure.message;
     this.errorKind = failure.kind;
-    this.loading = false;
     this.loaded = true;
   }
 
@@ -407,10 +515,17 @@ class ClustersStore {
       void dynamic.discover(from);
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === from }));
       // Its state as it was, until its reload says otherwise (#712).
-      this.connectionState = origin.state;
-      this.unreachableReason = origin.reason;
+      this.connectionState = origin.moved ? "unknown" : origin.state;
+      this.unreachableReason = origin.moved ? null : origin.reason;
     }
-    if (origin.reset) app.restoreClusterSession(origin.session);
+    if (origin.moved) {
+      // Another server by the same name: only the view is still the user's.
+      if (origin.reset) app.view = origin.session.view;
+      app.resetForClusterSwitch(this.contextNamespace(from), true);
+      this.#stopSessions();
+    } else if (origin.reset) {
+      app.restoreClusterSession(origin.session);
+    }
     // The kubeconfig names `from` again, once the target's write has landed.
     const written =
       origin.written !== null && origin.written !== from
