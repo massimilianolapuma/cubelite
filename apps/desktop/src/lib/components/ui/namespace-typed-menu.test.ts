@@ -45,7 +45,7 @@ beforeEach(() => {
 });
 
 const field = () => screen.findByRole("combobox", { name: "Type a namespace" });
-const filter = () => screen.findByRole("combobox", { name: "Filter namespaces" });
+const filterField = () => screen.findByRole("combobox", { name: "Filter namespaces" });
 const options = () => screen.queryAllByRole("option").map((o) => o.textContent?.replace(/\s+/g, " ").trim());
 
 async function open() {
@@ -67,7 +67,7 @@ describe("the namespace menu without the namespace list", () => {
   it("marks every selected namespace, and the chip counts the ones after the first (#704)", async () => {
     app.selectNamespaces(["team-a", "team-b"]);
     await open();
-    const selected = screen.getAllByRole("option").filter((o) => o.getAttribute("aria-selected") === "true");
+    const selected = screen.getAllByRole("option", { selected: true });
     expect(selected.map((o) => o.textContent?.trim().split(/\s/)[0])).toEqual(["team-a", "team-b"]);
     expect(document.querySelector("[data-namespace-chip]")).toHaveTextContent("team-a +1");
   });
@@ -142,12 +142,12 @@ describe("the namespace menu without the namespace list", () => {
     resources.namespaces = [{ name: "team-a", phase: "Active" }, { name: "team-z", phase: "Active" }];
     render(NamespaceDropdown);
     await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
-    await filter();
+    await filterField();
     // As a load that is refused leaves them.
     resources.namespaces = [];
     resources.namespacesForbidden = true;
     await Promise.resolve();
-    expect(await filter()).toBeInTheDocument();
+    expect(await filterField()).toBeInTheDocument();
     expect(options()).toEqual(["All namespaces", "team-a", "team-z"]);
     app.namespaceMenuOpen = false;
     await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
@@ -189,7 +189,7 @@ describe("the namespace menu without the namespace list", () => {
     resources.namespacesForbidden = false;
     render(NamespaceDropdown);
     await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
-    await filter();
+    await filterField();
     change();
     await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
     expect(app.namespaceMenuOpen).toBe(false);
@@ -215,7 +215,7 @@ describe("the namespace menu without the namespace list", () => {
     resources.namespacesForbidden = false;
     render(NamespaceDropdown);
     await fireEvent.click(screen.getByRole("button", { name: /^Namespace/ }));
-    expect(await filter()).toHaveFocus();
+    expect(await filterField()).toHaveFocus();
     resources.namespacesForbidden = true;
     app.namespaceMenuOpen = false;
     await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
