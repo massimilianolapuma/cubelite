@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { jsonText, type JsonValue } from "#lib/log-json.ts";
+  import { FIELDS_SHOWN, jsonText, type JsonValue } from "#lib/log-json.ts";
   import { ecsJson, ecsTable, type EcsDocument } from "#lib/log-ecs.ts";
   import { INLINE_ACTION as COPY } from "#lib/ui-classes.ts";
 
@@ -11,6 +11,7 @@
   let { doc, raw }: Props = $props();
 
   const rows = $derived(ecsTable(doc));
+  let shown = $state(FIELDS_SHOWN);
 
   function kind(v: JsonValue): "string" | "number" | "boolean" | "null" | "composite" {
     if (v === null) return "null";
@@ -56,7 +57,7 @@
   </div>
   <table class="w-full border-collapse">
     <tbody>
-      {#each rows as field (field.key)}
+      {#each rows.slice(0, shown) as field (field.key)}
         {@const k = kind(field.value)}
         <tr data-field={field.key} class="align-top">
           <td class="w-px pr-4 whitespace-nowrap text-text-muted">{field.key}</td>
@@ -70,4 +71,9 @@
       {/each}
     </tbody>
   </table>
+  {#if rows.length > shown}
+    <button type="button" class={COPY} onclick={() => (shown += FIELDS_SHOWN)}
+      >Show more ({(rows.length - shown).toLocaleString("en-US")} left)</button
+    >
+  {/if}
 </div>

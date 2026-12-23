@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, fireEvent } from "@testing-library/svelte";
+import { toEcs } from "#lib/log-ecs.ts";
+import EcsFieldTable from "./EcsFieldTable.svelte";
 import JsonTree from "./JsonTree.svelte";
 
 const obj = {
@@ -110,5 +112,28 @@ describe("big integers (#455)", () => {
     expect(cell).toHaveAttribute("data-json", "number");
     await fireEvent.click(screen.getByRole("button", { name: "Copy JSON" }));
     expect(writeText).toHaveBeenLastCalledWith('{\n  "id": 12345678901234567890,\n  "n": 1\n}');
+  });
+});
+
+describe("an expanded line of thousands of fields", () => {
+  const many = Object.fromEntries(Array.from({ length: 1200 }, (_, i) => [`f${String(i).padStart(4, "0")}`, `v${i}`]));
+
+  it("the tree shows 500, and 500 more each time it is asked", async () => {
+    render(JsonTree, { props: { value: many, raw: "{}" } });
+    expect(screen.getAllByText(/^"v\d+"$/)).toHaveLength(500);
+    await fireEvent.click(screen.getByRole("button", { name: "Show more (700 left)" }));
+    expect(screen.getAllByText(/^"v\d+"$/)).toHaveLength(1000);
+    await fireEvent.click(screen.getByRole("button", { name: "Show more (200 left)" }));
+    expect(screen.getAllByText(/^"v\d+"$/)).toHaveLength(1200);
+    expect(screen.queryByRole("button", { name: /Show more/ })).toBeNull();
+  });
+
+  it("the field table does the same", async () => {
+    const doc = toEcs({ pod: "p", namespace: "n", time: null, level: "info", message: JSON.stringify(many) });
+    const { container } = render(EcsFieldTable, { props: { doc, raw: "{}" } });
+    const rows = () => container.querySelectorAll("tr[data-field]").length;
+    expect(rows()).toBe(500);
+    await fireEvent.click(screen.getByRole("button", { name: `Show more (${doc.fields.length - 500} left)` }));
+    expect(rows()).toBe(1000);
   });
 });

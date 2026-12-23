@@ -289,3 +289,33 @@ describe("nesting limit", () => {
     expect(() => ecsNdjson([line(JSON.stringify({ [dotted(20_000)]: 1 }))])).not.toThrow();
   });
 });
+
+describe("a line of many or long fields", () => {
+  it("draws 50 fields and names the others a search matches", () => {
+    const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, `v${i}`]));
+    const row = ecsRow(toEcs(line(JSON.stringify({ msg: "x", ...many }))));
+    expect(row.tail).toHaveLength(50);
+    expect(row.rest.count).toBe(10);
+    expect(row.rest.matching("V55")).toEqual(["f55"]);
+  });
+
+  it("does not build names from a path of over 1024 characters", () => {
+    const at = (length: number) => flatten({ ["k".repeat(length)]: { a: { b: 1 } } });
+    expect([...at(1000).keys()]).toEqual([`${"k".repeat(1000)}.a.b`]);
+    expect(at(1025)).toEqual(new Map([["k".repeat(1025), { a: { b: 1 } }]]));
+    // The path of the levels, not only a single key.
+    const levels = flatten({ ["k".repeat(600)]: { ["l".repeat(600)]: { a: 1 }, b: 2 } });
+    expect([...levels.values()]).toEqual([{ a: 1 }, 2]);
+    // The document Elasticsearch stores is the same.
+    const deep = { ["k".repeat(1025)]: { a: { b: 1 } } };
+    expect(JSON.parse(ecsJson(toEcs(line(JSON.stringify(deep)))))).toMatchObject(deep);
+  });
+
+  it("does not repeat a long path for thousands of fields", () => {
+    const wide = Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [i.toString(36), 1]));
+    const names = [...flatten({ ["k".repeat(1000)]: wide }).keys()].reduce((sum, k) => sum + k.length, 0);
+    expect(names).toBeLessThan(2 * 1024 * 1024);
+    // A short path does not count for much: these are all there.
+    expect(flatten({ labels: wide }).size).toBe(20_000);
+  });
+});

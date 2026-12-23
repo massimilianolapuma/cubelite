@@ -31,6 +31,18 @@ async function openLogs(page: Page, mode: "Raw" | "JSON" | "ECS") {
   return say;
 }
 
+/** How far the lines go past the edge, at the smallest window the app has and at the usual one. */
+async function pastTheEdge(page: Page) {
+  const scroller = page.getByTestId("logs-lines").locator(".overflow-y-auto");
+  const usual = page.viewportSize()!;
+  const past: number[] = [];
+  for (const size of [{ width: 800, height: 600 }, usual]) {
+    await page.setViewportSize(size);
+    past.push(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth));
+  }
+  return past;
+}
+
 const aside = (page: Page) => page.locator("aside").first();
 
 test("a Helm release over the size limit keeps its row and says why it has no chart", async ({ page }) => {
@@ -70,6 +82,32 @@ test("a log line over the limit is shown in marked parts, other pods between the
   // The mark is where the part begins, in view with it.
   await page.getByTestId("logs-lines").locator(".overflow-y-auto").evaluate((el) => el.scrollTo(0, 0));
   await expect(page.getByText("part 1, continues")).toBeInViewport();
+  expect(await pastTheEdge(page)).toEqual([0, 0]);
+});
+
+test("a search in one word of 256 KiB marks it, and the list still answers", async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem("cubelite.logPanel.wrap", "true"));
+  await boot(page);
+  await aside(page).getByText("Pods", { exact: true }).click();
+  await page.getByText("api-0", { exact: true }).click();
+  await page.getByRole("button", { name: "Open logs" }).click();
+  const panel = page.getByLabel("Pod logs panel");
+  await expect(panel).toBeVisible();
+  const send = (message: string) =>
+    page.evaluate((message) => {
+      // The stream's number depends on what was opened before it.
+      for (let i = 1; i < 6; i++)
+        window.__emitTauriEvent?.(`pod-log-line:${i}`, { pod: "api-0", namespace: "default", time: null, level: "info", message });
+    }, message);
+  await expect(async () => {
+    await send("hello");
+    await expect(panel.getByText("hello").first()).toBeVisible({ timeout: 300 });
+  }).toPass();
+  await send(`${"x".repeat(63)}e`.repeat(4096));
+  await panel.getByPlaceholder(/^Search/).fill("e");
+  await expect.poll(() => panel.locator("mark").count()).toBeGreaterThanOrEqual(1000);
+  await send("still here");
+  await expect(panel.getByText("till h")).toBeVisible();
 });
 
 for (const mode of ["JSON", "ECS"] as const) {
@@ -86,7 +124,26 @@ for (const mode of ["JSON", "ECS"] as const) {
     await expect(page.getByText("nested over 100 levels, shown as text")).toHaveCount(depths.length);
     await expect(page.locator("[data-level]", { hasText: '{"msg":"depth 2000"' })).toHaveCount(1);
     // The text wraps, brackets and all: none of it is past the edge.
-    const scroller = page.getByTestId("logs-lines").locator(".overflow-y-auto");
-    expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    expect(await pastTheEdge(page)).toEqual([0, 0]);
+  });
+
+  test(`a line of forty thousand fields is a row like the others (${mode})`, async ({ page }) => {
+    await boot(page);
+    const say = await openLogs(page, mode);
+    const fields: Record<string, unknown> = { msg: "many fields" };
+    for (let i = 0; i < 40_000; i++) fields[`f${i}`] = 1;
+    await say(JSON.stringify(fields));
+    await say('{"msg":"after"}', { pod: "web-0" });
+    await expect(page.getByText("after", { exact: true })).toBeVisible();
+    const row = page.locator("[data-level]", { hasText: "many fields" });
+    await expect(row).toContainText("… and 39,950 more fields");
+    expect(await row.locator("*").count()).toBeLessThan(400);
+    // Expanded, the tree shows the first 500 and more on demand.
+    await row.getByRole("button", { expanded: false }).first().click();
+    const more = row.getByRole("button", { name: /^Show more \([\d,]+ left\)$/ });
+    const before = await row.locator("*").count();
+    await more.click();
+    expect(await row.locator("*").count()).toBeGreaterThan(before + 500);
+    expect(await pastTheEdge(page)).toEqual([0, 0]);
   });
 }

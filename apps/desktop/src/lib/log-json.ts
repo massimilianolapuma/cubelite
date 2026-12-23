@@ -12,9 +12,39 @@ export type JsonLogView = {
   level: LogLevel | null;
   /** Recognised message, else first string field, else compact JSON. */
   message: string;
-  /** Remaining top-level fields, insertion order. */
+  /** Remaining top-level fields, insertion order, {@link TAIL_FIELDS} at most. */
   tail: { key: string; value: string }[];
+  rest: RestOfTail;
 };
+
+/** Most fields drawn on a collapsed row: a line of 256 KiB can have forty thousand. */
+export const TAIL_FIELDS = 50;
+
+/** Fields an expanded line shows at first, and more each time it is asked. */
+export const FIELDS_SHOWN = 500;
+
+/** The fields a collapsed row does not draw. */
+export type RestOfTail = {
+  count: number;
+  /** The names of those whose name or value contains `query`, whatever the case. */
+  matching: (query: string) => string[];
+};
+
+/** What is past {@link TAIL_FIELDS} of `items`; `field` reads the name and value of one. */
+export function restOfTail<T>(items: T[], field: (item: T) => [string, JsonValue]): RestOfTail {
+  const rest = items.slice(TAIL_FIELDS);
+  return {
+    count: rest.length,
+    matching: (query) => {
+      const q = query.toLowerCase();
+      const has = (text: string) => text.toLowerCase().includes(q);
+      return rest
+        .map(field)
+        .filter(([key, value]) => has(key) || has(typeof value === "string" ? value : jsonText(value)))
+        .map(([key]) => key);
+    },
+  };
+}
 
 const TIME_KEYS = ["@timestamp", "timestamp", "time", "ts", "t"];
 const LEVEL_KEYS = ["level", "severity", "lvl"];
@@ -241,11 +271,11 @@ export function parseJsonLine(message: string): JsonLogView | null {
     }
   }
 
-  const tail = compactFallback
-    ? []
-    : Object.keys(object)
-        .filter((k) => !consumed.has(k))
-        .map((key) => ({ key, value: displayText(compactValue(object[key])) }));
+  const others = compactFallback ? [] : Object.keys(object).filter((k) => !consumed.has(k));
+  const tail = others
+    .slice(0, TAIL_FIELDS)
+    .map((key) => ({ key, value: displayText(compactValue(object[key])) }));
+  const rest = restOfTail(others, (key) => [key, object[key]]);
 
-  return { object, time, level, message: displayText(text), tail };
+  return { object, time, level, message: displayText(text), tail, rest };
 }

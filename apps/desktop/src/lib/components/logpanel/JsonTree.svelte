@@ -1,7 +1,7 @@
 <script lang="ts">
   import { SvelteSet } from "svelte/reactivity";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
-  import { jsonText, prettyJson, type JsonValue, type JsonObject } from "#lib/log-json.ts";
+  import { FIELDS_SHOWN, jsonText, prettyJson, type JsonValue, type JsonObject } from "#lib/log-json.ts";
   import JsonTree from "./JsonTree.svelte";
   import { INLINE_ACTION as COPY } from "#lib/ui-classes.ts";
 
@@ -28,6 +28,9 @@
         ? Object.entries(value)
         : [],
   );
+
+  // A line can have tens of thousands of fields, each a few elements.
+  let shown = $state(FIELDS_SHOWN);
 
   function isOpen(key: string): boolean {
     return defaultOpen !== flipped.has(key);
@@ -96,7 +99,7 @@
   {#if !isComposite(value)}
     <span class="break-words {SCALAR_TONE[scalarType(value)]}" data-json={scalarType(value)}>{jsonText(value)}</span>
   {:else}
-    {#each entries as [key, child] (key)}
+    {#each entries.slice(0, shown) as [key, child] (key)}
       <!-- Relative indent: nested trees sit inside the parent row, so 12px per level compounds to depth * 12. -->
       <div style="padding-left: {depth > 0 ? 12 : 0}px">
         {#if isComposite(child) && Object.keys(child).length === 0}
@@ -125,5 +128,10 @@
         {/if}
       </div>
     {/each}
+    {#if entries.length > shown}
+      <button type="button" class={COPY} onclick={() => (shown += FIELDS_SHOWN)}
+        >Show more ({(entries.length - shown).toLocaleString("en-US")} left)</button
+      >
+    {/if}
   {/if}
 </div>

@@ -227,3 +227,22 @@ describe("a level named like a property every object has", () => {
     }
   });
 });
+
+describe("a line of many fields", () => {
+  const many = JSON.stringify({ msg: "x", ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, i])), odd: ["Needle"] });
+
+  it("draws 50 of them and counts the others", () => {
+    const view = parseJsonLine(many)!;
+    expect(view.tail).toHaveLength(50);
+    expect(view.tail.at(-1)).toEqual({ key: "f49", value: "49" });
+    expect(view.rest.count).toBe(11);
+    expect(parseJsonLine('{"msg":"x","a":1}')?.rest.count).toBe(0);
+  });
+
+  it("names the others a search matches, by name or value", () => {
+    const { rest } = parseJsonLine(many)!;
+    expect(rest.matching("needle")).toEqual(["odd"]);
+    expect(rest.matching("F5")).toEqual(["f50", "f51", "f52", "f53", "f54", "f55", "f56", "f57", "f58", "f59"]);
+    expect(rest.matching("f1")).toEqual([]);
+  });
+});

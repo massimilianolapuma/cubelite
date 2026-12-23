@@ -3,11 +3,16 @@
 	import type { KeyedLogLine } from '#lib/stores/logs.svelte.ts';
 	import type { LogLevel } from '#lib/tauri.ts';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
-	import { isTooDeep, MAX_JSON_DEPTH, parseJsonLine } from '#lib/log-json.ts';
+	import { isTooDeep, MAX_JSON_DEPTH, parseJsonLine, type RestOfTail } from '#lib/log-json.ts';
 	import { ecsRow, toEcs, type LogViewMode } from '#lib/log-ecs.ts';
+	import { hasUnbrokenRun, markRow, type Segment } from '#lib/log-marks.ts';
 	import JsonTree from './JsonTree.svelte';
 	import EcsFieldTable from './EcsFieldTable.svelte';
 	import { sourceClass } from '#lib/log-sources.ts';
+
+	/** Characters from which a line is given places to break. */
+	const LONG_LINE = 8 * 1024;
+	const MORE_GAP = ' ';
 
 	let {
 		line,
@@ -38,28 +43,18 @@
 		ontoggle?: () => void;
 	} = $props();
 
-	/** Split `src` into plain / search-hit segments for the active query. */
-	function segmentsOf(src: string): { text: string; hit: boolean }[] {
-		if (!search || !search.query) return [{ text: src, hit: false }];
-		const q = search.query.toLowerCase();
-		const out: { text: string; hit: boolean }[] = [];
-		let i = 0;
-		for (;;) {
-			const at = src.toLowerCase().indexOf(q, i);
-			if (at === -1) {
-				out.push({ text: src.slice(i), hit: false });
-				return out;
-			}
-			if (at > i) out.push({ text: src.slice(i, at), hit: false });
-			out.push({ text: src.slice(at, at + q.length), hit: true });
-			i = at + q.length;
-		}
-	}
-
-	const segments = $derived(segmentsOf(line.message));
 	// History lines carry the stored Elasticsearch document: JSON and ECS
 	// modes render it rather than the plain message (#501).
 	const structured = $derived(line.document ?? line.message);
+	// One entry in the console for each line that fails, without its text or the
+	// error's message, which may quote it: a log line may hold a secret.
+	let reported: number | null = null;
+	function report(error: unknown) {
+		if (reported === line.id) return;
+		reported = line.id;
+		console.error(`A log line could not be shown (${mode} view):`, error instanceof Error ? error.name : typeof error);
+	}
+
 	// Caught here, not by the boundary below: an error while a value is brought up
 	// to date reaches past it, to the list.
 	const read = $derived.by(() => {
@@ -69,13 +64,41 @@
 			// A line that is not shown as the mode says, for what its nesting would cost.
 			const tooDeep = mode !== 'raw' && view === null && isTooDeep(structured);
 			return { view, ecs, summary: ecs ? ecsRow(ecs) : null, tooDeep, failed: false };
-		} catch {
+		} catch (error) {
+			report(error);
 			return { view: null, ecs: null, summary: null, tooDeep: false, failed: true };
 		}
 	});
 	const view = $derived(read.view);
 	const ecs = $derived(read.ecs);
 	const ecsSummary = $derived(read.summary);
+	const summary = $derived(ecsSummary ?? view);
+	// The message (or, without fields, the line) and then each field's value.
+	const marked = $derived(
+		markRow([summary?.message ?? line.message, ...(summary?.tail ?? []).map((f) => f.value)], search?.query ?? '')
+	);
+	// A match in a field that is not drawn is named, or the search would point at nothing.
+	const restMatch = $derived.by(() => {
+		const keys = search?.query && summary?.rest.count ? summary.rest.matching(search.query) : [];
+		if (keys.length === 0) return null;
+		const first = keys[0].length > 60 ? `${keys[0].slice(0, 60)}…` : keys[0];
+		const others = keys.length - 1;
+		return `match in ${first}${others === 0 ? '' : ` and ${count(others, 'other')}`}`;
+	});
+	const count = (n: number, noun: string) => `${n.toLocaleString('en-US')} ${noun}${n === 1 ? '' : 's'}`;
+
+	// `break-all` alone leaves a run of brackets on one line, past the edge; the
+	// property that breaks it moves the breaks of any text, so it is for those lines.
+	const wrapping = $derived(
+		!wrap
+			? 'whitespace-pre'
+			: hasUnbrokenRun(structured)
+				? 'break-all [line-break:anywhere] whitespace-pre-wrap'
+				: 'break-all whitespace-pre-wrap'
+	);
+	// WebKit hangs, or leaves the text past the edge, on a word of 256 KiB cut by
+	// marks: a place to break between the pieces spares it. Short lines need none.
+	const breaks = $derived(wrap && structured.length > LONG_LINE);
 	const shownLevel = $derived(ecs?.level ?? view?.level ?? line.level);
 
 	// A row that could not be drawn tries again with another line (the log panel's
@@ -140,14 +163,18 @@
 <!-- What the row says of its line, before the text. Not part of a copied selection. -->
 {#snippet note(text: string, title?: string)}
 	<span
-		class="mr-1.5 rounded-full bg-surface-container-high px-1.5 whitespace-nowrap text-text-muted select-none"
+		class="mr-1.5 rounded-full bg-surface-container-high box-decoration-clone px-1.5 text-text-muted select-none"
 		data-note
 		{title}>{text}</span
 	>
 {/snippet}
 
 {#snippet failure()}
-	{@render note(`could not be read as ${mode.toUpperCase()}, shown as text`)}
+	{@render note(
+		mode === 'raw'
+			? 'could not be drawn as usual, shown as text'
+			: `could not be read as ${mode.toUpperCase()}, shown as text`
+	)}
 {/snippet}
 
 {#snippet notes()}
@@ -157,26 +184,35 @@
 		)}{/if}{#if read.tooDeep}{@render note(`nested over ${MAX_JSON_DEPTH} levels, shown as text`)}{/if}{#if read.failed}{@render failure()}{/if}
 {/snippet}
 
-{#snippet marks(segs: { text: string; hit: boolean }[])}
-	{#each segs as seg, i (i)}
-		{#if seg.hit}<mark class={search?.active ? MARK_ACTIVE : MARK} data-active={search?.active ? 'true' : 'false'}
-				>{seg.text}</mark
-			>{:else}{seg.text}{/if}
+{#snippet hit(text: string)}
+	<mark class={search?.active ? MARK_ACTIVE : MARK} data-active={search?.active ? 'true' : 'false'}>{text}</mark>
+{/snippet}
+
+{#snippet marks(segs: Segment[])}
+	{#each segs as seg, i (i)}{#if breaks && i > 0}<wbr />{/if}{#if seg.hit}{@render hit(seg.text)}{:else}{seg.text}{/if}
 	{/each}
 {/snippet}
 
-{#snippet tail(items: { key: string; value: string }[])}
+{#snippet tail(items: { key: string; value: string }[], rest: RestOfTail)}
 	{#each items as item, n (item.key)}
 		<span class="whitespace-pre">{n === 0 ? ' ' : '  '}</span><span
-			><span class="text-text-muted">{item.key}</span>=<span class="text-text">{@render marks(segmentsOf(item.value))}</span
+			><span class="text-text-muted">{item.key}</span>=<span class="text-text">{@render marks(marked[n + 1])}</span
 			></span
 		>
 	{/each}
+	{#if rest.count > 0}<span class="whitespace-pre">{MORE_GAP}</span><span data-more class="text-text-muted"
+			>… and {count(rest.count, 'more field')}{#if restMatch}{MORE_GAP}({@render hit(restMatch)}){/if}</span
+		>{/if}
 {/snippet}
 
 <!-- A line that cannot be drawn costs its own row only: without the boundary the list
      would stop there, and newer lines of every pod with it. -->
-<svelte:boundary onerror={(_, reset) => (broken = { reset, id: line.id, mode })}>
+<svelte:boundary
+	onerror={(error, reset) => {
+		report(error);
+		broken = { reset, id: line.id, mode };
+	}}
+>
 	<div class="type-log {ROW_WASH[shownLevel]}" data-level={shownLevel}>
 		{#if ecs && ecsSummary}
 			<div class="flex items-baseline gap-3 px-3 py-px">
@@ -185,9 +221,7 @@
 					type="button"
 					aria-expanded={expanded}
 					data-testid="ecs-row"
-					class="focus-ring-inset min-w-0 cursor-pointer rounded-xs text-left text-text {wrap
-						? 'break-all [line-break:anywhere] whitespace-pre-wrap'
-						: 'whitespace-pre'}"
+					class="focus-ring-inset min-w-0 cursor-pointer rounded-xs text-left text-text {wrapping}"
 					onclick={() => ontoggle?.()}
 				>
 					<ChevronRight size={10} class="inline-block align-baseline text-text-muted {expanded ? 'rotate-90' : ''}" />
@@ -195,7 +229,7 @@
 							data-testid="ecs-service"
 							class="mr-1.5 rounded-full bg-surface-container-high px-1.5 text-text-muted"
 							>{ecsSummary.service}</span
-						>{/if}{@render marks(segmentsOf(ecsSummary.message))}{@render tail(ecsSummary.tail)}
+						>{/if}{@render marks(marked[0])}{@render tail(ecsSummary.tail, ecsSummary.rest)}
 				</button>
 			</div>
 			{#if expanded}
@@ -212,13 +246,11 @@
 					type="button"
 					aria-expanded={expanded}
 					data-testid="json-row"
-					class="focus-ring-inset min-w-0 cursor-pointer rounded-xs text-left text-text {wrap
-						? 'break-all [line-break:anywhere] whitespace-pre-wrap'
-						: 'whitespace-pre'}"
+					class="focus-ring-inset min-w-0 cursor-pointer rounded-xs text-left text-text {wrapping}"
 					onclick={() => ontoggle?.()}
 				>
 					<ChevronRight size={10} class="inline-block align-baseline text-text-muted {expanded ? 'rotate-90' : ''}" />
-					{@render notes()}{@render marks(segmentsOf(view.message))}{@render tail(view.tail)}
+					{@render notes()}{@render marks(marked[0])}{@render tail(view.tail, view.rest)}
 				</button>
 			</div>
 			{#if expanded}
@@ -231,8 +263,8 @@
 		{:else}
 			<div class="flex items-baseline gap-3 px-3 py-px">
 				{@render gutter(shownLevel)}
-				<span class="text-text {wrap ? 'break-all [line-break:anywhere] whitespace-pre-wrap' : 'whitespace-pre'}"
-					>{@render notes()}{@render marks(segments)}</span
+				<span class="text-text {wrapping}"
+					>{@render notes()}{@render marks(marked[0])}</span
 				>
 			</div>
 		{/if}
@@ -242,8 +274,8 @@
 		<div class="type-log {ROW_WASH[line.level]}" data-level={line.level}>
 			<div class="flex items-baseline gap-3 px-3 py-px">
 				{@render gutter(line.level)}
-				<span class="text-text {wrap ? 'break-all [line-break:anywhere] whitespace-pre-wrap' : 'whitespace-pre'}"
-					>{#if mode !== 'raw'}{@render failure()}{/if}{line.message}</span
+				<span class="text-text {wrapping}"
+					>{@render failure()}{line.message}</span
 				>
 			</div>
 		</div>
