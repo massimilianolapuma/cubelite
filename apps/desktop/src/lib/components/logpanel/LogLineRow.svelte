@@ -113,6 +113,22 @@
 	</span>
 {/snippet}
 
+<!-- What the row says of its line, before the text. Not part of a copied selection. -->
+{#snippet note(text: string, title?: string)}
+	<span
+		class="mr-1.5 rounded-full bg-surface-container-high px-1.5 whitespace-nowrap text-text-muted select-none"
+		data-note
+		{title}>{text}</span
+	>
+{/snippet}
+
+{#snippet notes()}
+	{#if line.part}{@render note(
+			`part ${line.part}, ${line.continues ? 'continues' : 'end'}`,
+			'This line is over 256 KiB, so it is shown in parts.'
+		)}{/if}
+{/snippet}
+
 {#snippet marks(segs: { text: string; hit: boolean }[])}
 	{#each segs as seg, i (i)}
 		{#if seg.hit}<mark class={search?.active ? MARK_ACTIVE : MARK} data-active={search?.active ? 'true' : 'false'}
@@ -144,7 +160,7 @@
 				onclick={() => ontoggle?.()}
 			>
 				<ChevronRight size={10} class="inline-block align-baseline text-text-muted {expanded ? 'rotate-90' : ''}" />
-				{#if ecsSummary.service}<span
+				{@render notes()}{#if ecsSummary.service}<span
 						data-testid="ecs-service"
 						class="mr-1.5 rounded-full bg-surface-container-high px-1.5 text-text-muted"
 						>{ecsSummary.service}</span
@@ -171,7 +187,7 @@
 				onclick={() => ontoggle?.()}
 			>
 				<ChevronRight size={10} class="inline-block align-baseline text-text-muted {expanded ? 'rotate-90' : ''}" />
-				{@render marks(segmentsOf(view.message))}{@render tail(view.tail)}
+				{@render notes()}{@render marks(segmentsOf(view.message))}{@render tail(view.tail)}
 			</button>
 		</div>
 		{#if expanded}
@@ -185,7 +201,7 @@
 		<div class="flex items-baseline gap-3 px-3 py-px">
 			{@render gutter()}
 			<span class="text-text {wrap ? 'break-all whitespace-pre-wrap' : 'whitespace-pre'}"
-				>{@render marks(segments)}</span
+				>{@render notes()}{@render marks(segments)}</span
 			>
 		</div>
 	{/if}

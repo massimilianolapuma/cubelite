@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { streamLogs, type LogLine } from "#lib/tauri.ts";
+import { LOG_SESSION_BYTES, lineBytes } from "#lib/log-budget.ts";
 import { logs, FLUSH_MS } from "./logs.svelte";
 import { app } from "./app.svelte";
 
@@ -68,6 +69,26 @@ describe("logs batching", () => {
 });
 
 describe("logs buffer", () => {
+  it("holds at most 32 MiB, paused or not", () => {
+    const held = (lines: { message: string }[]) => lines.reduce((sum, l) => sum + lineBytes(l), 0);
+    const most = "x".repeat(256 * 1024);
+    for (let i = 0; i < 100; i++) logs.push(line({ message: most }));
+    vi.advanceTimersByTime(FLUSH_MS);
+    const shown = held(logs.lines);
+    expect(logs.lines.at(-1)?.message).toBe(most);
+    logs.toggleFollow();
+    for (let i = 0; i < 100; i++) logs.push(line({ message: most }));
+    // What waits is as much as comes in once following again.
+    const waiting = logs.bufferedWhilePaused * lineBytes(line({ message: most }));
+    expect(logs.bufferedWhilePaused).toBeGreaterThan(20);
+    expect(shown + waiting).toBeLessThanOrEqual(LOG_SESSION_BYTES);
+    // Small lines come back as soon as the large ones have left.
+    logs.toggleFollow();
+    for (let i = 0; i < 180; i++) logs.push(line());
+    vi.advanceTimersByTime(FLUSH_MS);
+    expect(logs.lines).toHaveLength(180);
+  });
+
   it("caps the buffer at 180 lines", () => {
     for (let i = 0; i < 200; i++) logs.push(line({ message: `m${i}` }));
     vi.advanceTimersByTime(FLUSH_MS);

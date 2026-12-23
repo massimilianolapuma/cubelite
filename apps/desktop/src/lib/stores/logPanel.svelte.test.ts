@@ -272,6 +272,28 @@ describe("logPanel store", () => {
     expect(logPanel.revealRequests).toBe(before + 6);
   });
 
+  it("an export joins the parts of a long line again", () => {
+    const line = (id: number, message: string, more = {}) => ({
+      id, pod: "p-0", namespace: "default", time: "T", level: "info" as const, message, ...more,
+    });
+    const timestamps = logPanel.timestamps;
+    logPanel.timestamps = true;
+    expect(
+      logPanel.serialize([
+        line(1, "one"),
+        line(2, "a", { part: 1, continues: true }),
+        line(3, "b", { part: 2, continues: true }),
+        line(4, "c", { part: 3 }),
+        line(5, "two"),
+        // A part whose beginning is not there, or is not the line above, starts its own.
+        line(6, "y", { part: 2 }),
+        line(7, "d", { part: 1, continues: true, container: "app" }),
+        line(8, "e", { part: 2, container: "proxy" }),
+      ]),
+    ).toBe("T INFO one\nT INFO abc\nT INFO two\nT INFO y\nT INFO d\nT INFO e");
+    logPanel.timestamps = timestamps;
+  });
+
   describe("logPanel.openSeeded (#298 pop-out)", () => {
     const transfer = (key: string): SessionTransfer => {
       const [namespace = "default", pod = "x"] = key.split("/");

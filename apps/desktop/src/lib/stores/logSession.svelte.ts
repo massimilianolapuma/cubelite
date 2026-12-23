@@ -8,6 +8,7 @@
  */
 import { SvelteSet } from "svelte/reactivity";
 import { getPodContainers, type ContainerDetail, type LogLine } from "#lib/tauri.ts";
+import { LOG_SESSION_BYTES, lineBytes } from "#lib/log-budget.ts";
 import { errorMessage } from "#lib/errors.ts";
 import { app } from "./app.svelte";
 import { LogRing } from "./logRing.svelte";
@@ -18,6 +19,9 @@ import { HISTORY_ID_BASE, LogHistory } from "./logHistory.svelte";
 
 export const RING_CAP = 5000;
 export const DEFAULT_TAIL = 500;
+
+/** Most that waits for the flush timer; the ring has the rest of the session's bytes. */
+const PENDING_BYTES = LOG_SESSION_BYTES / 8;
 
 /** Sentinel container value: merged stream of every container in the pod. */
 export const ALL_CONTAINERS = "*";
@@ -59,7 +63,7 @@ export class LogSession {
   following = $state(true);
   tailLines = $state(DEFAULT_TAIL);
   seenCount = $state(0);
-  ring = new LogRing(RING_CAP);
+  ring = new LogRing(RING_CAP, LOG_SESSION_BYTES - PENDING_BYTES);
   /** Line ids (KeyedLogLine.id) whose JSON view is expanded. */
   expanded = new SvelteSet<number>();
   /** What the panel shows: the live stream or Elasticsearch history (#501).
@@ -82,6 +86,7 @@ export class LogSession {
   #streams = $state<ContainerStream[]>([]);
   #openError = $state<string | null>(null);
   #pending: LogLine[] = [];
+  #pendingBytes = 0;
   #flushTimer: ReturnType<typeof setInterval> | null = null;
   /** Bumped on every (re)start/close so a superseded #start() can't clobber a newer one's streams. */
   #generation = 0;
@@ -156,7 +161,13 @@ export class LogSession {
   }
 
   #receive = (lines: LogLine[]): void => {
-    this.#pending.push(...lines);
+    for (const line of lines) {
+      const bytes = lineBytes(line);
+      // The timer is late (a window in the background) or the lines are huge.
+      if (this.#pendingBytes + bytes > PENDING_BYTES) this.#flush();
+      this.#pending.push(line);
+      this.#pendingBytes += bytes;
+    }
     this.#scheduleFlush();
   };
 
@@ -218,8 +229,13 @@ export class LogSession {
   #flush(): void {
     if (this.#pending.length === 0) return;
     this.ring.append(this.#pending);
-    this.#pending = [];
+    this.#dropPending();
     if (this.following) this.seenCount = this.ring.totalAppended;
+  }
+
+  #dropPending(): void {
+    this.#pending = [];
+    this.#pendingBytes = 0;
   }
 
   async switchContainer(name: string): Promise<void> {
@@ -284,13 +300,13 @@ export class LogSession {
 
   clear(): void {
     this.ring.clear();
-    this.#pending = [];
+    this.#dropPending();
     this.expanded.clear();
   }
 
   #resetBuffer(): void {
     this.ring.clear();
-    this.#pending = [];
+    this.#dropPending();
     this.seenCount = 0;
     this.expanded.clear();
   }
