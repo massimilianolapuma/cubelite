@@ -122,6 +122,12 @@ jobs:
           fi
           echo "missing-sig fixture: OK (exit 1 as expected)"
 
+      - name: Test the updater signing script
+        run: scripts/sign-updater.test.sh
+
+      - name: Test the release workflow's rules
+        run: node --test scripts/release-workflow.test.mjs
+
   e2e-fe:
     name: E2E Frontend
     runs-on: ubuntu-latest
