@@ -66,6 +66,11 @@ mkdir -p "$TMP/archives2"
 check "install succeeds with no cache directory yet" run_install "$TMP/archives2" "$TMP/fresh-cache"
 check "first run fills the cache" test -f "$TMP/fresh-cache/new.deb"
 
+mkdir -p "$TMP/archives5" "$TMP/empty-cache"
+check "install succeeds with an empty cache directory" run_install "$TMP/archives5" "$TMP/empty-cache"
+check "an empty cache seeds nothing" fails grep -q Seeded "$TMP/install.log"
+check "an empty cache is filled" test -f "$TMP/empty-cache/new.deb"
+
 mkdir -p "$TMP/archives3" "$TMP/cache3"
 touch "$TMP/cache3/keep.deb"
 check "failed install exits non-zero" fails run_install "$TMP/archives3" "$TMP/cache3" APT_FAIL=1

@@ -19,7 +19,9 @@ Releases are fully automatic: merging a version bump to `main` builds, tags, and
 2. Builds:
    - Tauri desktop bundles on macOS/Linux/Windows → `CubeLite-Desktop-*`, the
      updater artifacts (`.app.tar.gz` / `-setup.exe` / `.AppImage`) included.
-     Nothing is signed here (`tauri build --no-sign`)
+     Nothing is signed here (`tauri build --no-sign`), and no cache is
+     restored: `.deb` files, cargo and pnpm packages are all downloaded, so what
+     another run cached cannot end up in a release. The build is slower for it
 3. **sign-updater** signs the updater artifacts and hands over only their `.sig`
    files (see **Desktop auto-updater** below). It fails, and nothing is
    published, when the macOS artifact is missing, when `tauri.conf.json` has

@@ -6,7 +6,10 @@
 // the keys indented by two spaces under `jobs:`, steps the `- ` items at six.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -59,5 +62,41 @@ test("no expression is interpolated into a release script", () => {
       const script = step.split(/^\s*run: /m)[1] ?? (step.startsWith("run: ") ? step : "");
       assert.doesNotMatch(script, /\$\{\{/, `${name}: ${step.split("\n")[0]}`);
     }
+  }
+});
+
+test("no cache of another run reaches a release", () => {
+  const text = withoutComments(release);
+  assert.doesNotMatch(text, /rust-cache|actions\/cache|^\s*cache: (?!"false"$)/m);
+  const deps = stepsOf(jobs["build-desktop"]).find((step) => step.includes("tauri-linux-deps"));
+  assert.match(deps, /cache: "false"$/m);
+  for (const step of Object.values(jobs).flatMap(stepsOf)) {
+    if (step.includes("actions/setup-node@")) assert.match(step, /package-manager-cache: false$/m);
+  }
+});
+
+test("tauri-linux-deps restores and uses the .deb cache only when its cache input is true", () => {
+  const action = withoutComments(read(".github/actions/tauri-linux-deps/action.yml"));
+  const steps = action.split(/^ {4}- /m).slice(1);
+  const restore = steps.find((step) => step.includes("actions/cache@"));
+  assert.match(restore, /^ {6}if: inputs\.cache == 'true'$/m);
+
+  // The install step's own script, with install.sh replaced by one that says
+  // which cache directory it was given.
+  const install = steps.find((step) => step.includes("GITHUB_ACTION_PATH"));
+  assert.match(install, /USE_CACHE: \$\{\{ inputs\.cache \}\}$/m);
+  const script = install.split(/^ {6}run: \|\n/m)[1];
+  const dir = mkdtempSync(join(tmpdir(), "tauri-linux-deps-"));
+  try {
+    writeFileSync(join(dir, "install.sh"), '#!/bin/sh\necho "[$DEB_CACHE]"\n', { mode: 0o755 });
+    const given = (USE_CACHE) =>
+      execFileSync("bash", ["-eo", "pipefail", "-c", script], {
+        env: { PATH: process.env.PATH, HOME: "/home/me", GITHUB_ACTION_PATH: dir, USE_CACHE },
+        encoding: "utf8",
+      }).trim();
+    assert.equal(given("true"), "[/home/me/.cache/tauri-linux-debs]");
+    assert.equal(given("false"), "[]");
+  } finally {
+    rmSync(dir, { recursive: true });
   }
 });

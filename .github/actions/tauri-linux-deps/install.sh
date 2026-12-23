@@ -70,8 +70,11 @@ switch_mirror() {
   done
 }
 
-# The cached .debs go into apt's archive cache; apt only reuses the ones whose
-# version and checksum still match the index, so a stale cache costs nothing.
+# The cached .debs go into apt's archive cache. apt takes one from there when
+# its name and size match the index and downloads the rest, so a stale cache
+# costs nothing; it does NOT compare the checksum of a file it did not download,
+# and installs it as root. Whoever can write the cache therefore chooses what is
+# installed: a build that is published runs without DEB_CACHE.
 seed_cache() {
   [[ -n "$DEB_CACHE" && -d "$DEB_CACHE" ]] || return 0
   local debs=("$DEB_CACHE"/*.deb)
