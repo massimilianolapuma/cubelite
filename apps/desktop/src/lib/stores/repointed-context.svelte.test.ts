@@ -383,6 +383,38 @@ describe("a reload that leaves the active context as it is", () => {
     expect([app.kubeconfigPath, nodes()]).toEqual([ONLY_B, [B]]);
   });
 
+  it.each(["loads", "fails"])("a Preferences reload overtaken by a file change that %s late still watches the new list", async (how) => {
+    const contexts = deferred<ContextInfo[]>();
+    vi.mocked(tauri.listContexts).mockReturnValueOnce(how === "loads" ? contexts.promise : contexts.promise.then(() => Promise.reject(new Error("late"))));
+    vi.mocked(tauri.watchKubeconfig).mockClear();
+    settings.kubeconfigPaths.value = ["/x/b.yaml"];
+    resolved = ONLY_B;
+    const preferences = clusters.reloadKubeconfig("preferences");
+    await vi.waitFor(() => expect(tauri.listContexts).toHaveBeenCalledTimes(2));
+    await clusters.reloadKubeconfig("file-change");
+    expect(tauri.watchKubeconfig).not.toHaveBeenCalled();
+    toasts.items = [];
+    contexts.resolve(contextsOf(ONLY_B));
+    expect(await preferences).toBe(true);
+    expect(vi.mocked(tauri.watchKubeconfig).mock.calls).toEqual([[["/x/b.yaml"]]]);
+    expect(toasts.items).toEqual([]);
+    expect(nodes()).toEqual([B]);
+  });
+
+  it("a context that was away for a while and comes back with another server is another one", async () => {
+    await clusters.switchCluster("lab");
+    const { default: before, ...rest } = specs[BOTH];
+    specs[BOTH] = rest;
+    await clusters.reloadKubeconfig("file-change");
+    const count = app.repointsOf("default") ?? 0;
+    specs[BOTH] = { ...rest, default: { ...before, server: B } };
+    await clusters.reloadKubeconfig("file-change");
+    expect(app.repointsOf("default")).toBe(count + 1);
+    vi.mocked(tauri.discoverResourceKinds).mockClear();
+    await clusters.switchCluster("default");
+    expect(tauri.discoverResourceKinds).toHaveBeenCalledWith(BOTH, "default");
+  });
+
   it("another context that moved is discovered again when it is opened", async () => {
     await clusters.switchCluster("lab");
     await clusters.switchCluster("default");
@@ -453,8 +485,87 @@ describe("a reload while a switch is in flight", () => {
     await vi.waitFor(() => expect(tauri.setContext).toHaveBeenCalledTimes(1));
     specs[BOTH].default = { source: "/x/a.yaml", server: B };
     await clusters.reloadKubeconfig("file-change");
+    vi.mocked(tauri.discoverResourceKinds).mockClear();
+    vi.mocked(tauri.integrationsDetect).mockClear();
     await clusters.cancelSwitch();
     expect([app.activeCluster, app.selectedPod, nodes()]).toEqual(["default", null, [B]]);
+    // Forgotten with the old server, and it never stopped being the active one: asked again.
+    expect(vi.mocked(tauri.discoverResourceKinds).mock.calls.map(([, c]) => c)).toEqual(["default"]);
+    expect(dynamic.customKnown).toBe(true);
+    expect(vi.mocked(tauri.integrationsDetect).mock.calls.map(([, c]) => c)).toEqual(["default"]);
+  });
+
+  it("a Cancel back to it goes to the view left, and says nothing of its state until it answers", async () => {
+    app.view = "dashboard";
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect([app.activeCluster, app.view]).toEqual(["lab", "overview"]));
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await clusters.reloadKubeconfig("file-change");
+    const pods = deferred<ReturnType<typeof scoped<PodInfo>>>();
+    vi.mocked(tauri.listPods).mockReturnValueOnce(pods.promise);
+    const returning = clusters.cancelSwitch();
+    expect([app.activeCluster, app.view, clusters.connectionState]).toEqual(["default", "dashboard", "unknown"]);
+    pods.resolve(scoped([podOf(B)]));
+    await returning;
+    expect(clusters.connectionState).toBe("connected");
+  });
+
+  it("started from All Clusters and started again lands on the cluster, not on All Clusters", async () => {
+    app.view = "dashboard";
+    const write = deferred<undefined>();
+    vi.mocked(tauri.setContext).mockReturnValueOnce(write.promise);
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(tauri.setContext).toHaveBeenCalledTimes(1));
+    specs[BOTH].lab = { source: "/x/lab.yaml", server: "https://lab2:6443" };
+    const before = app.repointsOf("lab");
+    const reloading = clusters.reloadKubeconfig("file-change");
+    await vi.waitFor(() => expect(app.repointsOf("lab")).not.toBe(before));
+    write.resolve(undefined);
+    await reloading;
+    expect([app.activeCluster, app.view, nodes()]).toEqual(["lab", "overview", ["https://lab2:6443"]]);
+    expect(app.memoryFollows).toBe(false);
+  });
+
+  describe("Cancel, when the cluster left is gone from the kubeconfig", () => {
+    beforeEach(async () => {
+      await portforward.start("default", "db-0", 0, 5432);
+      await logPanel.openFor({ namespace: "default", name: "db-0" });
+    });
+    const goes = async () => {
+      specs[BOTH] = { lab };
+      await clusters.reloadKubeconfig("file-change");
+      expect(app.connecting).toBe("lab");
+      await clusters.cancelSwitch();
+      expect(portforward.sessions).toEqual([]);
+      expect(logPanel.open).toBe(false);
+    };
+
+    it("its forwards and logs stop, with the target active", async () => {
+      vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+      void clusters.switchCluster("lab");
+      await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+      await goes();
+      expect([app.activeCluster, clusters.connectionState]).toEqual(["lab", "unreachable"]);
+    });
+
+    it("the same with the target only written", async () => {
+      const write = deferred<undefined>();
+      vi.mocked(tauri.setContext).mockReturnValueOnce(write.promise);
+      void clusters.switchCluster("lab");
+      await vi.waitFor(() => expect(tauri.setContext).toHaveBeenCalledTimes(1));
+      await goes();
+      write.resolve(undefined);
+      expect([app.activeCluster, clusters.connectionState]).toEqual(["lab", "unreachable"]);
+    });
+
+    it("before the target was written, no cluster is left to show", async () => {
+      vi.mocked(tauri.unwatchResources).mockReturnValue(new Promise(() => {}));
+      void clusters.switchCluster("lab");
+      await goes();
+      vi.mocked(tauri.unwatchResources).mockResolvedValue(undefined);
+      expect([app.activeCluster, app.view, nodes()]).toEqual([null, "dashboard", []]);
+    });
   });
 
   it("does not touch the remembered namespaces on that Cancel, nor on the switch started again", async () => {

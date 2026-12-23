@@ -239,12 +239,14 @@ describe("switchCluster", () => {
   });
 
   it("keeps the previous active cluster when set_context fails", async () => {
+    clusters.contexts = contexts;
     vi.mocked(setContext).mockRejectedValue(new Error("context not found"));
 
     await clusters.switchCluster("staging");
 
     expect(app.activeCluster).toBe("prod");
-    expect(listPods).not.toHaveBeenCalled();
+    // Only the lists of the cluster it stays on.
+    expect(vi.mocked(listPods).mock.calls.map(([, , context]) => context)).not.toContain("staging");
     expect(app.connecting).toBeNull();
   });
 

@@ -334,20 +334,24 @@ class AppState {
   /**
    * Reset per-cluster state on switch, once `activeCluster` is the new one: its
    * namespaces (`openNamespaces`), nothing open or filtered. `contextNamespace`
-   * is the new context's, for a cluster that refuses "all". `reloaded`: the
-   * user asked for no switch, a kubeconfig reload changed what the context
-   * means. The view then stays, and what is remembered is not written.
+   * is the new context's, for a cluster that refuses "all". From All Clusters
+   * it goes to the cluster's Overview, unless `keepView`: the user asked for no
+   * switch. `memoryFollows`: see there; not when a kubeconfig reload changed
+   * what the context means.
    */
-  resetForClusterSwitch(contextNamespace: string | null = null, reloaded = false): void {
+  resetForClusterSwitch(
+    contextNamespace: string | null = null,
+    { keepView = false, memoryFollows = true }: { keepView?: boolean; memoryFollows?: boolean } = {},
+  ): void {
     lists.resetSession();
-    this.openNamespaces(contextNamespace, !reloaded);
+    this.openNamespaces(contextNamespace, memoryFollows);
     this.selectedPod = null;
     this.selectedDeployment = null;
     this.selectedNode = null;
     this.selectedObject = null;
     this.podFilter = "";
     this.deploymentFilter = "";
-    if (this.view === "dashboard" && !reloaded) this.view = "overview";
+    if (this.view === "dashboard" && !keepView) this.view = "overview";
   }
 
   /** The state resetForClusterSwitch() resets, as it is now. */

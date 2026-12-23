@@ -51,6 +51,9 @@ function meaning(context: ContextInfo): string {
   return JSON.stringify([context.source ?? null, context.cluster_server ?? null]);
 }
 
+/** How the cluster on screen is reset when nobody asked for a switch: a kubeconfig reload made it another. */
+const MOVED = { keepView: true, memoryFollows: false };
+
 /** The unreachable screen's reason after a Cancel with no cluster to go back to (#693). */
 const CONNECTION_CANCELLED = "Connection cancelled";
 
@@ -224,7 +227,7 @@ class ClustersStore {
       // Before any Table load (the open view reloads on this change): loads
       // wait for it to pick the served version (resource-kinds §5.4).
       void dynamic.discover(name);
-      app.resetForClusterSwitch(this.contextNamespace(name), reloaded);
+      app.resetForClusterSwitch(this.contextNamespace(name), { memoryFollows: !reloaded });
       origin.reset = true;
       landed = true;
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === name }));
@@ -284,7 +287,7 @@ class ClustersStore {
       const found = await kubeconfigSources(customPaths);
       read = { found, contexts: await this.#contextsOf(found) };
     } catch (e) {
-      if (seq < this.#reloaded) return true;
+      if (seq < this.#reloaded) return this.#overtaken(reason);
       const failure = loadFailure(e, customPaths);
       if (reason === "preferences" || (reason === "file-change" && this.contexts.length > 0)) {
         // Keep contexts, active cluster, resources and the running watcher:
@@ -307,7 +310,7 @@ class ClustersStore {
       return false;
     }
     // A newer reload has been taken over: this one read an older kubeconfig.
-    if (seq < this.#reloaded) return true;
+    if (seq < this.#reloaded) return this.#overtaken(reason);
     this.#reloaded = seq;
     const sources = new Map(this.contexts.map((c) => [c.name, c.source ?? null]));
     const moved = this.#takeOver(read.found, read.contexts);
@@ -353,6 +356,15 @@ class ClustersStore {
       // A switch in flight will load the resources itself.
       await this.retry();
     }
+    return true;
+  }
+
+  /**
+   * A newer reload has been taken over, with the list as it is now. If that one
+   * was a file change it left the watch as it was: on the list before this one's.
+   */
+  async #overtaken(reason: "startup" | "preferences" | "file-change"): Promise<true> {
+    if (reason !== "file-change") await this.#restartKubeconfigWatch();
     return true;
   }
 
@@ -454,7 +466,7 @@ class ClustersStore {
     this.#open(active);
     // Ends a retry or a Cancel's return still running for the old server.
     this.#switchEpoch++;
-    app.resetForClusterSwitch(this.contextNamespace(active), true);
+    app.resetForClusterSwitch(this.contextNamespace(active), MOVED);
     this.#stopSessions();
     return { name: active, told: true, done: this.retry() };
   }
@@ -520,7 +532,7 @@ class ClustersStore {
     resources.stopAutoRefresh();
     resources.clear();
     app.namespaceMenuOpen = false;
-    app.resetForClusterSwitch(null, true);
+    app.resetForClusterSwitch(null, MOVED);
     if (this.contexts.length > 0) app.navigate("dashboard");
   }
 
@@ -607,16 +619,17 @@ class ClustersStore {
     if (origin.cleared) resources.clear();
     if (app.activeCluster !== from) {
       this.#open(from);
-      void dynamic.discover(from);
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === from }));
       // Its state as it was, until its reload says otherwise (#712).
       this.connectionState = origin.moved ? "unknown" : origin.state;
       this.unreachableReason = origin.moved ? null : origin.reason;
     }
+    // Its kinds are known already, unless a reload forgot them with its old server.
+    void dynamic.discover(from);
     if (origin.moved) {
       // Another server by the same name: only the view is still the user's.
       if (origin.reset) app.view = origin.session.view;
-      app.resetForClusterSwitch(this.contextNamespace(from), true);
+      app.resetForClusterSwitch(this.contextNamespace(from), MOVED);
       this.#stopSessions();
     } else if (origin.reset) {
       app.restoreClusterSession(origin.session);
@@ -635,7 +648,11 @@ class ClustersStore {
       this.unreachableReason = ok ? null : resources.error;
       if (ok) {
         await resources.startWatching();
-        if (epoch === this.#switchEpoch) resources.applyRefreshInterval();
+        if (epoch === this.#switchEpoch) {
+          resources.applyRefreshInterval();
+          // What was found on its old server was forgotten.
+          if (origin.moved) void integrations.detect(from);
+        }
       }
     }
     await written;
@@ -645,11 +662,16 @@ class ClustersStore {
    * A Cancel with no cluster to go back to (first connect, or the cluster left
    * is gone from the kubeconfig): the app stays on the cluster the switch made
    * active, or goes to the one it wrote to the kubeconfig, on the unreachable
-   * screen with Retry. With neither, there is nothing to restore.
+   * screen with Retry. With neither, no cluster is open.
    */
   async #stayCancelled(origin: SwitchOrigin): Promise<void> {
     const stay = app.activeCluster !== origin.cluster ? app.activeCluster : origin.written;
-    if (stay === null) return;
+    // The cluster left is gone: nothing of it goes on. On a first connect there was none.
+    if (origin.cluster !== null) this.#stopSessions();
+    if (stay === null) {
+      if (origin.cluster !== null) this.#close();
+      return;
+    }
     if (app.activeCluster !== stay) {
       this.#open(stay);
       void dynamic.discover(stay);

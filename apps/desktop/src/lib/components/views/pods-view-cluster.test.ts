@@ -232,7 +232,7 @@ describe("a kubeconfig reload that makes the context another server", () => {
     await fireEvent.click(within(panel()).getByRole("button", { name: "Delete" }));
     await fireEvent.click(screen.getByRole("button", { name: "Delete Pod" }));
     app.repointed(["prod"]);
-    app.resetForClusterSwitch(null, true);
+    app.resetForClusterSwitch(null, { keepView: true, memoryFollows: false });
     app.selectedPod = pod();
     request.resolve();
     await settle();
