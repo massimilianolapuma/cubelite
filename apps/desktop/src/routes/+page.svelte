@@ -23,6 +23,7 @@
 	import { KUBECONFIG_CHANGED } from '#lib/tauri.ts';
 	import { matchShortcut } from '#lib/keyboard.ts';
 	import { closeMenus, handleEscape } from '#lib/escape-key.ts';
+	import { focusOrigin } from '#lib/focus-origin.ts';
 	import { profiles } from '#lib/stores/profiles.svelte.ts';
 	import { isMac } from '#lib/platform.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
@@ -151,8 +152,13 @@
 		} else if (action.type === 'preferences') {
 			app.paletteOpen = false;
 			// As under the palette (#629): an open menu closes first, and its button
-			// gets the focus back when Preferences closes.
-			if (!app.preferencesOpen) closeMenus();
+			// gets the focus back when Preferences closes. It is found before the menu
+			// closes, and focused now: Preferences looks for it only once it is drawn.
+			if (!app.preferencesOpen) {
+				const button = document.querySelector('[role="menu"]') === null ? null : focusOrigin();
+				closeMenus();
+				button?.focus();
+			}
 			app.preferencesOpen = true;
 		} else if (action.type === 'switch-profile') {
 			profiles.activateIndex(action.index);

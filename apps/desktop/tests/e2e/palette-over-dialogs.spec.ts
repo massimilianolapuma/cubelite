@@ -281,3 +281,22 @@ test("Mod+K before More log options has taken the focus still gives it back to i
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
   await expect(more).toBeFocused();
 });
+
+for (const { menu, selector } of [
+  { menu: "the cluster menu", selector: "[data-cluster-chip]" },
+  { menu: "the profile menu", selector: 'button[title^="Profile: "]' },
+]) {
+  test(`Mod+, with ${menu} open closes it; Esc then gives the focus back to its button`, async ({ page }) => {
+    await boot(page);
+    const trigger = page.locator(selector);
+    await trigger.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await pressMod(page, "Comma");
+    const prefs = page.getByRole("dialog", { name: "Preferences" });
+    await expect(prefs).toBeVisible();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(prefs).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+}
