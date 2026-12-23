@@ -24,7 +24,8 @@ Stream continuity comes free from the existing reconnect mechanism: the pop-out 
 
 - Detach creates `new WebviewWindow("logs-<slug>", { url: "index.html?logWindow=<key>", title: "<pod> — logs", width: 900, height: 500 })` where `key = namespace/pod` and slug replaces `/` with `-` (Tauri labels disallow `/`).
 - `+page.svelte`: when the `logWindow` query param is present, mount only `LogWindowShell` — no sidebar, no cluster fetching, no `LogPanel`.
-- `src-tauri/capabilities/default.json`: `"windows": ["main", "logs-*"]` so log windows get the same permissions.
+- `src-tauri/capabilities/log-popout.json` (`"windows": ["logs-*"]`): a log window may listen to, stop listening to and emit events, and close itself. It cannot check for or install an update, restart the app or open a window; those stay with `main` (`default.json`).
+- The backend refuses a log window every command its page does not use: the list is `POPOUT_COMMANDS` in `write_guard.rs`, checked against the page's code by `popout-commands.test.ts`. A window with any other label is refused all of them.
 
 ## Handoff protocol (Tauri events, JSON payloads)
 

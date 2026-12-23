@@ -201,3 +201,21 @@ test("Ctrl+L with a log toolbar menu open collapses the log panel and leaves no 
   await bar.getByRole("button", { name: "More log options" }).click();
   await expect(page.getByRole("menuitem", { name: "Export visible…" })).toBeVisible();
 });
+
+test("the pop-out reads its pod's log, switches container and exports, with the commands it may call", async ({ page }) => {
+  await boot(page);
+  await openPopout(page);
+  await expect(page.getByTestId("logwindow-state")).toContainText("Streaming");
+
+  await page.getByRole("button", { name: "worker" }).click();
+  await page.getByRole("menuitem", { name: /^all containers/ }).click();
+  await expect(page.getByRole("button", { name: "all containers" })).toBeVisible();
+  await expect(page.getByTestId("logwindow-state")).toContainText("Streaming");
+
+  await page.getByRole("button", { name: "More log options" }).click();
+  await page.getByRole("menuitem", { name: "Export full buffer…" }).click();
+  await expect(page.getByText(/^Exported to /)).toBeVisible();
+
+  // The mock refuses a pop-out what the backend refuses it: nothing was asked.
+  expect(await page.evaluate(() => window.__wrongWindow ?? [])).toEqual([]);
+});

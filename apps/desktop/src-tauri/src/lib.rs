@@ -71,6 +71,12 @@ fn cluster_access_state(config_dir: tauri::Result<std::path::PathBuf>) -> Cluste
     state
 }
 
+/// The app's configuration, its assets and what each window may do
+/// (`capabilities/`), as built in.
+fn context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
 /// Entry point for the Tauri application.
 pub fn run() {
     // Must run before anything can spawn kubeconfig exec plugins.
@@ -203,7 +209,7 @@ pub fn run() {
             make_cluster_read_only,
             set_cluster_access_preferences,
         ]))
-        .build(tauri::generate_context!());
+        .build(context());
     match app {
         Ok(app) => app.run(|handle, event| {
             // Every exit the app is told about, the restart after an update
@@ -218,6 +224,101 @@ pub fn run() {
         Err(e) => {
             eprintln!("error while running tauri application: {e}");
             std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use serde_json::{json, Value};
+    use tauri::ipc::CallbackFn;
+    use tauri::test::{get_ipc_response, mock_builder, MockRuntime, INVOKE_KEY};
+    use tauri::webview::InvokeRequest;
+    use tauri::{App, Manager, WebviewWindowBuilder};
+
+    /// Whether the capabilities let the window `label` call the plugin command
+    /// `cmd`. The mock app has the real capabilities; the plugins that are not
+    /// registered in it answer "not found" to a call that was let through.
+    fn allowed(app: &App<MockRuntime>, label: &str, cmd: &str) -> bool {
+        let webview = app.get_webview_window(label).unwrap_or_else(|| {
+            WebviewWindowBuilder::new(app, label, Default::default())
+                .build()
+                .expect("webview")
+        });
+        let answer = get_ipc_response(
+            &webview,
+            InvokeRequest {
+                cmd: cmd.to_string(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .expect("url"),
+                body: json!({}).into(),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        );
+        match answer {
+            Err(Value::String(e)) => !e.contains("not allowed"),
+            _ => true,
+        }
+    }
+
+    fn app() -> App<MockRuntime> {
+        let mut context = super::context::<MockRuntime>();
+        // The test opens the windows itself.
+        context.config_mut().app.windows.clear();
+        mock_builder().build(context).expect("app")
+    }
+
+    #[test]
+    fn a_log_pop_out_listens_emits_and_closes_itself_and_nothing_else() {
+        let app = app();
+        let popout = |cmd: &str| allowed(&app, "logs-shop/api-0", cmd);
+        for cmd in [
+            "plugin:event|listen",
+            "plugin:event|unlisten",
+            "plugin:event|emit",
+            "plugin:window|destroy",
+        ] {
+            assert!(popout(cmd), "{cmd}");
+        }
+        for cmd in [
+            "plugin:updater|check",
+            "plugin:updater|download_and_install",
+            "plugin:process|restart",
+            "plugin:process|exit",
+            "plugin:webview|create_webview_window",
+            "plugin:webview|create_webview",
+            "plugin:dialog|open",
+            "plugin:event|emit_to",
+            "plugin:window|set_focus",
+            "plugin:app|version",
+        ] {
+            assert!(!popout(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_main_window_keeps_what_it_uses_and_an_unknown_window_has_nothing() {
+        let app = app();
+        for cmd in [
+            "plugin:event|listen",
+            "plugin:event|emit_to",
+            "plugin:window|set_focus",
+            "plugin:updater|check",
+            "plugin:process|restart",
+            "plugin:webview|create_webview_window",
+            "plugin:dialog|open",
+            "plugin:app|version",
+        ] {
+            assert!(allowed(&app, "main", cmd), "{cmd}");
+            assert!(!allowed(&app, "other", cmd), "{cmd}");
         }
     }
 }

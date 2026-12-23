@@ -4,6 +4,8 @@
  * before the app boots, so `@tauri-apps/api` calls resolve without a Rust
  * backend.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import type {
   ConfigMapInfo,
@@ -20,6 +22,13 @@ import type {
   RevisionInfo,
   SecretInfo,
 } from "../../src/lib/tauri.ts";
+
+/** What the backend lets a log pop-out call, read from its guard. */
+const POPOUT_COMMANDS = [
+  ...(readFileSync(resolve(import.meta.dirname, "../../src-tauri/src/commands/write_guard.rs"), "utf8").match(
+    /POPOUT_COMMANDS: &\[&str\] = &\[([\s\S]*?)\];/,
+  )?.[1] ?? "").matchAll(/^\s*"([a-z_]+)"/gm),
+].map((m) => m[1]);
 
 declare global {
   interface Window {
@@ -71,6 +80,8 @@ declare global {
     __nodeWrites?: Record<string, unknown>[];
     /** Test hook: the arguments of every `start_drain` call, in order (#664 §5). */
     __drains?: Record<string, unknown>[];
+    /** Test hook: what a log pop-out called and the backend would refuse to it. */
+    __wrongWindow?: string[];
     /** Test hook: the ids of every `stop_drain` call, in order. */
     __drainStops?: string[];
     /** Test hook: what `kubeconfig_sources` rejects with while set, a `KubeconfigLoadError` (#740). */
@@ -1205,6 +1216,9 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     "start_exec",
     "exec_send",
   ];
+  // A log pop-out may call its own few commands, as in the backend's guard.
+  const popout = new URLSearchParams(window.location.search).has("logWindow");
+  const POPOUT_COMMANDS = ${JSON.stringify(POPOUT_COMMANDS)};
   const guard = (cmd, args) => {
     if (!WRITES.includes(cmd)) return;
     let context = args.context;
@@ -1845,6 +1859,10 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       return id;
     },
     async invoke(cmd, args) {
+      if (popout && !cmd.startsWith("plugin:event|") && cmd !== "plugin:window|destroy" && !POPOUT_COMMANDS.includes(cmd)) {
+        (window.__wrongWindow ??= []).push(cmd);
+        throw { kind: "wrong_window", message: "This window cannot do that. Do it in the main window." };
+      }
       if (cmd.startsWith("plugin:path|")) return "/home/test";
       if (cmd === "plugin:dialog|open") return ["/home/test/.kube/extra.yaml"];
       if (cmd === "plugin:app|version") return "0.12.0";

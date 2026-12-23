@@ -336,7 +336,8 @@ whether a file was saved, its path, and the key names written and left out.
   on (`forbidden`, `secret_missing`, `key_missing`, `not_a_value`, `binary`, `too_large`, `other`)
   and a `message` for display. The other commands keep their string errors.
 - The three new commands serve the main window only and refuse any other caller: the log pop-out
-  windows share the main window's capability, and they have no business with Secrets.
+  windows have no business with Secrets. (The write guard refuses them there too, with every other
+  command they do not use.)
 
 ## 7. Desktop (`apps/desktop/src`)
 

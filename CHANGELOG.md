@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Linux, a text field that Tab or Shift+Tab brings into view in a detail panel or a dialog shows its whole focus ring (#784). The field used to stop flush with the edge it came from, with that side of the ring hidden under it: the port fields of a pod, the profile name in Preferences, the requests and limits of the resources editor. On every system the panel or dialog now scrolls by the few pixels of a ring that are missing, and only then: not when the ring is already whole, not under a mouse press, and not again when you scroll the field away.
 - On macOS and Linux, the command palette opened with ⌘K in the instant after a click on a menu's button gives the focus back to that button when it closes (#786). The menu had not taken the focus yet and those systems do not focus a clicked button, so Esc left the focus nowhere.
 
+### Security
+
+- A log window can do only what it needs. A pod's log popped out into its own window had every permission of the main one. It can now read its log, its history and the pod's containers, export, open Kibana and close itself; anything else, from an update to a change to a cluster, is refused by the backend, and a window the app does not know is refused everything.
+
 ## [0.13.0] - 2026-12-10
 
 ### Added
