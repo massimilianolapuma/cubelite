@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Select several namespaces at once (#704). In the namespace menu each namespace has a checkbox: the box, or Space, adds or removes it and keeps the menu open; the name, or Enter, shows only that one, as before. A field at the top filters the names, and "Check the 3 shown" takes all it finds. What you check applies once, when the menu closes. Lists, counts, live updates, warnings and logs then show the namespaces selected and no others, with the Namespace column and the grouping of "all namespaces". The top bar shows the first name and how many follow ("shop-api +2"), all of them in its tooltip. The selected ones are listed first, unchecking the last goes back to all namespaces, and one that has left the cluster stays checked and says so. From 20 on the menu says that all namespaces may be lighter; 200 is the most, and the menu says so instead of dropping any. A user who may not list namespaces adds them by name in the same menu.
+
 ### Changed
 
 - The deployments of all namespaces come in one request instead of one per namespace, so they are there sooner on a cluster with many namespaces (#704). When the cluster refuses that request, the namespaces are asked one by one, as before.
