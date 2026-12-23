@@ -107,8 +107,9 @@ test("no cluster open: every view says so and leads to All Clusters, and nothing
   }
   await expect(page.getByTestId("nav-count")).toHaveCount(0);
 
-  await page.getByRole("main").getByRole("button", { name: "All Clusters" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "All Clusters" })).toBeVisible();
+  await page.getByRole("main").getByRole("button", { name: "All Clusters" }).press("Enter");
+  // The button went with its view: the keyboard goes on from the new one's title.
+  await expect(page.getByRole("heading", { level: 1, name: "All Clusters" })).toBeFocused();
   expect(await probed(page)).toEqual([]);
 
   // The shortcut of a cluster opens it, as from any view.

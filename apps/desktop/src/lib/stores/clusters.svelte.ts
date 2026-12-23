@@ -52,6 +52,10 @@ interface Untrusted {
   file: string | null;
 }
 
+function fromFile({ part, file }: Untrusted): string {
+  return `${part === "context" ? "comes" : `takes its ${part}`} from another kubeconfig file, ${file}`;
+}
+
 /** How the cluster on screen is reset when nobody asked for a switch: a kubeconfig reload made it another. */
 const MOVED = { keepView: true, memoryFollows: false };
 
@@ -321,7 +325,7 @@ class ClustersStore {
     await clusterSettings.load(this.contexts.map((c) => c.name));
     // A file change keeps the list, so its watch stays as it is.
     if (reason !== "file-change") await this.#restartKubeconfigWatch();
-    if (reopening?.done === null) {
+    if (reopening !== null && "why" in reopening) {
       toasts.push(reopening.why, "warn");
     } else if (reopening?.told) {
       toasts.push(
@@ -428,15 +432,16 @@ class ClustersStore {
    * Of the contexts in `moved`, the one on screen, connected to or to come
    * back to is another cluster now, and is left as a switch leaves one: in the
    * same step as the new path, so that nothing of it can be acted on. Then it
-   * is opened again, or closed when it is not to be connected to by itself
-   * (`#untrusted`): `done` is null then, and `why` is to be told. Null when
-   * none of them was open; `told` when the user had it on screen, with no
-   * switch running. `before`: the contexts as they were.
+   * is opened again, or left when it is not to be connected to by itself
+   * (`#untrusted`): `why` is to be told then, and `done` is the return to the
+   * cluster a switch started from, null when none is open. Null when none of
+   * them was open; `told` when the user had it on screen, with no switch
+   * running. `before`: the contexts as they were.
    */
   #leaveMoved(
     moved: readonly string[],
     before: readonly ContextInfo[],
-  ): { name: string; told: boolean; done: Promise<void> } | { why: string; done: null } | null {
+  ): { name: string; told: boolean; done: Promise<void> } | { why: string; done: Promise<void> | null } | null {
     const untrusted = (name: string) => this.#untrusted(name, before.find((c) => c.name === name));
     const active = app.activeCluster;
     const connecting = app.connecting;
@@ -454,7 +459,7 @@ class ClustersStore {
     if (connecting !== null) {
       // The switch goes on, from the start if its target is another server.
       const why = moved.includes(connecting) ? untrusted(connecting) : null;
-      if (why !== null) return this.#closeFor(connecting, why);
+      if (why !== null) return this.#endSwitch(connecting, why);
       if (activeMoved && active !== connecting && untrusted(active) !== null) {
         // Still the active one until the target is: not to be asked anything
         // meanwhile. What a Cancel says of it is `#returnTo`'s.
@@ -551,11 +556,26 @@ class ClustersStore {
   }
 
   /** Closes because `name` is not to be connected to by itself; `why` says which file stands against it. */
-  #closeFor(name: string, { part, file }: Untrusted): { why: string; done: null } {
+  #closeFor(name: string, against: Untrusted): { why: string; done: null } {
     this.#close();
-    const now = part === "context" ? "comes" : `takes its ${part}`;
-    const why = `${name} now ${now} from another kubeconfig file, ${file}. It was closed, with its port forwards and logs: open it to use it.`;
+    const why = `${name} now ${fromFile(against)}. It was closed, with its port forwards and logs: open it to use it.`;
     return { why, done: null };
+  }
+
+  /**
+   * The switch to `name` ends because it is not to be connected to by itself:
+   * back on the cluster left, as a Cancel does, unless that is another one now
+   * or gone. No cluster is open then.
+   */
+  #endSwitch(name: string, against: Untrusted): { why: string; done: Promise<void> | null } {
+    const origin = this.#origin;
+    const left = origin?.cluster ?? null;
+    // Gone back to before the switch away from it had ended: it was open.
+    if (left === name) return this.#closeFor(name, against);
+    const why = `${name} was not opened: it now ${fromFile(against)}. Open it to use it.`;
+    if (origin !== null && !origin.moved && this.#contextOf(left) !== null) return { why, done: this.cancelSwitch() };
+    this.#close();
+    return { why: left === null ? why : `${why} ${left} was closed, with its port forwards and logs.`, done: null };
   }
 
   /** Forward and log sessions target pods of the cluster left. */

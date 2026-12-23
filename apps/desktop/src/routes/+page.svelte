@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { setMode } from 'mode-watcher';
 	import { listen } from '@tauri-apps/api/event';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -72,6 +72,13 @@
 	 */
 	function markReady() {
 		document.documentElement.dataset.appReady = 'true';
+	}
+
+	/** From "No cluster open", whose button goes with it: the focus goes to the title of the view that comes. */
+	async function toAllClusters() {
+		app.navigate('dashboard');
+		await tick();
+		document.querySelector<HTMLElement>('[data-all-clusters]')?.focus();
 	}
 
 	onMount(() => {
@@ -240,7 +247,7 @@
 						<!-- Contexts, and none that connects by itself (`clusters.firstContext`): a
 						     view of a cluster would show its lists loading for ever. -->
 						<EmptyStateView title="No cluster open" message="Open a cluster to see what runs on it.">
-							<Button variant="tonal" onclick={() => app.navigate('dashboard')}>All Clusters</Button>
+							<Button variant="tonal" onclick={toAllClusters}>All Clusters</Button>
 						</EmptyStateView>
 					{:else if app.view !== 'dashboard' && clusters.connectionState === 'unreachable'}
 						<UnreachableView />

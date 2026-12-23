@@ -72,7 +72,7 @@
 
 <div class="flex flex-col gap-4 p-4">
 	<div class="flex min-h-(--chip-h) flex-wrap items-baseline gap-3">
-		<h1 class="type-display">All Clusters</h1>
+		<h1 class="focus-ring type-display rounded-xs" tabindex="-1" data-all-clusters>All Clusters</h1>
 		{#if clusters.contexts.length > 0}
 			<p class="type-body-sm text-text-muted">
 				{clusters.contexts.length} context{clusters.contexts.length === 1 ? '' : 's'} · {totals.pods} pods

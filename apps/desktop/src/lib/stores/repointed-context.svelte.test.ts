@@ -823,16 +823,80 @@ describe("connecting by itself", () => {
     expect(toasts.items.map((t) => t.message)).toEqual(["Kubeconfig updated"]);
   });
 
-  it("a switch whose target now comes from such a file ends: All Clusters", async () => {
-    vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
-    void clusters.switchCluster("lab");
-    await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
-    specs[BOTH].lab = dropped;
-    sent = [];
-    await clusters.reloadKubeconfig("file-change");
-    expectClosed();
-    expect(opened("lab")).toBe(false);
-    expect(toasts.items.map((t) => t.message)).toEqual([NOW_ELSEWHERE.replace("default", "lab")]);
+  describe("a switch whose target now comes from such a file ends", () => {
+    const NOT_OPENED = "lab was not opened: it now comes from another kubeconfig file, /home/u/.kube/dropped.yaml. Open it to use it.";
+    const messages = () => toasts.items.map((t) => t.message);
+    /** A forward, a log and a view on default, then a switch to lab that got this far. */
+    async function switching(reached: "active" | "written"): Promise<() => void> {
+      await portforward.start("default", "db-0", 0, 5432);
+      await logPanel.openFor({ namespace: "default", name: "db-0" });
+      app.view = "pods";
+      const write = deferred<undefined>();
+      vi.mocked(tauri.setContext).mockClear();
+      if (reached === "active") vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+      else vi.mocked(tauri.setContext).mockReturnValueOnce(write.promise);
+      void clusters.switchCluster("lab");
+      await vi.waitFor(() => expect(reached === "active" ? tauri.probeCluster : tauri.setContext).toHaveBeenCalled());
+      specs[BOTH].lab = dropped;
+      sent = [];
+      return () => write.resolve(undefined);
+    }
+
+    it.each(["active", "written"] as const)("back on the cluster left, with its forwards and logs (the target is %s)", async (reached) => {
+      const written = await switching(reached);
+      const reloading = clusters.reloadKubeconfig("file-change");
+      await vi.waitFor(() => expect(messages()).toEqual([NOT_OPENED]));
+      written();
+      await reloading;
+      expect([app.activeCluster, app.connecting, app.view, nodes()]).toEqual(["default", null, "pods", [A]]);
+      expect(clusters.connectionState).toBe("connected");
+      expect(portforward.sessions).toHaveLength(1);
+      expect(logPanel.open).toBe(true);
+      expect(vi.mocked(tauri.setContext).mock.calls.map((c) => c[0])).toEqual(["lab", "default"]);
+      expect(sent.filter((s) => s.endsWith(NEW))).toEqual([]);
+      expect(opened("lab")).toBe(false);
+    });
+
+    it("All Clusters when the cluster left is another one too, and says that it was closed", async () => {
+      await switching("active");
+      specs[BOTH].default = { source: HOME, server: B };
+      await clusters.reloadKubeconfig("file-change");
+      expectClosed();
+      expect(messages()).toEqual([`${NOT_OPENED} default was closed, with its port forwards and logs.`]);
+    });
+
+    it("All Clusters when the cluster left is gone, and says that it was closed", async () => {
+      await switching("active");
+      delete specs[BOTH].default;
+      await clusters.reloadKubeconfig("file-change");
+      expectClosed();
+      expect(messages()).toEqual([`${NOT_OPENED} default was closed, with its port forwards and logs.`]);
+    });
+
+    it("All Clusters when none was open, and nothing is said to be closed", async () => {
+      app.activeCluster = null;
+      vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+      void clusters.switchCluster("lab");
+      await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+      specs[BOTH].lab = dropped;
+      sent = [];
+      await clusters.reloadKubeconfig("file-change");
+      expectClosed();
+      expect(messages()).toEqual([NOT_OPENED]);
+    });
+
+    it("the target is the cluster left, gone back to before the switch away ended: it was open, and is closed", async () => {
+      vi.mocked(tauri.probeCluster).mockReturnValue(new Promise(() => {}));
+      void clusters.switchCluster("lab");
+      await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+      void clusters.switchCluster("default");
+      await vi.waitFor(() => expect(app.activeCluster).toBe("default"));
+      specs[BOTH].default = dropped;
+      sent = [];
+      await clusters.reloadKubeconfig("file-change");
+      expectClosed();
+      expect(messages()).toEqual([NOW_ELSEWHERE]);
+    });
   });
 
   describe.each(["active", "written"] as const)("the cluster left moves to such a file during a switch (its target is %s)", (reached) => {
