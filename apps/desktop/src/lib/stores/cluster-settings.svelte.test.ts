@@ -409,21 +409,79 @@ describe("clusterSettings access (#662)", () => {
     ]);
   });
 
-  it("makeReadOnly that waits for another CubeLite says it is not saved yet, and what quitting now means", async () => {
-    vi.mocked(fetchClusterSettings).mockResolvedValue(answer([mini]));
-    await clusterSettings.load(["minikube"]);
-    vi.mocked(makeClusterReadOnly).mockResolvedValue({
-      ...answer([{ ...mini, access: "read_only" }]),
-      not_saved_yet: true,
+  describe("a read-only that waits for another CubeLite to be saved", () => {
+    const locked: ContextEnvironment = { ...mini, access: "read_only" };
+    const waiting: ContextEnvironment = { ...locked, not_saved_yet: true };
+    const WAITING =
+      "minikube is read-only, but not saved yet: another CubeLite is saving. If you quit now, it may be writable next time.";
+    const shown = () => toasts.items.map((t) => [t.message, t.tone]);
+
+    beforeEach(async () => {
+      await clusterSettings.start();
+      vi.mocked(fetchClusterSettings).mockResolvedValue(answer([mini]));
+      await clusterSettings.load(["minikube"]);
+      vi.mocked(makeClusterReadOnly).mockResolvedValue(answer([waiting]));
+      vi.mocked(fetchClusterSettings).mockResolvedValue(answer([waiting]));
     });
-    expect(await clusterSettings.makeReadOnly("minikube")).toBe(true);
-    expect(clusterSettings.accessOf("minikube")).toBe("read_only");
-    expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
-      [
-        "minikube is read-only now, but that is not saved yet: another CubeLite is saving its settings. This one keeps trying. If you quit before it is saved, minikube may be writable when you open CubeLite again.",
-        "warn",
-      ],
-    ]);
+
+    /** The backend says something changed, and answers `contexts` when asked. */
+    async function told(contexts: ContextEnvironment[]): Promise<void> {
+      vi.mocked(fetchClusterSettings).mockResolvedValue(answer(contexts));
+      listeners.get("cluster-settings-changed")?.();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    it("says so until it is saved, then says that it is", async () => {
+      expect(await clusterSettings.makeReadOnly("minikube")).toBe(true);
+      expect(clusterSettings.accessOf("minikube")).toBe("read_only");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await told([waiting]);
+      expect(shown()).toEqual([[WAITING, "warn"]]);
+      await told([locked]);
+      expect(shown()).toEqual([["minikube: read-only saved", "ok"]]);
+      await vi.advanceTimersByTimeAsync(3_200);
+      expect(shown()).toEqual([]);
+    });
+
+    it("says nothing more once dismissed", async () => {
+      await clusterSettings.makeReadOnly("minikube");
+      toasts.dismiss(toasts.items[0]!.id);
+      await told([locked]);
+      expect(shown()).toEqual([]);
+    });
+
+    it("asked twice, warns once", async () => {
+      await clusterSettings.makeReadOnly("minikube");
+      await clusterSettings.makeReadOnly("minikube");
+      expect(shown()).toEqual([[WAITING, "warn"]]);
+    });
+
+    it("goes without a word when the cluster is made writable instead", async () => {
+      await clusterSettings.makeReadOnly("minikube");
+      await told([mini]);
+      expect(shown()).toEqual([]);
+    });
+
+    it("saved before the answer arrived: the warning does not stay", async () => {
+      vi.mocked(fetchClusterSettings).mockResolvedValue(answer([locked]));
+      await clusterSettings.makeReadOnly("minikube");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toEqual([["minikube: read-only saved", "ok"]]);
+    });
+
+    it("saved while a later change is refused: still told", async () => {
+      await clusterSettings.makeReadOnly("minikube");
+      await vi.advanceTimersByTimeAsync(0);
+      const reload = deferred<ClusterSettings>();
+      vi.mocked(fetchClusterSettings).mockReturnValueOnce(reload.promise);
+      listeners.get("cluster-settings-changed")?.();
+      vi.mocked(setClusterEnvironment).mockRejectedValue("busy");
+      await clusterSettings.setEnvironment("minikube", { source: "detected" });
+      reload.resolve(answer([locked]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toContainEqual(["minikube: read-only saved", "ok"]);
+      expect(shown()).not.toContainEqual([WAITING, "warn"]);
+    });
   });
 
   it("makeReadOnly drops an older load still in flight", async () => {

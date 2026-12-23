@@ -53,4 +53,27 @@ describe("toasts", () => {
     vi.advanceTimersByTime(1);
     expect(toasts.items).toHaveLength(0);
   });
+
+  it("keeps a toast that must stay until it is dismissed, also past the most shown at once", () => {
+    const id = toasts.keep("not saved yet", "warn");
+    for (let i = 0; i < 6; i++) toasts.push(`t${i}`, "ok");
+    expect(toasts.items.map((t) => t.message)).toEqual(["not saved yet", "t3", "t4", "t5"]);
+    vi.advanceTimersByTime(60_000);
+    expect(toasts.items.map((t) => t.message)).toEqual(["not saved yet"]);
+    toasts.dismiss(id);
+    expect(toasts.items).toHaveLength(0);
+  });
+
+  it("replaces a toast in its place, with one that goes by itself; not one that is gone", () => {
+    const id = toasts.keep("not saved yet", "warn");
+    toasts.push("other", "ok");
+    toasts.replace(id, "saved", "ok");
+    expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
+      ["saved", "ok"],
+      ["other", "ok"],
+    ]);
+    vi.advanceTimersByTime(3_200);
+    toasts.replace(id, "again", "ok");
+    expect(toasts.items).toHaveLength(0);
+  });
 });

@@ -1662,6 +1662,11 @@ export interface ContextEnvironment {
   access: "read_only" | "writable";
   /** The end of a running timed unlock, in Unix milliseconds; `null` otherwise. */
   writable_until: number | null;
+  /**
+   * Read-only now, but another CubeLite is saving its settings: saved as soon
+   * as it can be, and maybe lost if the app quits before that.
+   */
+  not_saved_yet?: boolean;
 }
 export interface ClusterSettings {
   /** In the order of the names asked for (none for a change of the preferences). */
@@ -1678,11 +1683,6 @@ export interface ClusterSettings {
    * why. The context is read-only for this session anyway.
    */
   save_error?: string;
-  /**
-   * Only on the answer of "make read-only", while another CubeLite saves its
-   * settings: the context is read-only now, and is saved as soon as it can be.
-   */
-  not_saved_yet?: boolean;
 }
 /** How long a context is made writable: minutes, or until it is made read-only again. */
 export type UnlockFor = 5 | 15 | 60 | "always";

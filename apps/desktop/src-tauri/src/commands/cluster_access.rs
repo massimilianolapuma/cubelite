@@ -311,6 +311,10 @@ pub struct ContextEnvironmentView {
     pub access: &'static str,
     /// The end of a running timed unlock, in Unix milliseconds.
     pub writable_until: Option<u64>,
+    /// Read-only here, but the file does not say so yet: another instance has
+    /// the lock, and quitting before it is saved may lose it. Absent when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_saved_yet: bool,
 }
 
 /// The answer of every cluster-settings command.
@@ -330,10 +334,6 @@ pub struct ClusterSettingsView {
     /// read-only" is kept so); absent when it was saved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save_error: Option<String>,
-    /// "Make read-only" is in force but waits for another instance to be
-    /// saved: quitting before that may lose it. Absent when false.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub not_saved_yet: bool,
 }
 
 /// Where the state reads the time: the wall clock, injected in tests.
@@ -359,9 +359,10 @@ struct Inner {
     stamp: Option<Stamp>,
     /// The end of each running timed unlock, by the wall clock. Never saved.
     unlocks: HashMap<String, SystemTime>,
-    /// The settings were read again from a file another instance wrote, and
-    /// [`ClusterAccessState::tick`] has not told the webview yet.
-    reloaded_from_disk: bool,
+    /// The settings were read again from a file another instance wrote, or a
+    /// read-only that waited was saved, and [`ClusterAccessState::tick`] has
+    /// not told the webview yet.
+    untold: bool,
     /// Contexts made read-only whose save failed: read-only for the life of
     /// this process whatever the file says, until made writable here.
     session_read_only: HashSet<String>,
@@ -429,7 +430,7 @@ impl ClusterAccessState {
                 recovered_pending,
                 stamp: None,
                 unlocks: HashMap::new(),
-                reloaded_from_disk: false,
+                untold: false,
                 session_read_only: HashSet::new(),
                 unconfirmed: HashSet::new(),
                 first_seen: HashMap::new(),
@@ -620,8 +621,8 @@ impl ClusterAccessState {
     ///
     /// When another instance keeps the lock too long nothing is written, which
     /// its save could undo, or which could undo its save: the context is held
-    /// read-only in memory until [`Self::tick`] saves it, and the answer says
-    /// `not_saved_yet`.
+    /// read-only in memory until [`Self::tick`] saves it, and its view says
+    /// `not_saved_yet` unless the file says read-only already.
     pub fn make_read_only(&self, context: &str) -> Result<ClusterSettingsView, String> {
         self.lock().closing.push(context.to_string());
         let turn = self.turn();
@@ -632,13 +633,11 @@ impl ClusterAccessState {
         });
         inner.unlocks.remove(context);
         let mut save_error = None;
-        let mut not_saved_yet = false;
         match saved {
             Ok(()) => inner.release(context),
             Err(NotSaved::HeldElsewhere) => {
                 inner.session_read_only.insert(context.to_string());
                 inner.unconfirmed.insert(context.to_string());
-                not_saved_yet = true;
             }
             // Memory keeps what is on disk, so the next "make read-only"
             // tries the save again.
@@ -654,7 +653,6 @@ impl ClusterAccessState {
         }
         let mut view = inner.view(&[context.to_string()], false, now);
         view.save_error = save_error;
-        view.not_saved_yet = not_saved_yet;
         Ok(view)
     }
 
@@ -682,9 +680,10 @@ impl ClusterAccessState {
 
     /// Called every second: ends the timed unlocks whose time has come and
     /// notices a file another instance changed, whether this tick read it or
-    /// an earlier read did (a write check, an answer). True when either
-    /// happened, so the webview is told. It also saves what waits for
-    /// another instance's lock, once that is free.
+    /// an earlier read did (a write check, an answer). It also saves
+    /// what waits for another instance's lock, once that is free. True when
+    /// an unlock ended, the file changed or a read-only that waited was saved,
+    /// so the webview is told.
     pub fn tick(&self) -> bool {
         let now = self.now();
         let mut inner = self.lock();
@@ -694,8 +693,8 @@ impl ClusterAccessState {
         inner.refresh();
         // Not saved: kept in memory, and tried again at the next tick.
         let _ = inner.save_pending();
-        let reloaded = std::mem::take(&mut inner.reloaded_from_disk);
-        ended || reloaded
+        let untold = std::mem::take(&mut inner.untold);
+        ended || untold
     }
 
     /// The app exits: one last try, at most `wait`, to save what waits for
@@ -746,14 +745,14 @@ impl Inner {
             Ok(Some((file, stamp))) => {
                 self.file = file;
                 self.stamp = stamp;
-                self.reloaded_from_disk = true;
+                self.untold = true;
             }
             Ok(None) => self.stamp = None,
             Err(reason) => {
                 set_aside(&path, &reason);
                 self.recovered_pending = true;
                 self.stamp = None;
-                self.reloaded_from_disk = true;
+                self.untold = true;
             }
         }
     }
@@ -850,6 +849,7 @@ impl Inner {
                 set_access(file, context, Access::ReadOnly);
             }
         })?;
+        self.untold |= !self.unconfirmed.is_empty();
         for context in std::mem::take(&mut self.unconfirmed) {
             self.session_read_only.remove(&context);
         }
@@ -893,7 +893,11 @@ impl Inner {
                         .get(name)
                         .map(|r| r.environment)
                         .unwrap_or_default();
-                    view_of(name, setting, variants, self.effective(name, now))
+                    let mut view = view_of(name, setting, variants, self.effective(name, now));
+                    view.not_saved_yet = self.unconfirmed.contains(name)
+                        && self.file.contexts.get(name).and_then(|r| r.access)
+                            != Some(Access::ReadOnly);
+                    view
                 })
                 .collect(),
             variants: complete(variants),
@@ -901,7 +905,6 @@ impl Inner {
             confirm_unlock: self.file.confirm_unlock,
             read_only_from_start: self.file.read_only_from_start.iter().copied().collect(),
             save_error: None,
-            not_saved_yet: false,
         }
     }
 }
@@ -976,7 +979,9 @@ impl std::fmt::Display for NotSaved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NotSaved::HeldElsewhere => {
-                f.write_str("Another CubeLite is saving its settings: try again")
+                f.write_str(
+                    "Another CubeLite is saving its settings: try again, or quit it if it does not respond.",
+                )
             }
             NotSaved::Failed(e) => e.fmt(f),
         }
@@ -1222,6 +1227,7 @@ fn view_of(
         detected: detect(name, variants),
         access: access.as_str(),
         writable_until: until.map(unix_ms),
+        not_saved_yet: false,
     }
 }
 
@@ -1834,6 +1840,7 @@ mod tests {
             detected: None,
             access: "read_only",
             writable_until: None,
+            not_saved_yet: false,
         };
         assert_eq!(
             serde_json::to_string(&view).expect("json"),
@@ -2266,7 +2273,7 @@ mod tests {
                         match i % 3 {
                             0 => {
                                 let view = state.make_read_only(&name).expect("read-only");
-                                not_yet.fetch_add(view.not_saved_yet.into(), Ordering::Relaxed);
+                                not_yet.fetch_add(waits(&view, &name).into(), Ordering::Relaxed);
                             }
                             1 => retried(&|| state.make_writable(&name, UnlockFor::Always)),
                             _ => {
@@ -2402,7 +2409,7 @@ mod tests {
         let read_before = state.lock().file.clone();
         let view = state.make_read_only("minikube").expect("in memory");
         assert_eq!(access(&view, "minikube"), ("read_only", None));
-        assert!(view.not_saved_yet, "and says so");
+        assert!(waits(&view, "minikube"), "and says so");
         assert_eq!(view.save_error, None);
         assert_eq!(
             saved_access(&path, "minikube"),
@@ -2432,6 +2439,66 @@ mod tests {
             .make_writable("minikube", UnlockFor::Always)
             .expect("writable elsewhere");
         assert!(state.write_allowed("minikube"));
+    }
+
+    /// What the webview reads of `name`: is its read-only still to be saved?
+    fn waits(view: &ClusterSettingsView, name: &str) -> bool {
+        let json = serde_json::to_value(view).expect("json");
+        let contexts = json["contexts"].as_array().expect("contexts");
+        let found = contexts.iter().find(|c| c["name"] == name);
+        found.expect("in view")["not_saved_yet"] == serde_json::json!(true)
+    }
+
+    #[test]
+    fn a_read_only_saved_later_is_told_once_whoever_saves_it() {
+        // By the tick, or by a write check that records another cluster.
+        for by_a_write_check in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (state, _) = ClusterAccessState::load(file_in(&dir));
+            let state = state.with_lock_wait(Duration::from_millis(40));
+            state.settings(&names(&["minikube", "kind-dev"]));
+            assert!(!state.tick());
+            let held = held_elsewhere(&dir);
+            let view = state.make_read_only("minikube").expect("in memory");
+            assert!(waits(&view, "minikube"));
+            let all = names(&["minikube", "kind-dev"]);
+            assert!(waits(&state.settings(&all), "minikube"));
+            assert!(!waits(&state.settings(&all), "kind-dev"));
+            assert!(!state.tick(), "nothing to tell while it waits");
+            drop(held);
+            if by_a_write_check {
+                state.write_allowed("never-seen");
+            }
+            assert!(state.tick(), "saved: told");
+            assert!(!state.tick(), "once");
+            assert!(!waits(&state.settings(&all), "minikube"));
+        }
+    }
+
+    #[test]
+    fn a_timed_unlock_ended_early_is_saved_already_and_does_not_say_otherwise() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = file_in(&dir);
+        let (state, _) = ClusterAccessState::load(path.clone());
+        let state = state.with_lock_wait(Duration::from_millis(40));
+        state
+            .make_writable("minikube", UnlockFor::Minutes(5))
+            .expect("unlock");
+        let held = held_elsewhere(&dir);
+        let view = state.make_read_only("minikube").expect("in memory");
+        assert_eq!(access(&view, "minikube"), ("read_only", None));
+        assert!(!waits(&view, "minikube"), "the file says read-only");
+        // Kept all the same: the holder may be about to save it writable.
+        let mut theirs = state.lock().file.clone();
+        set_access(&mut theirs, "minikube", Access::Writable);
+        save(&path, &theirs).expect("the other instance saves");
+        assert!(!state.write_allowed("minikube"));
+        drop(held);
+        state.tick();
+        assert_eq!(
+            saved_access(&path, "minikube"),
+            serde_json::json!("read_only")
+        );
     }
 
     #[test]
@@ -2590,7 +2657,7 @@ mod tests {
             state.set_variants(&variants).err(),
         ];
         for (i, error) in refused.iter().enumerate() {
-            let text = "Another CubeLite is saving its settings: try again";
+            let text = "Another CubeLite is saving its settings: try again, or quit it if it does not respond.";
             assert_eq!(error.as_deref(), Some(text), "change {i}");
         }
         drop(held);
@@ -2734,6 +2801,7 @@ mod tests {
             detected: None,
             access: "writable",
             writable_until: Some(1_800_000_300_000),
+            not_saved_yet: false,
         };
         assert_eq!(
             serde_json::to_string(&view).expect("json"),

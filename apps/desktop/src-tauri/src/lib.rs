@@ -362,7 +362,7 @@ mod exit_tests {
         let held = std::fs::File::create(lock).expect("lock");
         held.lock().expect("held by another instance");
         let view = state.make_read_only("minikube").expect("in memory");
-        assert!(view.not_saved_yet);
+        assert!(view.contexts[0].not_saved_yet);
         assert!(!path.exists());
         let app = mock_builder()
             .manage(state)
