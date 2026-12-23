@@ -36,3 +36,7 @@ tower-test = "0.4"
 regex = "1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 proc-macro2 = "1"
+
+[target.'cfg(unix)'.dev-dependencies]
+# Lowers the file limit of one test process, to make an accept fail.
+libc = "0.2"

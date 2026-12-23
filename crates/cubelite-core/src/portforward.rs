@@ -4,6 +4,9 @@
 //! relays every accepted connection through its own port-forward stream, so
 //! one broken connection never takes down the session.
 
+use std::future::Future;
+use std::time::Duration;
+
 use k8s_openapi::api::core::v1::Pod;
 use kube::{Api, Client};
 use tokio::net::TcpListener;
@@ -17,9 +20,38 @@ pub async fn bind_local(local_port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind(("127.0.0.1", local_port)).await
 }
 
+/// Pause after an accept that failed: long enough not to spin while the
+/// cause lasts, short enough for the client that waits.
+const ACCEPT_RETRY: Duration = Duration::from_millis(250);
+
+/// The next connection. A failed accept (no file descriptor left, a client
+/// gone before it was accepted) is tried again after [`ACCEPT_RETRY`], never
+/// final: ending the forward would free its port for any other process, while
+/// a connection that sends credentials may still point at it. Logs the first
+/// failure of a row only.
+async fn next_connection<T, F>(mut accept: impl FnMut() -> F) -> T
+where
+    F: Future<Output = std::io::Result<T>>,
+{
+    let mut failing = false;
+    loop {
+        match accept().await {
+            Ok(connection) => return connection,
+            Err(e) => {
+                if !failing {
+                    eprintln!("port-forward: could not accept a connection, trying again: {e}");
+                }
+                failing = true;
+                tokio::time::sleep(ACCEPT_RETRY).await;
+            }
+        }
+    }
+}
+
 /// Starts forwarding `127.0.0.1:<local>` → `<pod>:<remote_port>`.
 ///
 /// Returns the actually-bound local port and the accept-loop task handle.
+/// The loop runs, and the port stays bound, until the handle is aborted.
 /// Aborting the handle stops accepting new connections and drops the
 /// listener; connections already established keep relaying until either
 /// side closes.
@@ -41,9 +73,7 @@ pub async fn forward_pod_port(
     let handle = tokio::spawn(async move {
         let api: Api<Pod> = Api::namespaced(client, &namespace);
         loop {
-            let Ok((mut conn, _)) = listener.accept().await else {
-                break;
-            };
+            let (mut conn, _) = next_connection(|| listener.accept()).await;
             let api = api.clone();
             let pod = pod.clone();
             tokio::spawn(async move {
@@ -69,6 +99,24 @@ mod tests {
     async fn bind_local_zero_assigns_ephemeral_port() {
         let listener = bind_local(0).await.expect("bind should succeed");
         assert_ne!(listener.local_addr().unwrap().port(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_accept_is_tried_again_after_a_pause() {
+        let start = tokio::time::Instant::now();
+        let mut tries = 0;
+        let connection = next_connection(|| {
+            tries += 1;
+            let result = if tries <= 3 {
+                Err(std::io::Error::other("no descriptor left"))
+            } else {
+                Ok("connection")
+            };
+            async move { result }
+        })
+        .await;
+        assert_eq!((connection, tries), ("connection", 4));
+        assert_eq!(start.elapsed(), 3 * ACCEPT_RETRY);
     }
 
     #[tokio::test]
