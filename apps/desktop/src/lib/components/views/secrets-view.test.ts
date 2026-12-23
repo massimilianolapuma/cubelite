@@ -8,18 +8,18 @@ vi.mock("#lib/tauri.ts", () => ({
   listPods: vi.fn(),
   listNamespaces: vi.fn(),
   listDeployments: vi.fn(),
-  listEvents: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
-  listServices: vi.fn(async () => []),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
-  listHelmReleases: vi.fn(async () => []),
-  listJobs: vi.fn(async () => []),
-  listCronJobs: vi.fn(async () => []),
-  listStatefulSets: vi.fn(async () => []),
-  listPvcs: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
+  listJobs: vi.fn(async () => ({ items: [], failed: [] })),
+  listCronJobs: vi.fn(async () => ({ items: [], failed: [] })),
+  listStatefulSets: vi.fn(async () => ({ items: [], failed: [] })),
+  listPvcs: vi.fn(async () => ({ items: [], failed: [] })),
   listNodes: vi.fn(async () => []),
   revealSecretValue: vi.fn(),
   copySecretValue: vi.fn(),
@@ -40,6 +40,7 @@ import { toasts } from "#lib/stores/toasts.svelte.ts";
 import { installLocalStorageMock } from "#lib/stores/storage-mock.ts";
 import * as tauri from "#lib/tauri.ts";
 import type { CopyFormat, RevealedSecretValue, SecretInfo } from "#lib/tauri.ts";
+import { scoped } from "#lib/stores/scoped-mock.ts";
 
 /** Values the backend holds; only the one asked for may reach the DOM. */
 const VALUES: Record<string, string> = {
@@ -82,7 +83,7 @@ function deferred<T>() {
 const reveal = () => vi.mocked(tauri.revealSecretValue);
 const copy = () => vi.mocked(tauri.copySecretValue);
 const exportEnv = () => vi.mocked(tauri.exportSecretEnv);
-const serve = (rows: SecretInfo[]) => vi.mocked(tauri.listSecrets).mockResolvedValueOnce(rows);
+const serve = (rows: SecretInfo[]) => vi.mocked(tauri.listSecrets).mockResolvedValueOnce(scoped(rows));
 
 async function renderView(rows: SecretInfo[] = [apiCredentials(), helmRelease]) {
   serve(rows);
@@ -123,7 +124,7 @@ async function switchTo(cluster: string, rows: SecretInfo[]) {
 
 beforeEach(() => {
   installLocalStorageMock();
-  vi.mocked(tauri.listSecrets).mockReset().mockResolvedValue([]);
+  vi.mocked(tauri.listSecrets).mockReset().mockResolvedValue(scoped([]));
   reveal().mockReset();
   reveal().mockImplementation(async (_kc, _ns, _name, key) => ({ value: VALUES[key], resource_version: "41" }));
   copy().mockReset();
@@ -135,7 +136,7 @@ beforeEach(() => {
   app.activeCluster = "prod";
   app.kubeconfigPath = "/home/u/.kube/config";
   app.connecting = null;
-  app.namespace = null;
+  app.namespaces = null;
   resources.clear();
   lists.resetSession();
   lists.groupByNamespace = false;
@@ -272,7 +273,7 @@ describe("SecretsView (#661)", () => {
     await fireEvent.click(within(row("DB_PASSWORD")).getByRole("button", { name: "Reveal DB_PASSWORD" }));
 
     serve([apiCredentials()]);
-    app.namespace = "shop";
+    app.namespaces = ["shop"];
     await vi.waitFor(() => expect(vi.mocked(tauri.listSecrets)).toHaveBeenCalledTimes(2));
     late.resolve({ value: VALUES.DB_PASSWORD, resource_version: "41" });
     await new Promise((r) => setTimeout(r, 0));

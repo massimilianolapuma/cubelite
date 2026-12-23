@@ -367,7 +367,10 @@ async fn prometheus_charts_through_the_service_proxy() {
         assert!(!cpu.series.is_empty(), "CPU series for {workload:?}");
     }
     let sparklines = conn
-        .sparklines(&endpoint, Some("shop"))
+        .sparklines(
+            &endpoint,
+            &cubelite_core::NamespaceScope::new(Some(vec!["shop".into()])).expect("scope"),
+        )
         .await
         .expect("sparklines");
     assert!(sparklines.cpu.keys().any(|k| k.starts_with("shop/api-")));

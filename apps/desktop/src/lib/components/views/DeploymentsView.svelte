@@ -17,7 +17,7 @@
 	// A deployment that is gone has no panel; only a list that answered can tell.
 	$effect(() => {
 		const sel = app.selectedDeployment;
-		if (!sel || !resources.mainLoaded || resources.listError('deployments') !== null) return;
+		if (!sel || !resources.listCovers('deployments', sel.namespace)) return;
 		if (!resources.deployments.some((d) => d.namespace === sel.namespace && d.name === sel.name)) {
 			app.selectedDeployment = null;
 		}
@@ -38,7 +38,8 @@
 	selected={current}
 	onRowClick={(dep) => (app.selectedDeployment = dep)}
 	loaded={resources.mainLoaded}
-	error={resources.listError('deployments')}
+	error={resources.listFailure('deployments')}
+	missing={resources.listMissing('deployments')}
 	busy={resources.loading}
 	onRetry={() => void resources.load()}
 	onClearFilter={() => (app.deploymentFilter = '')}

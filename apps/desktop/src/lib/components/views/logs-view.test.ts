@@ -11,16 +11,16 @@ vi.mock("#lib/tauri.ts", () => ({
   deletePod: vi.fn(async () => undefined),
   restartDeployment: vi.fn(async () => undefined),
   scaleDeployment: vi.fn(async () => undefined),
-  listEvents: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
-  listServices: vi.fn(async () => []),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
-  listHelmReleases: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
   streamLogs: vi.fn(async () => "1"),
-  listDaemonSets: vi.fn(async () => []),
+  listDaemonSets: vi.fn(async () => ({ items: [], failed: [] })),
   stopLogs: vi.fn(async () => undefined),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
@@ -33,7 +33,8 @@ import LogsView from "./LogsView.svelte";
 import { app } from "#lib/stores/app.svelte.ts";
 import { logs } from "#lib/stores/logs.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
-import type { LogLine } from "#lib/tauri.ts";
+import { scoped } from "#lib/stores/scoped-mock.ts";
+import { listDaemonSets, listDeployments, listNamespaces, listPods, type LogLine, type WorkloadRef } from "#lib/tauri.ts";
 
 function line(overrides: Partial<LogLine> = {}): LogLine {
   return {
@@ -56,7 +57,7 @@ beforeEach(async () => {
   app.view = "logs";
   app.activeCluster = "prod";
   app.kubeconfigPath = "/home/u/.kube/config";
-  app.namespace = null;
+  app.namespaces = null;
   resources.pods = [];
 });
 
@@ -113,6 +114,78 @@ describe("LogsView", () => {
     render(LogsView);
     await fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(logs.lines).toHaveLength(0);
+  });
+});
+
+describe("LogsView, namespaces that did not answer (#704)", () => {
+  const refused = (namespace: string) => ({ namespace, message: "no", forbidden: true });
+  const failed = (namespace: string) => ({ namespace, message: "connection reset", forbidden: false });
+  const line = () => screen.queryByTestId("not-shown");
+  const words = () => line()?.textContent?.replace(/\s+/g, " ").trim() ?? null;
+
+  beforeEach(() => {
+    resources.clear();
+    app.namespaces = ["a", "b", "c"];
+    vi.mocked(listNamespaces).mockResolvedValue([]);
+    vi.mocked(listDeployments).mockResolvedValue(scoped([]));
+    vi.mocked(listPods).mockResolvedValue(scoped([]));
+    vi.mocked(listDaemonSets).mockResolvedValue(scoped([]));
+  });
+
+  it("are said once for pods and DaemonSets, under the toolbar", async () => {
+    vi.mocked(listPods).mockResolvedValue(scoped([], [refused("b")]));
+    vi.mocked(listDaemonSets).mockResolvedValue(scoped([], [refused("b")]));
+    await resources.load();
+    render(LogsView);
+    await new Promise((r) => setTimeout(r));
+    expect(words()).toBe("Not shown: pods in b. You are not allowed to list them.");
+    expect(line()!.compareDocumentPosition(screen.getByTestId("log-toolbar"))).toBe(Node.DOCUMENT_POSITION_PRECEDING);
+    expect(line()!.compareDocumentPosition(screen.getByTestId("logs-lines"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it("DaemonSets missing where the pods are not get their own words, and Retry asks for them again", async () => {
+    vi.mocked(listPods).mockResolvedValue(scoped([], [refused("b")]));
+    vi.mocked(listDaemonSets).mockResolvedValue(scoped([], [refused("b"), failed("c")]));
+    await resources.load();
+    render(LogsView);
+    await vi.waitFor(() => expect(words()).toContain("Not shown: DaemonSets in c: connection reset."));
+    expect(words()).toContain("Not shown: pods in b.");
+    vi.mocked(listDaemonSets).mockResolvedValue(scoped([{ name: "fluentd", namespace: "c" } as WorkloadRef]));
+    await fireEvent.click(within(line()!).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("option", { name: "DaemonSet c/fluentd" })).toBeInTheDocument();
+    expect(words()).toBe("Not shown: pods in b. You are not allowed to list them.");
+  });
+
+  it("all of a set, for mixed reasons: the failure, not a wait for lines, after a load that found no pods too", async () => {
+    await resources.load();
+    vi.mocked(listPods).mockResolvedValue(scoped([], [refused("a"), refused("b"), failed("c")]));
+    vi.mocked(listDaemonSets).mockResolvedValue(scoped([], [refused("a"), refused("b"), failed("c")]));
+    await resources.load();
+    render(LogsView);
+    await new Promise((r) => setTimeout(r));
+    expect(screen.getByText("Could not load pods: connection reset")).toBeInTheDocument();
+    expect(line()).toBeNull();
+  });
+
+  it("DaemonSets of another kubeconfig are gone, with a context of the same name", async () => {
+    vi.mocked(listDaemonSets).mockResolvedValue(scoped([{ name: "fluentd", namespace: "c" } as WorkloadRef], [failed("b")]));
+    render(LogsView);
+    expect(await screen.findByRole("option", { name: "DaemonSet c/fluentd" })).toBeInTheDocument();
+    vi.mocked(listDaemonSets).mockRejectedValue(new Error("no client"));
+    app.kubeconfigPath = "/other";
+    await vi.waitFor(() => expect(listDaemonSets).toHaveBeenLastCalledWith("/other", expect.anything(), "prod"));
+    await new Promise((r) => setTimeout(r));
+    expect(screen.queryByRole("option", { name: "DaemonSet c/fluentd" })).toBeNull();
+    expect(line()).toBeNull();
+  });
+
+  it("one namespace without DaemonSets to list says nothing, as before", async () => {
+    app.namespaces = ["a"];
+    vi.mocked(listDaemonSets).mockResolvedValue(scoped([], [refused("a")]));
+    await resources.load();
+    render(LogsView);
+    await new Promise((r) => setTimeout(r));
+    expect(line()).toBeNull();
   });
 });
 

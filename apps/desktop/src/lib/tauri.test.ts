@@ -20,6 +20,19 @@ import {
   listPods,
   listNamespaces,
   listDeployments,
+  listServices,
+  listIngresses,
+  listConfigMaps,
+  listSecrets,
+  listEvents,
+  listHelmReleases,
+  listPodMetrics,
+  listJobs,
+  listCronJobs,
+  listStatefulSets,
+  listDaemonSets,
+  listPvcs,
+  prometheusSparklines,
   watchResources,
   unwatchResources,
   watchKubeconfig,
@@ -58,11 +71,13 @@ import type {
   PodInfo,
   NamespaceInfo,
   DeploymentInfo,
+  PromEndpoint,
   ResourceFacts,
   ResourceProposal,
   ResourceEvaluation,
   SeenState,
 } from "#lib/tauri.ts";
+import type { NamespaceSelection } from "#lib/namespace-scope.ts";
 
 const mockedInvoke = vi.mocked(invoke);
 
@@ -217,26 +232,26 @@ describe("listPods", () => {
         creation_timestamp: null,
       },
     ];
-    mockedInvoke.mockResolvedValueOnce(mockPods);
+    mockedInvoke.mockResolvedValueOnce({ items: mockPods, failed: [] });
 
-    const result = await listPods(kubeconfigPath, "default", "minikube");
+    const result = await listPods(kubeconfigPath, ["default"], "minikube");
 
     expect(mockedInvoke).toHaveBeenCalledWith("list_pods", {
       kubeconfigPath,
-      namespace: "default",
+      namespaces: ["default"],
       context: "minikube",
     });
-    expect(result).toEqual(mockPods);
+    expect(result).toEqual({ items: mockPods, failed: [] });
   });
 
-  it("passes null for optional parameters when omitted", async () => {
-    mockedInvoke.mockResolvedValueOnce([]);
+  it("passes null for all namespaces and for a context omitted", async () => {
+    mockedInvoke.mockResolvedValueOnce({ items: [], failed: [] });
 
-    await listPods(kubeconfigPath);
+    await listPods(kubeconfigPath, null);
 
     expect(mockedInvoke).toHaveBeenCalledWith("list_pods", {
       kubeconfigPath,
-      namespace: null,
+      namespaces: null,
       context: null,
     });
   });
@@ -259,12 +274,12 @@ describe("listPods", () => {
         creation_timestamp: null,
       },
     ];
-    mockedInvoke.mockResolvedValueOnce(mockPods);
+    mockedInvoke.mockResolvedValueOnce({ items: mockPods, failed: [] });
 
-    const result = await listPods(kubeconfigPath);
+    const { items } = await listPods(kubeconfigPath, null);
 
-    expect(result[0].phase).toBeNull();
-    expect(result[0].ready).toBe(false);
+    expect(items[0].phase).toBeNull();
+    expect(items[0].ready).toBe(false);
   });
 });
 
@@ -314,27 +329,74 @@ describe("listDeployments", () => {
     const mockDeployments: DeploymentInfo[] = [
       { name: "nginx", namespace: "default", replicas: 3, ready_replicas: 3, images: [], selector: {}, strategy: null, conditions: [], creation_timestamp: null },
     ];
-    mockedInvoke.mockResolvedValueOnce(mockDeployments);
+    mockedInvoke.mockResolvedValueOnce({ items: mockDeployments, failed: [] });
 
-    const result = await listDeployments(kubeconfigPath, "default", "minikube");
+    const result = await listDeployments(kubeconfigPath, ["default"], "minikube");
 
     expect(mockedInvoke).toHaveBeenCalledWith("list_deployments", {
       kubeconfigPath,
-      namespace: "default",
+      namespaces: ["default"],
       context: "minikube",
     });
-    expect(result).toEqual(mockDeployments);
+    expect(result).toEqual({ items: mockDeployments, failed: [] });
   });
 
   it("handles degraded deployments", async () => {
     const mockDeployments: DeploymentInfo[] = [
       { name: "api", namespace: "prod", replicas: 5, ready_replicas: 2, images: [], selector: {}, strategy: null, conditions: [], creation_timestamp: null },
     ];
-    mockedInvoke.mockResolvedValueOnce(mockDeployments);
+    mockedInvoke.mockResolvedValueOnce({ items: mockDeployments, failed: [] });
 
-    const result = await listDeployments(kubeconfigPath, "prod");
+    const { items } = await listDeployments(kubeconfigPath, ["prod"]);
 
-    expect(result[0].ready_replicas).toBeLessThan(result[0].replicas);
+    expect(items[0].ready_replicas).toBeLessThan(items[0].replicas);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Commands that take a selection of namespaces (#704)
+// ---------------------------------------------------------------------------
+
+describe("the commands that take a selection of namespaces", () => {
+  const RESOURCE = { group: "apps", version: "v1", plural: "daemonsets", namespaced: true };
+  const ENDPOINT = { target: { kind: "url", url: "http://prom" }, cluster: null } as unknown as PromEndpoint;
+  const CALLS: [command: string, call: (namespaces: NamespaceSelection) => Promise<unknown>][] = [
+    ["list_pods", (ns) => listPods("/k", ns, "prod")],
+    ["list_deployments", (ns) => listDeployments("/k", ns, "prod")],
+    ["list_services", (ns) => listServices("/k", ns, "prod")],
+    ["list_ingresses", (ns) => listIngresses("/k", ns, "prod")],
+    ["list_configmaps", (ns) => listConfigMaps("/k", ns, "prod")],
+    ["list_secrets", (ns) => listSecrets("/k", ns, "prod")],
+    ["list_events", (ns) => listEvents("/k", ns, "prod")],
+    ["list_helm_releases", (ns) => listHelmReleases("/k", ns, "prod")],
+    ["list_pod_metrics", (ns) => listPodMetrics("/k", ns, "prod")],
+    ["list_jobs", (ns) => listJobs("/k", ns, "prod")],
+    ["list_cronjobs", (ns) => listCronJobs("/k", ns, "prod")],
+    ["list_statefulsets", (ns) => listStatefulSets("/k", ns, "prod")],
+    ["list_daemonsets", (ns) => listDaemonSets("/k", ns, "prod")],
+    ["list_pvcs", (ns) => listPvcs("/k", ns, "prod")],
+    ["list_resource_table", (ns) => listResourceTable("/k", RESOURCE, ns, "prod")],
+    ["watch_resources", (ns) => watchResources("/k", "pod", ns, "prod")],
+    ["prometheus_sparklines", (ns) => prometheusSparklines("/k", "prod", ENDPOINT, ns)],
+  ];
+
+  // Tauri ignores an argument it does not know: a wrapper that still sent
+  // `namespace` would list every namespace, and nothing would say so.
+  it.each(CALLS)("%s sends `namespaces`, and never `namespace`", async (command, call) => {
+    for (const [selection, sent] of [
+      [null, null],
+      [["a"], ["a"]],
+      [["a", "b"], ["a", "b"]],
+    ] as const) {
+      mockedInvoke.mockReset();
+      mockedInvoke.mockResolvedValueOnce({ items: [], failed: [] });
+      await call(selection);
+      expect(mockedInvoke).toHaveBeenCalledTimes(1);
+      const [name, args] = mockedInvoke.mock.calls[0];
+      expect(name).toBe(command);
+      expect(args).toMatchObject({ namespaces: sent, context: "prod" });
+      expect(args).not.toHaveProperty("namespace");
+    }
   });
 });
 
@@ -349,28 +411,28 @@ describe("watchResources", () => {
     const result = await watchResources(
       "/kube/config",
       "pods",
-      "default",
+      ["default"],
       "minikube",
     );
 
     expect(mockedInvoke).toHaveBeenCalledWith("watch_resources", {
       kubeconfigPath: "/kube/config",
       resourceType: "pods",
-      namespace: "default",
+      namespaces: ["default"],
       context: "minikube",
     });
     expect(result).toBe("watch-abc-123");
   });
 
-  it("passes null for optional parameters", async () => {
+  it("passes null for all namespaces and for a context omitted", async () => {
     mockedInvoke.mockResolvedValueOnce("watch-xyz");
 
-    await watchResources("/kube/config", "deployments");
+    await watchResources("/kube/config", "deployments", null);
 
     expect(mockedInvoke).toHaveBeenCalledWith("watch_resources", {
       kubeconfigPath: "/kube/config",
       resourceType: "deployments",
-      namespace: null,
+      namespaces: null,
       context: null,
     });
   });
@@ -540,14 +602,14 @@ describe("resource kinds", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("discover_resource_kinds", { kubeconfigPath: "/k", context: "prod" });
   });
 
-  it("listResourceTable passes the resource and a null namespace for all namespaces", async () => {
+  it("listResourceTable passes the resource and null for all namespaces", async () => {
     const resource = { group: "apps", version: "v1", plural: "daemonsets", namespaced: true };
-    mockedInvoke.mockResolvedValueOnce({ columns: [], rows: [] });
-    await listResourceTable("/k", resource, undefined, "prod");
+    mockedInvoke.mockResolvedValueOnce({ columns: [], items: [], failed: [] });
+    await listResourceTable("/k", resource, null, "prod");
     expect(mockedInvoke).toHaveBeenCalledWith("list_resource_table", {
       kubeconfigPath: "/k",
       resource,
-      namespace: null,
+      namespaces: null,
       context: "prod",
     });
   });

@@ -7,17 +7,17 @@ import { tick } from "svelte";
 // aria-disabled, its reason as title and description, and a press calls no
 // write wrapper of #lib/tauri.ts. On a writable cluster the same press does.
 vi.mock("#lib/tauri.ts", () => ({
-  listPods: vi.fn(async () => []),
+  listPods: vi.fn(async () => ({ items: [], failed: [] })),
   listNamespaces: vi.fn(async () => []),
-  listDeployments: vi.fn(async () => []),
-  listEvents: vi.fn(async () => []),
+  listDeployments: vi.fn(async () => ({ items: [], failed: [] })),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
-  listServices: vi.fn(async () => []),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
-  listHelmReleases: vi.fn(async () => []),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
   getResourceYaml: vi.fn(() => new Promise(() => {})),
@@ -152,7 +152,7 @@ beforeEach(() => {
   mutations.pendingScales = {};
   app.kubeconfigPath = "/home/u/.kube/config";
   app.activeCluster = "prod";
-  app.namespace = null;
+  app.namespaces = null;
   app.selectedPod = null;
   lists.resetSession();
   lists.groupByNamespace = false;

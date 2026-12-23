@@ -5,6 +5,7 @@
  * silently (the reason is kept for the column tooltip).
  */
 import { errorMessage } from "#lib/errors.ts";
+import { selectionKey, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import { prometheusSparklines, type PromEndpoint, type Point, type Sparklines } from "#lib/tauri.ts";
 import { app } from "./app.svelte";
 import { EndpointStore } from "./endpoints.svelte";
@@ -27,15 +28,14 @@ class PrometheusStore extends EndpointStore<PromEndpoint, PrometheusContextSetti
   }
 
   /**
-   * Loads the last hour of CPU and memory for `namespace` (null = every
-   * namespace) unless a recent load covers the same scope.
+   * Loads the last hour of CPU and memory for `namespaces` unless a recent load covers the same scope.
    */
-  async loadSparklines(namespace: string | null, now = Date.now()): Promise<void> {
+  async loadSparklines(namespaces: NamespaceSelection, now = Date.now()): Promise<void> {
     const context = app.activeCluster;
     const endpoint = this.endpointFor(context);
-    const scope = context && endpoint ? `${context}|${namespace ?? "*"}|${JSON.stringify(endpoint)}` : null;
+    const scope = context && endpoint ? `${context}|${selectionKey(namespaces)}|${JSON.stringify(endpoint)}` : null;
     if (scope !== this.#scope) {
-      // Another cluster, namespace or endpoint: nothing of the old one stays,
+      // Another cluster, selection or endpoint: nothing of the old one stays,
       // and a late answer for it is dropped below.
       this.#scope = scope;
       this.#loadedAt = 0;
@@ -45,7 +45,7 @@ class PrometheusStore extends EndpointStore<PromEndpoint, PrometheusContextSetti
     if (!scope || !context || !endpoint || now - this.#loadedAt < SPARKLINE_INTERVAL_MS) return;
     this.#loadedAt = now;
     try {
-      const data = await prometheusSparklines(app.kubeconfigPath, context, endpoint, namespace);
+      const data = await prometheusSparklines(app.kubeconfigPath, context, endpoint, namespaces);
       if (scope !== this.#scope) return;
       this.sparklines = data;
       this.sparklineError = null;

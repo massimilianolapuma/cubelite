@@ -8,7 +8,7 @@
 	import { resources } from '#lib/stores/resources.svelte.ts';
 
 	$effect(() => {
-		void [app.namespace, app.activeCluster];
+		void [app.namespaceKey, app.activeCluster];
 		void resources.loadKind('statefulsets');
 	});
 </script>
@@ -23,7 +23,8 @@
 	chipDefs={STATUS_CHIPS.replicas}
 	chipOf={(x) => replicaTone(x.replicas, x.ready_replicas)}
 	loaded={resources.kindLoaded('statefulsets')}
-	error={resources.kindError('statefulsets')}
+	error={resources.kindFailure('statefulsets')}
+	missing={resources.kindMissing('statefulsets')}
 	busy={resources.extraLoading}
 	onRetry={() => void resources.loadKind('statefulsets')}
 >

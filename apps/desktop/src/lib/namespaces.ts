@@ -17,12 +17,12 @@ export const NAMESPACE_NAME_RULE =
 export function offeredNamespaces(from: {
   /** The namespace of the kubeconfig context. */
   context: string;
-  /** The selected one; null for all. */
-  selected: string | null;
+  /** The selected ones; null for all. */
+  selected: readonly string[] | null;
   /** Those typed on this cluster since the app started. */
   typed: readonly string[];
 }): string[] {
-  const others = new Set(from.selected === null ? from.typed : [...from.typed, from.selected]);
+  const others = new Set([...from.typed, ...(from.selected ?? [])]);
   others.delete(from.context);
   return [...(isNamespaceName(from.context) ? [from.context] : []), ...[...others].sort((a, b) => a.localeCompare(b))];
 }

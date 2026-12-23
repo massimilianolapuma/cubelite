@@ -12,7 +12,15 @@ describe("isNamespaceName: a DNS-1123 label", () => {
 
 describe("offeredNamespaces", () => {
   it("puts the context's first, then the selected and the typed ones A to Z, once each", () => {
-    expect(offeredNamespaces({ context: "team-m", selected: "team-b", typed: ["team-z", "team-b", "team-a", "team-m"] })).toEqual([
+    expect(offeredNamespaces({ context: "team-m", selected: ["team-b"], typed: ["team-z", "team-b", "team-a", "team-m"] })).toEqual([
+      "team-m",
+      "team-a",
+      "team-b",
+      "team-z",
+    ]);
+  });
+  it("offers every selected one", () => {
+    expect(offeredNamespaces({ context: "team-m", selected: ["team-a", "team-m", "team-z"], typed: ["team-b"] })).toEqual([
       "team-m",
       "team-a",
       "team-b",

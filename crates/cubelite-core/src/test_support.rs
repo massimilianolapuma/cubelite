@@ -112,6 +112,24 @@ pub(crate) fn mock_client(
 pub(crate) fn mock_client_or_hang(
     respond: impl Fn(&Method, &str) -> Option<(StatusCode, serde_json::Value)> + Send + 'static,
 ) -> (KubeClient, tokio::task::JoinHandle<Vec<Seen>>) {
+    mock_transport(move |method, uri| {
+        respond(method, uri).map_or(Reply::Hang, |(status, body)| Reply::Answer(status, body))
+    })
+}
+
+/// What becomes of a request to [`mock_transport`].
+pub(crate) enum Reply {
+    Answer(StatusCode, serde_json::Value),
+    /// Never answered.
+    Hang,
+    /// The connection fails with this text: no answer of the API server.
+    Lost(&'static str),
+}
+
+/// [`mock_client`] that decides for each request whether it is answered at all.
+pub(crate) fn mock_transport(
+    respond: impl Fn(&Method, &str) -> Reply + Send + 'static,
+) -> (KubeClient, tokio::task::JoinHandle<Vec<Seen>>) {
     let (service, handle) = tower_test::mock::pair::<Request<Body>, Response<Body>>();
     let server = tokio::spawn(async move {
         let mut handle = std::pin::pin!(handle);
@@ -137,9 +155,16 @@ pub(crate) fn mock_client_or_hang(
                     .map(str::to_string),
                 body: serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
             });
-            let Some((status, reply)) = answer else {
-                hung.push(send);
-                continue;
+            let (status, reply) = match answer {
+                Reply::Answer(status, reply) => (status, reply),
+                Reply::Hang => {
+                    hung.push(send);
+                    continue;
+                }
+                Reply::Lost(why) => {
+                    send.send_error(std::io::Error::other(why));
+                    continue;
+                }
             };
             let response = Response::builder()
                 .status(status)

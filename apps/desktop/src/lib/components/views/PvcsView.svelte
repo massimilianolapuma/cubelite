@@ -9,7 +9,7 @@
 	import { resources } from '#lib/stores/resources.svelte.ts';
 
 	$effect(() => {
-		void [app.namespace, app.activeCluster];
+		void [app.namespaceKey, app.activeCluster];
 		void resources.loadKind('pvcs');
 	});
 </script>
@@ -24,7 +24,8 @@
 	chipDefs={STATUS_CHIPS.pvcs}
 	chipOf={(x) => pvcTone(x.status)}
 	loaded={resources.kindLoaded('pvcs')}
-	error={resources.kindError('pvcs')}
+	error={resources.kindFailure('pvcs')}
+	missing={resources.kindMissing('pvcs')}
 	busy={resources.extraLoading}
 	onRetry={() => void resources.loadKind('pvcs')}
 >

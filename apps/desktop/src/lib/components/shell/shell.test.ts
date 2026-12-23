@@ -12,13 +12,13 @@ vi.mock("#lib/tauri.ts", () => ({
   deletePod: vi.fn(async () => undefined),
   restartDeployment: vi.fn(async () => undefined),
   scaleDeployment: vi.fn(async () => undefined),
-  listEvents: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
   discoverResourceKinds: vi.fn(async () => []),
-  listResourceTable: vi.fn(async () => ({ columns: [], rows: [{ name: "a", namespace: "x", creation_timestamp: null, cells: [] }, { name: "b", namespace: "y", creation_timestamp: null, cells: [] }] })),
+  listResourceTable: vi.fn(async () => ({ columns: [], failed: [], items: [{ name: "a", namespace: "x", creation_timestamp: null, cells: [] }, { name: "b", namespace: "y", creation_timestamp: null, cells: [] }] })),
   CLUSTER_SETTINGS_CHANGED: "cluster-settings-changed",
   clusterSettings: vi.fn(),
   setClusterEnvironment: vi.fn(),
@@ -74,7 +74,7 @@ beforeEach(() => {
   sidebar.close();
   profiles.reset();
   app.view = "overview";
-  app.namespace = null;
+  app.namespaces = null;
   app.activeCluster = "prod-aks";
   app.connecting = null;
   app.kubeconfigSources = [];
@@ -661,7 +661,7 @@ describe("Sidebar", () => {
   it("shows a loaded count for a new kind and greys kinds the cluster does not serve", async () => {
     app.kubeconfigPath = "/k";
     app.activeCluster = "sidebar-ctx";
-    app.namespace = null;
+    app.namespaces = null;
     vi.mocked(discoverResourceKinds).mockResolvedValueOnce([
       { group: "apps", version: "v1", kind: "DaemonSet", plural: "daemonsets", namespaced: true, short_names: ["ds"] },
     ]);
@@ -775,7 +775,7 @@ describe("Sidebar", () => {
     expect(row()).not.toHaveTextContent("1");
     unmount();
 
-    resources.loadedKinds = { services: null };
+    resources.loadedKinds = { services: app.namespaceKey };
     render(Sidebar);
     expect(row()).toHaveTextContent("1");
   });

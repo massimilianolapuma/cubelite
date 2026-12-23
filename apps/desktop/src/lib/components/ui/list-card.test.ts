@@ -29,7 +29,7 @@ function card(state: ListState, extra: Record<string, unknown> = {}) {
 beforeEach(() => {
   lists.resetSession();
   lists.groupByNamespace = false;
-  app.namespace = null;
+  app.namespaces = null;
   app.view = "pods";
 });
 
@@ -158,7 +158,7 @@ describe("ListCard", () => {
     expect(screen.queryByRole("group", { name: "Filter by status" })).not.toBeInTheDocument();
   });
 
-  it("offers Group by namespace only for a namespaced list showing all namespaces", () => {
+  it("offers Group by namespace only for a namespaced list that can show more than one namespace", () => {
     const first = card({ kind: "ready" });
     expect(screen.getByRole("button", { name: "Group by namespace" })).toBeInTheDocument();
     first.unmount();
@@ -167,7 +167,12 @@ describe("ListCard", () => {
     expect(screen.queryByRole("button", { name: "Group by namespace" })).not.toBeInTheDocument();
     scoped.unmount();
 
-    app.namespace = "payments";
+    app.namespaces = ["billing", "payments"];
+    const several = card({ kind: "ready" });
+    expect(screen.getByRole("button", { name: "Group by namespace" })).toBeInTheDocument();
+    several.unmount();
+
+    app.namespaces = ["payments"];
     card({ kind: "ready" });
     expect(screen.queryByRole("button", { name: "Group by namespace" })).not.toBeInTheDocument();
   });

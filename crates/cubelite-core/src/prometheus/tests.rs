@@ -175,15 +175,23 @@ fn series_parse_matrix_vector_and_non_finite_values() {
 }
 
 #[test]
-fn sparklines_cover_one_or_every_namespace() {
-    let (cpu, memory) = sparkline_queries(Some("shop"), Some("aks"));
+fn sparklines_cover_one_several_or_every_namespace() {
+    let only = |names: &[&str]| {
+        crate::NamespaceScope::new(Some(names.iter().map(|n| n.to_string()).collect()))
+            .expect("scope")
+    };
+    let (cpu, memory) = sparkline_queries(&only(&["shop"]), Some("aks"));
     assert_eq!(
         cpu,
         r#"sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{namespace="shop", container!="", container!="POD", cluster="aks"}[5m]))"#
     );
     assert!(memory.starts_with("sum by (namespace, pod) (container_memory_working_set_bytes{"));
-    let (all, _) = sparkline_queries(None, None);
-    assert!(!all.contains("namespace="));
+    let (cpu, memory) = sparkline_queries(&only(&["shop-api", "shop-web"]), None);
+    let sel = r#"{namespace=~"shop-api|shop-web", container!="", container!="POD"}"#;
+    assert!(cpu.contains(sel), "{cpu}");
+    assert!(memory.contains(sel), "{memory}");
+    let (all, _) = sparkline_queries(&crate::NamespaceScope::All, None);
+    assert!(all.contains(r#"total{container!="""#), "{all}");
     let data = json!({ "result": [{ "metric": { "namespace": "shop", "pod": "api-0" }, "values": [[1.0, "1"]] }] });
     assert_eq!(
         parse_series(&data, &["namespace", "pod"]).expect("series")[0].label,

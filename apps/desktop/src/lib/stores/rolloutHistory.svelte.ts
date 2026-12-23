@@ -75,7 +75,7 @@ class RolloutHistoryStore {
 
   #subject = $state<HistorySubject | null>(null);
   #ref = $state<ClusterRef | null>(null);
-  /** The namespace filter when the history was asked for: another one drops the answer. */
+  /** Key of the namespaces selected when the history was asked for, null before: another one drops the answer. */
   #filter: string | null = null;
   /** Who the shown history is for: cluster, filter, namespace and name. */
   #key: string | null = null;
@@ -111,7 +111,7 @@ class RolloutHistoryStore {
   /**
    * Show the history of `subject` on the active cluster: read it unless it is
    * the one shown, for the same revision. Call it whenever the panel's
-   * deployment, its revision, the cluster or the namespace filter changes.
+   * deployment, its revision, the cluster or the namespace selection changes.
    */
   async show(subject: HistorySubject): Promise<void> {
     const ref = activeClusterRef();
@@ -119,12 +119,12 @@ class RolloutHistoryStore {
       this.close();
       return;
     }
-    const key = JSON.stringify([ref.cluster, app.namespace, subject.namespace, subject.name]);
+    const key = JSON.stringify([ref.cluster, app.namespaceKey, subject.namespace, subject.name]);
     if (key !== this.#key) {
       this.close();
       this.#key = key;
       this.#ref = ref;
-      this.#filter = app.namespace;
+      this.#filter = app.namespaceKey;
     } else if (this.#stale) {
       // Asked again once the switch is over; until then nothing would land.
       if (!onScreen(ref)) return;
@@ -410,9 +410,9 @@ class RolloutHistoryStore {
     while (this.#reading !== null) await this.#reading;
   }
 
-  /** The cluster and the namespace filter are still the ones the request was made for. */
+  /** The cluster and the namespace selection are still the ones the request was made for. */
   #inPlace(ref: ClusterRef): boolean {
-    return onScreen(ref) && app.namespace === this.#filter;
+    return onScreen(ref) && app.namespaceKey === this.#filter;
   }
 
   /** Read the history; the newest read is kept in `#reading` while it runs. */

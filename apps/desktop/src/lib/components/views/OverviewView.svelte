@@ -2,6 +2,7 @@
 	import { EMPTY } from '#lib/empty.ts';
 	import PinToggle from '#lib/components/ui/PinToggle.svelte';
 	import NamespaceNotice from '#lib/components/ui/NamespaceNotice.svelte';
+	import NotShownLine from '#lib/components/ui/NotShownLine.svelte';
 	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Box from '@lucide/svelte/icons/box';
@@ -24,10 +25,11 @@
 	import StatCard from '#lib/components/ui/StatCard.svelte';
 	import { firingBadge } from '#lib/host-metrics.ts';
 	import { forbiddenTitle, NEEDS_NAMESPACE_LIST } from '#lib/list-state.ts';
+	import { notCounted, notRead } from '#lib/not-shown.ts';
 	import { coresDetail, memoryDetail, summarize } from '#lib/overview-summary.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { promOverview } from '#lib/stores/promOverview.svelte.ts';
-	import { resources, type ExtraKind } from '#lib/stores/resources.svelte.ts';
+	import { OVERVIEW_KINDS, resources, type ExtraKind } from '#lib/stores/resources.svelte.ts';
 	import { percentOf } from '#lib/units.ts';
 
 	onMount(() => void resources.loadOverviewExtras());
@@ -72,6 +74,32 @@
 				(resources.metricsAvailable ? resources.nodes.length : null)
 		})
 	);
+	// The figures of a list that some namespaces did not answer (#704 §8): said
+	// once under the tiles, with the lists that could not be read at all.
+	const PLURALS: Partial<Record<ExtraKind, string>> = { helm: 'Helm releases', configmaps: 'ConfigMaps' };
+	const MAIN = ['pods', 'deployments', 'events'] as const;
+	const leftOut = $derived([
+		// Failed for another reason than a refusal, which its tile and card say.
+		...notRead(
+			MAIN.filter((list) => resources.listError(list) !== null && !resources.listRefused(list)).map((list) => ({
+				plural: list,
+				stale: !resources.listUncounted(list)
+			}))
+		),
+		...notCounted([
+			...MAIN.filter((list) => !resources.listUncounted(list)).map((list) => ({
+				plural: list,
+				missing: resources.figuresLack(list)
+			})),
+			...OVERVIEW_KINDS.filter((kind) => kind !== 'nodes' && resources.kindLoaded(kind)).map((kind) => ({
+				plural: PLURALS[kind] ?? kind,
+				missing: resources.kindMissing(kind)
+			}))
+		])
+	]);
+	/** A figure of a main list; none when nobody counted it. */
+	const uncounted = (list: (typeof MAIN)[number]): boolean => resources.listUncounted(list);
+	const counted = (list: (typeof MAIN)[number], value: number): number | null => (uncounted(list) ? null : value);
 	const forbidden = (kind: ExtraKind): boolean => resources.forbiddenKinds.has(kind);
 </script>
 
@@ -112,14 +140,14 @@
 		/>
 		<StatCard
 			label="Pods running"
-			value={resources.listRefused('pods') ? EMPTY : `${summary.pods.running}/${summary.pods.total}`}
+			value={uncounted('pods') ? EMPTY : `${summary.pods.running}/${summary.pods.total}`}
 			icon={Box}
 			target="Pods"
 			onclick={() => app.navigate('pods')}
 		/>
 		<StatCard
 			label="Deploys healthy"
-			value={resources.listRefused('deployments')
+			value={uncounted('deployments')
 				? EMPTY
 				: `${summary.deployments.healthy}/${summary.deployments.total}`}
 			icon={Layers}
@@ -128,13 +156,15 @@
 		/>
 		<StatCard
 			label="Warnings"
-			value={resources.listRefused('events') ? EMPTY : warnings.length}
+			value={uncounted('events') ? EMPTY : warnings.length}
 			tone={warnings.length > 0 ? 'warn' : 'ok'}
 			icon={TriangleAlert}
 			target="Events"
 			onclick={() => app.navigate('events')}
 		/>
 	</div>
+
+	<NotShownLine said={leftOut} />
 
 	<!-- An explicit single column below xl: an implicit one would grow to its widest line. -->
 	<div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
@@ -167,7 +197,9 @@
 				</Button>
 			</div>
 			{#if resources.listRefused('events')}
-				<p class="type-body-sm text-text-muted">{forbiddenTitle('events', app.namespace)}</p>
+				<p class="type-body-sm text-text-muted">{forbiddenTitle('events', app.namespaces)}</p>
+			{:else if uncounted('events')}
+				<p class="type-body-sm text-text-muted">Could not load events.</p>
 			{:else if warnings.length === 0}
 				<p class="type-body-sm text-text-muted">No warning events.</p>
 			{:else}
@@ -199,10 +231,10 @@
 			icon={Box}
 			forbidden={resources.listRefused('pods')}
 			rows={[
-				{ label: 'Total', value: summary.pods.total },
-				{ label: 'Running', value: summary.pods.running, tone: 'ok' },
-				{ label: 'Pending', value: summary.pods.pending, tone: 'warn' },
-				{ label: 'Failed', value: summary.pods.failed, tone: 'err' }
+				{ label: 'Total', value: counted('pods', summary.pods.total) },
+				{ label: 'Running', value: counted('pods', summary.pods.running), tone: 'ok' },
+				{ label: 'Pending', value: counted('pods', summary.pods.pending), tone: 'warn' },
+				{ label: 'Failed', value: counted('pods', summary.pods.failed), tone: 'err' }
 			]}
 		/>
 		<ResourceSummaryCard
@@ -212,9 +244,9 @@
 				? NEEDS_NAMESPACE_LIST
 				: resources.listRefused('deployments')}
 			rows={[
-				{ label: 'Total', value: summary.deployments.total },
-				{ label: 'Healthy', value: summary.deployments.healthy, tone: 'ok' },
-				{ label: 'Degraded', value: summary.deployments.degraded, tone: 'warn' }
+				{ label: 'Total', value: counted('deployments', summary.deployments.total) },
+				{ label: 'Healthy', value: counted('deployments', summary.deployments.healthy), tone: 'ok' },
+				{ label: 'Degraded', value: counted('deployments', summary.deployments.degraded), tone: 'warn' }
 			]}
 		/>
 		<ResourceSummaryCard

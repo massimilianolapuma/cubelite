@@ -12,9 +12,9 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   getDynamicResourceYaml: vi.fn(async () => "kind: DaemonSet\n"),
   prometheusMetrics: vi.fn(() => new Promise(() => {})),
   prometheusSparklines: vi.fn(() => new Promise(() => {})),
-  listPods: vi.fn(async () => []),
-  listDeployments: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listPods: vi.fn(async () => ({ items: [], failed: [] })),
+  listDeployments: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
   resourceFacts: vi.fn(() => new Promise(() => {})),
 }));
@@ -95,7 +95,7 @@ async function scrolledThen(change: () => Promise<unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  app.namespace = null;
+  app.namespaces = null;
   app.kubeconfigPath = "";
   app.activeCluster = null;
   resources.clear();

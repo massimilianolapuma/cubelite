@@ -515,16 +515,16 @@ impl PromConnection {
         })
     }
 
-    /// Last hour of CPU and memory per pod of `namespace` (every namespace
-    /// with `None`), keyed `namespace/pod`.
+    /// Last hour of CPU and memory per pod of the namespaces of `scope`, keyed
+    /// `namespace/pod`.
     pub async fn sparklines(
         &self,
         endpoint: &PromEndpoint,
-        namespace: Option<&str>,
+        scope: &crate::NamespaceScope,
     ) -> Result<Sparklines, PromError> {
         let end = now_secs() / SPARKLINE_STEP * SPARKLINE_STEP;
         let start = end.saturating_sub(SPARKLINE_RANGE);
-        let (cpu, memory) = sparkline_queries(namespace, endpoint.cluster.as_deref());
+        let (cpu, memory) = sparkline_queries(scope, endpoint.cluster.as_deref());
         let (cpu, memory) = futures::join!(
             self.query_range(&cpu, start, end, SPARKLINE_STEP),
             self.query_range(&memory, start, end, SPARKLINE_STEP)

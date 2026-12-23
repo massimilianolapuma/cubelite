@@ -7,17 +7,17 @@ vi.mock("#lib/tauri.ts", () => ({
   evaluateResources: vi.fn(),
   applyResources: vi.fn(),
   clearResourcesOverride: vi.fn(async () => undefined),
-  listPods: vi.fn(async () => []),
+  listPods: vi.fn(async () => ({ items: [], failed: [] })),
   listNamespaces: vi.fn(async () => [{ name: "default", phase: "Active" }]),
-  listDeployments: vi.fn(async () => []),
-  listEvents: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listDeployments: vi.fn(async () => ({ items: [], failed: [] })),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
-  listServices: vi.fn(async () => []),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
-  listHelmReleases: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
 }));
@@ -221,7 +221,7 @@ beforeEach(() => {
   toasts.items = [];
   app.kubeconfigPath = "/home/u/.kube/config";
   app.activeCluster = "prod-aks";
-  app.namespace = "default";
+  app.namespaces = ["default"];
   app.view = "deployments";
   vi.mocked(resourceFacts).mockImplementation(async () => facts());
   // As the core: a change for each container the proposal lists.

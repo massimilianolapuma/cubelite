@@ -16,6 +16,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { SvelteSet } from "svelte/reactivity";
 import { stopLogs, streamLogs, type LogLine, type PodRef } from "#lib/tauri.ts";
 import { errorMessage } from "#lib/errors.ts";
+import { includes } from "#lib/namespace-scope.ts";
 import type { HistoryMapping, LogScope } from "#lib/log-scope.ts";
 import { app } from "./app.svelte";
 import { persisted } from "./settings.svelte";
@@ -49,13 +50,12 @@ class LogsStore {
   /**
    * Workload the view is narrowed to (#529); null shows every pod in scope.
    * A scope belongs to the cluster it was picked on, and to its namespace:
-   * it reads as null once either no longer matches.
+   * it reads as null once the cluster is another or that namespace is not selected.
    */
   get scope(): LogScope | null {
     const picked = this.#scope;
     if (!picked) return null;
-    const ns = app.namespace;
-    return picked.cluster === app.activeCluster && (ns === null || ns === picked.scope.namespace)
+    return picked.cluster === app.activeCluster && includes(app.namespaces, picked.scope.namespace)
       ? picked.scope
       : null;
   }

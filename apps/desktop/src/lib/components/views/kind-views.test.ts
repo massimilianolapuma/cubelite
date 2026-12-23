@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
+import { tick } from "svelte";
 import { render, screen, fireEvent, within } from "@testing-library/svelte";
 
 vi.mock("#lib/tauri.ts", () => ({
@@ -11,19 +12,19 @@ vi.mock("#lib/tauri.ts", () => ({
   deletePod: vi.fn(async () => undefined),
   restartDeployment: vi.fn(async () => undefined),
   scaleDeployment: vi.fn(async () => undefined),
-  listEvents: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listEvents: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   clusterCapacity: vi.fn(async () => []),
-  listServices: vi.fn(async () => []),
-  listIngresses: vi.fn(async () => []),
-  listConfigMaps: vi.fn(async () => []),
-  listSecrets: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listIngresses: vi.fn(async () => ({ items: [], failed: [] })),
+  listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
+  listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
   revealSecretValue: vi.fn(),
-  listHelmReleases: vi.fn(async () => []),
-  listJobs: vi.fn(async () => []),
-  listCronJobs: vi.fn(async () => []),
-  listStatefulSets: vi.fn(async () => []),
-  listPvcs: vi.fn(async () => []),
+  listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
+  listJobs: vi.fn(async () => ({ items: [], failed: [] })),
+  listCronJobs: vi.fn(async () => ({ items: [], failed: [] })),
+  listStatefulSets: vi.fn(async () => ({ items: [], failed: [] })),
+  listPvcs: vi.fn(async () => ({ items: [], failed: [] })),
   listNodes: vi.fn(async () => []),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
@@ -43,12 +44,13 @@ import { app } from "#lib/stores/app.svelte.ts";
 import { lists } from "#lib/stores/lists.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
 import * as tauri from "#lib/tauri.ts";
+import { scoped } from "#lib/stores/scoped-mock.ts";
 
 beforeEach(() => {
   app.view = "services";
   app.activeCluster = "prod";
   app.kubeconfigPath = "/home/u/.kube/config";
-  app.namespace = null;
+  app.namespaces = null;
   resources.clear();
   lists.resetSession();
   lists.groupByNamespace = false;
@@ -58,7 +60,9 @@ type Lister = "listServices" | "listIngresses" | "listConfigMaps" | "listSecrets
 
 /** The cluster answers `rows` for the next load of a kind. */
 function serve(lister: Lister, rows: unknown[]) {
-  vi.mocked(tauri[lister] as (...args: never[]) => Promise<unknown[]>).mockResolvedValueOnce(rows);
+  vi.mocked(tauri[lister] as (...args: never[]) => Promise<unknown>).mockResolvedValueOnce(
+    lister === "listNodes" ? rows : scoped(rows),
+  );
 }
 
 /** Renders a kind's view over `rows` and waits for its list. */
@@ -104,20 +108,33 @@ describe("ServicesView", () => {
   });
 
   it("shows placeholder rows while loading, never the empty message (#606)", async () => {
-    let answer: (rows: unknown[]) => void = () => {};
+    let answer: (list: unknown) => void = () => {};
     vi.mocked(tauri.listServices).mockReturnValueOnce(new Promise((resolve) => (answer = resolve as never)));
     render(ServicesView);
     expect(screen.getByRole("status", { name: "Loading services" })).toBeInTheDocument();
     expect(screen.queryByText(/^No services/)).not.toBeInTheDocument();
-    answer([]);
+    answer(scoped([]));
     expect(await screen.findByRole("heading", { name: "No services in any namespace" })).toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "Loading services" })).not.toBeInTheDocument();
   });
 
   it("names the namespace in the empty state", async () => {
-    app.namespace = "payments";
+    app.namespaces = ["payments"];
     render(ServicesView);
     expect(await screen.findByRole("heading", { name: "No services in payments" })).toBeInTheDocument();
+  });
+
+  it("loads once per selection: the same namespace chosen again does not reload (#704)", async () => {
+    vi.mocked(tauri.listServices).mockClear();
+    app.namespaces = ["payments"];
+    render(ServicesView);
+    await screen.findByRole("heading", { name: "No services in payments" });
+    app.namespaces = ["payments"];
+    await tick();
+    expect(tauri.listServices).toHaveBeenCalledTimes(1);
+    app.namespaces = ["billing"];
+    await screen.findByRole("heading", { name: "No services in billing" });
+    expect(tauri.listServices).toHaveBeenCalledTimes(2);
   });
 
   it("shows the load error and retries (#606)", async () => {
@@ -136,7 +153,7 @@ describe("ServicesView", () => {
   });
 
   it("says so when RBAC forbids the list", async () => {
-    app.namespace = "payments";
+    app.namespaces = ["payments"];
     vi.mocked(tauri.listServices).mockRejectedValueOnce(new Error('services is forbidden: User "dev" cannot list'));
     render(ServicesView);
     expect(await screen.findByText("You are not allowed to list services in payments.")).toBeInTheDocument();
@@ -319,7 +336,7 @@ describe("workload views", () => {
   });
 
   it("NodesView says this cluster, whatever namespace is selected", async () => {
-    app.namespace = "payments";
+    app.namespaces = ["payments"];
     render(NodesView);
     expect(await screen.findByRole("heading", { name: "No nodes in this cluster" })).toBeInTheDocument();
   });

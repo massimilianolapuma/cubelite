@@ -3,8 +3,8 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 
 vi.mock("#lib/tauri.ts", () => ({
-  listServices: vi.fn(async () => []),
-  listPodMetrics: vi.fn(async () => []),
+  listServices: vi.fn(async () => ({ items: [], failed: [] })),
+  listPodMetrics: vi.fn(async () => ({ items: [], failed: [] })),
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
 }));
@@ -19,6 +19,7 @@ import { app } from "#lib/stores/app.svelte.ts";
 import { lists } from "#lib/stores/lists.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
 import { listServices, type PodInfo, type ServiceInfo } from "#lib/tauri.ts";
+import { scoped } from "#lib/stores/scoped-mock.ts";
 
 function pod(name: string, namespace: string, overrides: Partial<PodInfo> = {}): PodInfo {
   return {
@@ -61,7 +62,7 @@ const rowNames = () =>
     .filter((t) => /-0$/.test(t));
 
 beforeEach(() => {
-  app.namespace = null;
+  app.namespaces = null;
   app.activeCluster = "prod";
   // No kubeconfig: the views' loaders return early and keep the rows set here.
   app.kubeconfigPath = "";
@@ -102,10 +103,17 @@ describe("PodTable grouped by namespace (#547)", () => {
 
   it("stays flat with a single namespace selected", () => {
     lists.groupByNamespace = true;
-    app.namespace = "team-a";
+    app.namespaces = ["team-a"];
     render(PodTable, { props: { pods: pods.filter((p) => p.namespace === "team-a") } });
     expect(groupHeaders()).toEqual([]);
     expect(screen.getByRole("button", { name: "Sort by Namespace" })).toBeInTheDocument();
+  });
+
+  it("groups the namespaces of a set (#704)", () => {
+    lists.groupByNamespace = true;
+    app.namespaces = ["team-a", "team-b"];
+    render(PodTable, { props: { pods: pods.filter((p) => p.namespace !== "kube-system") } });
+    expect(groupHeaders()).toEqual(["team-a", "team-b"]);
   });
 
   it("a header click collapses its group, Option-click collapses and expands all", async () => {
@@ -162,7 +170,7 @@ describe("ServicesView grouped by namespace (#547)", () => {
     app.kubeconfigPath = "/home/u/.kube/config";
     app.activeCluster = "prod";
     resources.clear();
-    vi.mocked(listServices).mockResolvedValue([service("web-0", "team-a"), service("db-0", "team-b"), service("api-0", "team-a")]);
+    vi.mocked(listServices).mockResolvedValue(scoped([service("web-0", "team-a"), service("db-0", "team-b"), service("api-0", "team-a")]));
   });
 
   /** Renders the view and waits for its rows: the list loads through the store. */
@@ -193,7 +201,7 @@ describe("ServicesView grouped by namespace (#547)", () => {
   });
 
   it("hides the toggle with a single namespace selected", () => {
-    app.namespace = "team-a";
+    app.namespaces = ["team-a"];
     render(ServicesView);
     expect(screen.queryByRole("button", { name: "Group by namespace" })).toBeNull();
   });

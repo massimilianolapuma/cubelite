@@ -6,7 +6,7 @@
 	import { resources } from '#lib/stores/resources.svelte.ts';
 
 	$effect(() => {
-		void [app.namespace, app.activeCluster];
+		void [app.namespaceKey, app.activeCluster];
 		void resources.loadKind('jobs');
 	});
 </script>
@@ -19,7 +19,8 @@
 	tracks={['2.4fr', '1fr', '0.9fr', '0.6fr', '0.6fr', '0.55fr']}
 	accessors={{ name: (x) => x.name, namespace: (x) => x.namespace, created: (x) => x.creation_timestamp }}
 	loaded={resources.kindLoaded('jobs')}
-	error={resources.kindError('jobs')}
+	error={resources.kindFailure('jobs')}
+	missing={resources.kindMissing('jobs')}
 	busy={resources.extraLoading}
 	onRetry={() => void resources.loadKind('jobs')}
 >

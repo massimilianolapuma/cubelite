@@ -155,6 +155,27 @@ async function envDialog(page: Page) {
   return { dialog, warning: dialog.locator("[data-env-warning]") };
 }
 
+/**
+ * Deployments with a namespace refused and one that failed (#704 §8), so the
+ * line has its glyph, "N more", its Retry and, opened, the names.
+ */
+async function notShownLine(page: Page, theme: Theme) {
+  const names = ["default", "a", "b", "c", "d", "lost"];
+  await boot(page, theme, [], {
+    namespaces: names.map((name) => ({ name, phase: "Active" })),
+    rbac: { "prod-aks": { allowed: ["default", "lost"], namespaces: true, allPods: true } },
+    failing: { "prod-aks": { lost: "connection reset" } },
+  });
+  await page.getByRole("complementary").getByText("Deployments", { exact: true }).first().click();
+  const line = page.getByTestId("not-shown");
+  await expect(line).toContainText("You are not allowed to list them.");
+  const more = line.getByRole("button", { name: "1 more namespace" });
+  await more.click();
+  const names4 = page.getByRole("region", { name: "Namespaces left out" });
+  await expect(names4).toBeVisible();
+  return { line, more, retry: line.getByRole("button", { name: "Retry" }), names: names4 };
+}
+
 /** The first background of `el` or an ancestor that is not transparent. */
 const ground = (el: Locator) =>
   el.evaluate((n) => {
@@ -278,6 +299,21 @@ test.describe("more contrast (prefers-contrast: more)", () => {
         style: "solid",
         width: "1px",
         color: await resolvedIn(block, "var(--color-outline-strong)"),
+      });
+    });
+  }
+
+  for (const theme of THEMES) {
+    test(`${theme}: the "Not shown" line reads as muted text, and its names get the card edge (#704)`, async ({ page }) => {
+      await page.emulateMedia({ contrast: "more" });
+      const { line, names } = await notShownLine(page, theme);
+      expect(await line.locator("p").first().evaluate((el) => getComputedStyle(el).color)).toBe(
+        await resolvedIn(line, "var(--color-text-muted)"),
+      );
+      expect(await edge(names)).toEqual({
+        style: "solid",
+        width: "1px",
+        color: await resolvedIn(names, "var(--color-outline-strong)"),
       });
     });
   }
@@ -607,6 +643,28 @@ test.describe("forced colours (forced-colors: active)", () => {
       const value = block.locator('[data-key-row="application.yaml"] [data-key-shown]');
       expect(await fg(value)).toBe(canvasText);
       expect(await fg(block.locator('[data-key-row="logo.png"]').getByText("binary"))).toBe(canvasText);
+    });
+
+    test(`${theme} app on a ${scheme} system palette: the "Not shown" line keeps its glyph, words and controls (#704)`, async ({
+      page,
+    }) => {
+      await needsForcedColours(page);
+      await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
+      const { line, more, retry, names } = await notShownLine(page, theme);
+      const canvasText = await sys(page, "CanvasText");
+      expect(await fg(line.locator("p").first())).toBe(canvasText);
+      const glyph = line.locator('[data-glyph="warn"]').first();
+      await expect(glyph).toBeVisible();
+      expect(await glyph.evaluate((n) => getComputedStyle(n).fill)).toBe(canvasText);
+      await page.mouse.move(0, 0);
+      for (const [name, button] of [
+        ["more", more],
+        ["Retry", retry],
+      ] as const) {
+        await button.evaluate((n) => (n as HTMLElement).blur());
+        expect([canvasText, await sys(page, "ButtonText")], `${name} has a system-colour edge`).toContain(await systemEdge(button));
+      }
+      expect((await edge(names)).style).toBe("solid");
     });
 
     test(`${theme} app on a ${scheme} system palette: the .env warning keeps its edge, glyph and words (#661)`, async ({

@@ -4,13 +4,11 @@
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import NamespaceTypedMenu from './NamespaceTypedMenu.svelte';
+	import { ALL_NAMESPACES_KEY, describe, type NamespaceSelection } from '#lib/namespace-scope.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { namespaceAccess } from '#lib/stores/namespace-access.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 	import { MENU_CONTENT, MENU_ITEM } from '#lib/ui-classes.ts';
-
-	/** Radio value for "all namespaces"; `*` can never be a namespace name. */
-	const ALL = '*';
 
 	const podCounts = $derived(resources.podCountsByNamespace);
 	const allRefused = $derived(app.activeCluster !== null && namespaceAccess.allRefused(app.activeCluster));
@@ -37,8 +35,8 @@
 		else if (app.connecting !== null || cluster !== openedOn) app.namespaceMenuOpen = false;
 	});
 
-	async function select(ns: string | null) {
-		app.selectNamespace(ns);
+	async function select(namespaces: NamespaceSelection) {
+		if (!app.selectNamespaces(namespaces)) return;
 		resources.dismissFallbackToast();
 		await resources.load();
 		await resources.startWatching();
@@ -72,7 +70,7 @@
 	<span class="type-body-sm shrink-0 text-text-subtle @max-[44rem]:sr-only group-data-[drop-label]/ns:sr-only"
 		>Namespace</span
 	>
-	<span bind:this={valueEl} class="type-data truncate text-text">{app.namespace ?? 'all'}</span>
+	<span bind:this={valueEl} class="type-data truncate text-text">{describe(app.namespaces).short}</span>
 	<ChevronDown class="h-3.5 w-3.5 shrink-0 text-text-subtle" aria-hidden="true" />
 {/snippet}
 
@@ -81,7 +79,7 @@
 		<Popover.Trigger class={TRIGGER} data-namespace-chip>
 			{@render chip()}
 		</Popover.Trigger>
-		<NamespaceTypedMenu onSelect={(ns) => void select(ns)} />
+		<NamespaceTypedMenu onSelect={(ns) => void select(ns === null ? null : [ns])} />
 	</Popover.Root>
 {:else}
 	<DropdownMenu.Root bind:open={app.namespaceMenuOpen}>
@@ -97,16 +95,17 @@
 				class="{MENU_CONTENT} max-h-80 min-w-60 overflow-y-auto"
 				data-namespace-menu
 			>
+				<!-- A row's value is the key of the selection it makes. -->
 				<DropdownMenu.RadioGroup
-					value={app.namespace ?? ALL}
-					onValueChange={(value) => void select(value === ALL ? null : value)}
+					value={app.namespaceKey}
+					onValueChange={(value) => void select(value === ALL_NAMESPACES_KEY ? null : [value])}
 				>
-					<DropdownMenu.RadioItem value={ALL} class={MENU_ITEM}>
+					<DropdownMenu.RadioItem value={ALL_NAMESPACES_KEY} class={MENU_ITEM}>
 						{#snippet children({ checked })}
 							<span class="flex-1 {checked ? 'font-semibold text-text' : ''}">all namespaces</span>
 							{#if allRefused}
 								<span class="type-body-sm text-text-subtle">not allowed</span>
-							{:else if checked}
+							{:else if checked && !resources.listUncounted('pods')}
 								<span class="type-data-sm text-text-subtle">{resources.pods.length}</span>
 							{/if}
 							<Check class="h-4 w-4 shrink-0 text-primary {checked ? '' : 'invisible'}" aria-hidden="true" />

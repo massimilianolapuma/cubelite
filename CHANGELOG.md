@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The deployments of all namespaces come in one request instead of one per namespace, so they are there sooner on a cluster with many namespaces (#704). When the cluster refuses that request, the namespaces are asked one by one, as before.
 
 ### Fixed
+
+- The Deployments list and the Overview name the namespaces they leave out (#704). With all namespaces shown, the deployments of a namespace you may not list, or that did not answer, were missing without a word. A line above the list now says which namespaces are not shown and why, with a Retry when asking again can help; of many it names three and opens the others on a click or from the keyboard. The deployments of all namespaces no longer need the namespace list when the cluster lets you list them. A list that could not be loaded at all has no figure in the sidebar, on the Overview, on All Clusters and in the namespace menu, where it counted as zero; the Overview says which lists are not loaded, or not up to date.
 
 - A user allowed to list only some namespaces can use the cluster (#764). A cluster that refused the list of all pods, or the list of namespaces, was shown as "Cluster unreachable", with no way past it. A refusal now counts as an answer: only a cluster that does not answer, or does not accept your credentials, is unreachable. If you may not list pods in every namespace, the cluster opens on the namespace its context has in the kubeconfig, and says so; choosing "all namespaces" afterwards is respected. If you may not list namespaces, the namespace menu has a field to type one in, with the context's own always offered. A list you may not see says so, with a button to choose a namespace; so do the deployments of all namespaces, which need the list of namespaces. The sidebar and the Overview no longer count such a list as zero. A live update stream the cluster refuses is tried again after a pause that grows from about a second to at most a minute, instead of without pause.
 - The All Clusters button of the rail, while its dashboard is on screen, and the profile whose pins Preferences → Profiles shows carry the short bar in the cluster's colour that marks where you are elsewhere (#769). A pale fill alone, 1.3:1 to 2.1:1 against what is around it, used to say it. In a contrast theme the All Clusters button is now highlighted as well: nothing showed there that it was the current page.
