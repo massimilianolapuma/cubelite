@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::future::Future;
 
-use futures::StreamExt;
+use futures::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::dynamic::{ResourceRef, TableColumn, TableRow};
@@ -106,6 +106,11 @@ pub struct ScopedTable {
 
 /// Asks each of `names`, [`IN_FLIGHT`] at a time: the answers and the
 /// failures, both in the order of `names`.
+///
+/// Until the API server has answered one of them, with anything (a refusal is
+/// an answer), only the first [`IN_FLIGHT`] are asked. If all of those fail to
+/// reach it, the others are not asked and fail with the first one's error: a
+/// cluster that is not there costs one connect timeout, not one per round.
 async fn ask_each<'a, R, Fut>(
     names: &'a [String],
     ask: impl Fn(Option<&'a str>) -> Fut,
@@ -113,24 +118,29 @@ async fn ask_each<'a, R, Fut>(
 where
     Fut: Future<Output = Result<R, KubeconfigError>>,
 {
-    let calls: Vec<_> = names
-        .iter()
-        .enumerate()
-        .map(|(place, name)| {
-            let call = ask(Some(name));
-            async move { (place, name, call.await) }
-        })
-        .collect();
+    let call = |(place, name): (usize, &'a String)| {
+        let call = ask(Some(name));
+        async move { (place, name, call.await) }
+    };
+    let (first, rest) = names.split_at(names.len().min(IN_FLIGHT));
+    let mut rest = (first.len()..).zip(rest);
     // Unordered, so that a namespace slow to answer holds one place and not
     // the ones after it.
-    let mut settled: Vec<_> = futures::stream::iter(calls)
-        .buffer_unordered(IN_FLIGHT)
-        .collect()
-        .await;
+    let mut running: FuturesUnordered<_> = first.iter().enumerate().map(call).collect();
+    let mut answered = false;
+    let mut settled = Vec::with_capacity(names.len());
+    while let Some((place, name, result)) = running.next().await {
+        answered |= matches!(result, Ok(_) | Err(KubeconfigError::Api { .. }));
+        settled.push((place, name, result));
+        if answered {
+            let room = IN_FLIGHT.saturating_sub(running.len());
+            running.extend(rest.by_ref().take(room).map(call));
+        }
+    }
     settled.sort_by_key(|(place, ..)| *place);
 
     let mut answers = Vec::new();
-    let mut failed = Vec::new();
+    let mut failed: Vec<NamespaceFailure> = Vec::new();
     for (_, name, result) in settled {
         match result {
             Ok(answer) => answers.push(answer),
@@ -140,6 +150,15 @@ where
                 message: error.to_string(),
             }),
         }
+    }
+    // Some are left only when nothing answered.
+    let lost = failed.first().map(|f| f.message.clone());
+    if let Some(message) = lost {
+        failed.extend(rest.map(|(_, name)| NamespaceFailure {
+            namespace: name.clone(),
+            message: message.clone(),
+            forbidden: false,
+        }));
     }
     (answers, failed)
 }
@@ -331,7 +350,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::test_support::{mock_client, mock_client_or_hang, requests};
+    use crate::test_support::{mock_client, mock_client_or_hang, mock_transport, requests, Reply};
 
     fn only(names: &[&str]) -> NamespaceScope {
         NamespaceScope::new(Some(names.iter().map(|n| n.to_string()).collect())).expect("scope")
@@ -594,6 +613,87 @@ mod tests {
         assert_eq!(answers, ["a", "c"]);
         let failed: Vec<_> = failed.into_iter().map(|f| f.namespace).collect();
         assert_eq!(failed, ["b", "d"]);
+    }
+
+    // --- A cluster that cannot be reached ---
+
+    /// `list_pods_in` over `n` namespaces of a server that does with each
+    /// what `reply` says: the answer, and the namespaces asked, in order.
+    async fn pods_of(
+        n: usize,
+        reply: impl Fn(&str) -> Reply + Send + 'static,
+    ) -> (ScopedList<PodInfo>, Vec<String>) {
+        let names: Vec<String> = (0..n).map(|i| format!("ns-{i}")).collect();
+        let (client, server) =
+            mock_transport(move |_, uri| reply(namespace(uri).expect("a namespace")));
+        let scope = NamespaceScope::new(Some(names)).expect("scope");
+        let list = client.list_pods_in(&scope).await.expect("an answer");
+        let asked = requests(client, server).await;
+        let asked = asked
+            .iter()
+            .filter_map(|s| namespace(&s.uri).map(str::to_string));
+        (list, asked.collect())
+    }
+
+    /// Each answer costs a connect timeout there: only the first six are asked.
+    #[tokio::test]
+    async fn a_cluster_that_is_not_there_is_asked_for_six_namespaces_and_no_more() {
+        for n in [1, 5, 6, 7, 20] {
+            let (list, asked) = pods_of(n, |_| Reply::Lost("connection refused")).await;
+            assert_eq!(asked.len(), n.min(IN_FLIGHT), "{n} namespaces");
+            assert!(list.items.is_empty());
+            // Those not asked fail as the others did.
+            let names: Vec<_> = list.failed.iter().map(|f| f.namespace.clone()).collect();
+            let all: Vec<_> = (0..n).map(|i| format!("ns-{i}")).collect();
+            assert_eq!(names, all, "all of them, in the order of the set");
+            for f in &list.failed {
+                assert!(f.message.contains("connection refused"), "{}", f.message);
+                assert_eq!(f.message, list.failed[0].message);
+                assert!(!f.forbidden);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_answer_of_the_server_of_any_kind_and_all_namespaces_are_asked() {
+        for answer in [200, 403, 500] {
+            let (list, asked) = pods_of(20, move |ns| match ns {
+                "ns-3" if answer == 200 => {
+                    let (status, body) = listed(json!([object(ns)]));
+                    Reply::Answer(status, body)
+                }
+                "ns-3" => {
+                    let (status, body) = status(answer, "no");
+                    Reply::Answer(status, body)
+                }
+                _ => Reply::Lost("connection reset"),
+            })
+            .await;
+            assert_eq!(asked.len(), 20, "{answer}");
+            assert_eq!(
+                list.items.len() + list.failed.len(),
+                20,
+                "{answer}: each once"
+            );
+            let forbidden = list.failed.iter().filter(|f| f.forbidden);
+            assert_eq!(forbidden.count(), usize::from(answer == 403));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connection_lost_among_answers_is_only_that_namespaces_failure() {
+        let (list, asked) = pods_of(20, |ns| {
+            if ns == "ns-0" {
+                return Reply::Lost("connection reset");
+            }
+            let (status, body) = listed(json!([object(ns)]));
+            Reply::Answer(status, body)
+        })
+        .await;
+        assert_eq!(asked.len(), 20);
+        assert_eq!(list.items.len(), 19);
+        assert_eq!(list.failed.len(), 1);
+        assert_eq!(list.failed[0].namespace, "ns-0");
     }
 
     // --- list_table_in ---
