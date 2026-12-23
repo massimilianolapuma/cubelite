@@ -35,6 +35,7 @@
 //! ```
 
 pub mod client;
+mod cluster_identity;
 pub mod configmaps;
 pub mod context;
 pub mod dynamic;
@@ -64,7 +65,8 @@ pub mod watcher;
 mod test_support;
 
 // Re-export the most commonly used items at the crate root.
-pub use client::{ClusterIdentity, KubeClient};
+pub use client::KubeClient;
+pub use cluster_identity::{ClusterIdentity, IdentityError};
 pub use configmaps::{ConfigMapRead, ConfigMapValue};
 pub use dynamic::{ResourceKindInfo, ResourceRef, ResourceTable, TableColumn, TableRow};
 pub use error::{ContextError, KubeconfigError};

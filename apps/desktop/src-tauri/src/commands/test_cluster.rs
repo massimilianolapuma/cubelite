@@ -44,8 +44,12 @@ CjnUjabmjgRKcgIhALdZ06Hhf3NOlS1IOdiv5qwnS64RSrHDbThDzwsDA5C5
 /// An API server with one service, `logging/web` on port 80, and its ready
 /// pod. Every service proxy request is answered as an old Prometheus would.
 /// It runs until its test ends.
+///
+/// It speaks plain http, so it is not verified: it is told by the UID of its
+/// `kube-system` namespace (its URL, unless the test sets one).
 pub(crate) struct ApiServer {
     pub url: String,
+    uid: Arc<Mutex<Option<String>>>,
     requests: Arc<Mutex<Vec<String>>>,
 }
 
@@ -55,6 +59,8 @@ impl ApiServer {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
+        let uid = Arc::new(Mutex::new(Some(url.clone())));
+        let served = uid.clone();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let mut head = Vec::new();
@@ -69,7 +75,8 @@ impl ApiServer {
                 let line = head.lines().next().unwrap_or_default().to_string();
                 let path = line.split(' ').nth(1).unwrap_or_default().to_string();
                 log.lock().expect("log").push(path.clone());
-                let (status, body) = answer(&path);
+                let uid = served.lock().expect("uid").clone();
+                let (status, body) = answer(&path, uid);
                 let body = body.to_string();
                 let reply = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
@@ -79,7 +86,12 @@ impl ApiServer {
                 let _ = socket.write_all(reply.as_bytes()).await;
             }
         });
-        Self { url, requests }
+        Self { url, uid, requests }
+    }
+
+    /// Another cluster takes the address; `None` refuses to tell (a 403).
+    pub(crate) fn set_uid(&self, uid: Option<&str>) {
+        *self.uid.lock().expect("uid") = uid.map(str::to_string);
     }
 
     /// The paths asked since the last call.
@@ -88,7 +100,7 @@ impl ApiServer {
     }
 }
 
-fn answer(path: &str) -> (u16, serde_json::Value) {
+fn answer(path: &str, uid: Option<String>) -> (u16, serde_json::Value) {
     let pod = json!({
         "apiVersion": "v1", "kind": "Pod",
         "metadata": { "name": "web-0", "namespace": "logging" },
@@ -102,7 +114,23 @@ fn answer(path: &str) -> (u16, serde_json::Value) {
             json!({ "status": "success", "data": { "resultType": "vector", "result": [] } }),
         );
     }
+    let refusal = |code: u16, reason: &str| {
+        let message = format!("{path} {reason}");
+        (
+            code,
+            json!({ "apiVersion": "v1", "kind": "Status", "status": "Failure", "code": code,
+                    "reason": reason, "message": message }),
+        )
+    };
     match path {
+        "/api/v1/namespaces/kube-system" => match uid {
+            Some(uid) => (
+                200,
+                json!({ "apiVersion": "v1", "kind": "Namespace",
+                        "metadata": { "name": "kube-system", "uid": uid } }),
+            ),
+            None => refusal(403, "Forbidden"),
+        },
         "/api/v1/namespaces/logging/services/web" => (
             200,
             json!({
@@ -116,11 +144,7 @@ fn answer(path: &str) -> (u16, serde_json::Value) {
             json!({ "apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": [pod] }),
         ),
         "/api/v1/namespaces/logging/pods/web-0" => (200, pod),
-        _ => (
-            404,
-            json!({ "apiVersion": "v1", "kind": "Status", "status": "Failure", "code": 404,
-                    "reason": "NotFound", "message": "not found" }),
-        ),
+        _ => refusal(404, "NotFound"),
     }
 }
 

@@ -15,7 +15,7 @@ use cubelite_core::prometheus::{
 use cubelite_core::NamespaceScope;
 use tauri::State;
 
-use super::cache::{through, ConnCache, ConnKey, ServiceForwards, Through};
+use super::cache::{through, through_client, ConnCache, ConnKey, ServiceForwards, Through};
 use super::elastic::kube;
 use super::vault::{self, blocking as keychain};
 use super::web_ui::{http_base, open_in_browser};
@@ -44,22 +44,6 @@ impl PrometheusState {
     }
 }
 
-impl vault::Auth for PromAuth {
-    fn is_secret(&self) -> bool {
-        !matches!(self, PromAuth::None | PromAuth::AzureCli)
-    }
-}
-
-/// What `endpoint` needs from the keychain. No cluster: Prometheus inside
-/// one takes no credentials (`transport::connect` refuses them).
-fn wanted<'a>(endpoint: &PromEndpoint, binding: &'a str) -> vault::Use<'a> {
-    vault::Use {
-        shared: endpoint.shared,
-        binding,
-        cluster: None,
-    }
-}
-
 fn binding(endpoint: &PromEndpoint) -> Result<String, String> {
     integration::check_shared(&endpoint.target, endpoint.shared)?;
     integration::binding(&endpoint.target, endpoint.skip_tls_verify)
@@ -69,12 +53,8 @@ fn binding(endpoint: &PromEndpoint) -> Result<String, String> {
 /// with `endpoint`. Azure CLI stores the choice only, never a secret.
 fn load_auth(context: &str, endpoint: &PromEndpoint) -> Result<PromAuth, String> {
     let binding = binding(endpoint)?;
-    vault::load(
-        KEYCHAIN_SERVICE,
-        context,
-        wanted(endpoint, &binding),
-        PromAuth::None,
-    )
+    let stored = vault::load(KEYCHAIN_SERVICE, context, endpoint.shared, &binding)?;
+    Ok(stored.map_or(PromAuth::None, |s| s.auth))
 }
 
 fn store_auth(context: &str, endpoint: &PromEndpoint, auth: &PromAuth) -> Result<(), String> {
@@ -82,6 +62,7 @@ fn store_auth(context: &str, endpoint: &PromEndpoint, auth: &PromAuth) -> Result
         PromAuth::None => None,
         _ => Some(vault::Stored {
             binding: binding(endpoint)?,
+            // Prometheus inside the cluster takes no credentials.
             cluster: None,
             auth: auth.clone(),
         }),
@@ -117,7 +98,7 @@ async fn open(
         PromTarget::InCluster { .. } => Some(kube(kubeconfig_path, context).await?),
         PromTarget::External { .. } => None,
     };
-    let through = kube.as_ref().map(|k| k.identity().clone());
+    let through = through_client(kube.as_ref()).await;
     let conn = transport::connect(kube.map(|k| k.client()), endpoint, auth)
         .await
         .map_err(text)?;
@@ -261,10 +242,11 @@ pub async fn prometheus_auth_method(
 ) -> Result<String, String> {
     let current = binding(&endpoint)?;
     let stored = keychain(move || {
-        vault::stored::<PromAuth>(KEYCHAIN_SERVICE, &context, wanted(&endpoint, &current))
+        vault::stored::<PromAuth>(KEYCHAIN_SERVICE, &context, endpoint.shared, &current)
     })
     .await?;
-    Ok(stored.unwrap_or(PromAuth::None).method().to_string())
+    let auth = stored.map_or(PromAuth::None, |s| s.auth);
+    Ok(auth.method().to_string())
 }
 
 /// Closes the cached connections of `context` (their port-forwards too)
@@ -398,6 +380,18 @@ mod tests {
         let other_server = conn().await.expect("connection");
         assert!(!std::sync::Arc::ptr_eq(&other_ca, &other_server));
         assert!(old.requests().is_empty() && !new.requests().is_empty());
+
+        // Another cluster at the same address, the file untouched.
+        new.set_uid(Some("another"));
+        let other_uid = conn().await.expect("connection");
+        assert!(!std::sync::Arc::ptr_eq(&other_server, &other_uid));
+        let same = conn().await.expect("connection");
+        assert!(std::sync::Arc::ptr_eq(&other_uid, &same));
+        // One that cannot be told is used, never reused.
+        new.set_uid(None);
+        let unknown = conn().await.expect("connection");
+        let again = conn().await.expect("connection");
+        assert!(!std::sync::Arc::ptr_eq(&unknown, &again));
 
         // An external endpoint does not depend on the kubeconfig.
         let external: PromEndpoint = serde_json::from_value(serde_json::json!({

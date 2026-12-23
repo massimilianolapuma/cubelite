@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use cubelite_core::integration::{self, ServiceRef, ServiceTunnel, Target, TunnelError};
-use cubelite_core::{ClusterIdentity, KubeClient};
+use cubelite_core::{ClusterIdentity, IdentityError, KubeClient};
 use tokio::sync::Mutex;
 
 use super::elastic::kube;
@@ -23,18 +23,50 @@ use super::elastic::kube;
 /// Cache key: the same context name can exist in two kubeconfig files.
 pub(crate) type ConnKey = (String, String);
 
-/// The cluster an endpoint is reached through: the context's for one inside
-/// the cluster, none for an external URL, which no kubeconfig changes.
-pub(crate) type Through = Option<ClusterIdentity>;
+/// What an endpoint is reached through.
+#[derive(Clone, Debug)]
+pub(crate) enum Through {
+    /// Nothing a kubeconfig changes: an external URL.
+    External,
+    /// This cluster.
+    Cluster(ClusterIdentity),
+    /// A cluster that cannot be told from another one: its API server is not
+    /// verified and does not give its UID.
+    Unknown,
+}
 
-/// The cluster `target` would be reached through now.
+impl Through {
+    /// Whether what was opened through `self` can be used through `now`.
+    fn reaches(&self, now: &Self) -> bool {
+        match (self, now) {
+            (Self::External, Self::External) => true,
+            (Self::Cluster(opened), Self::Cluster(now)) => opened == now,
+            _ => false,
+        }
+    }
+}
+
+/// What `target` would be reached through now. Only an API server that is
+/// not verified is asked anything.
 pub(crate) async fn through(key: &ConnKey, target: &Target) -> Result<Through, String> {
     match target {
-        Target::External { .. } => Ok(None),
-        Target::InCluster { .. } => KubeClient::identity_of(&key.0, Some(&key.1))
+        Target::External { .. } => Ok(Through::External),
+        Target::InCluster { .. } => match KubeClient::identity_of(&key.0, Some(&key.1)).await {
+            Ok(cluster) => Ok(Through::Cluster(cluster)),
+            Err(IdentityError::NoUid(_)) => Ok(Through::Unknown),
+            Err(IdentityError::Kubeconfig(e)) => Err(e.to_string()),
+        },
+    }
+}
+
+/// What a connection carried by `client` goes through; none is external.
+pub(crate) async fn through_client(client: Option<&KubeClient>) -> Through {
+    match client {
+        None => Through::External,
+        Some(client) => client
+            .identity()
             .await
-            .map(Some)
-            .map_err(|e| e.to_string()),
+            .map_or(Through::Unknown, Through::Cluster),
     }
 }
 
@@ -82,14 +114,23 @@ impl<E: Clone + PartialEq, C> ConnCache<E, C> {
         Fut: Future<Output = Result<(Through, C), String>>,
     {
         for _ in 0..2 {
-            let current = now().await?;
+            let is_cached = {
+                let map = self.map.lock().await;
+                map.get(key).is_some_and(|c| &c.endpoint == endpoint)
+            };
+            // Asked only when there is something to reuse.
+            let current = if is_cached { Some(now().await?) } else { None };
             let generation = {
                 let mut map = self.map.lock().await;
                 if let Some(cached) = map.get(key).filter(|c| &c.endpoint == endpoint) {
-                    if cached.through == current {
-                        return Ok(cached.conn.clone());
+                    match &current {
+                        Some(now) if cached.through.reaches(now) => return Ok(cached.conn.clone()),
+                        Some(_) => {
+                            map.remove(key);
+                        }
+                        // Opened by another call a moment ago: compared below.
+                        None => {}
                     }
-                    map.remove(key);
                 }
                 self.generation.load(Ordering::SeqCst)
             };
@@ -102,7 +143,9 @@ impl<E: Clone + PartialEq, C> ConnCache<E, C> {
             }
             // Another call may have connected meanwhile: keep the first one.
             return match map.get(key) {
-                Some(c) if &c.endpoint == endpoint && c.through == through => Ok(c.conn.clone()),
+                Some(c) if &c.endpoint == endpoint && c.through.reaches(&through) => {
+                    Ok(c.conn.clone())
+                }
                 _ => {
                     map.insert(
                         key.clone(),
@@ -152,7 +195,7 @@ type ForwardKey = (String, String, ServiceRef);
 /// window, reused while its pod is ready; stopped on drop.
 #[derive(Default)]
 pub(crate) struct ServiceForwards {
-    map: Mutex<HashMap<ForwardKey, (ClusterIdentity, ServiceTunnel)>>,
+    map: Mutex<HashMap<ForwardKey, (Through, ServiceTunnel)>>,
 }
 
 impl ServiceForwards {
@@ -168,11 +211,12 @@ impl ServiceForwards {
         integration::check_target(&service.target())?;
         let kube = kube(&kubeconfig_path, &context).await?;
         let client = kube.client();
+        let now = through_client(Some(&kube)).await;
         // Held while connecting: a double click or a second window waits for
         // the first forward instead of starting another one.
         let mut forwards = self.map.lock().await;
-        forwards.retain(|(path, name, _), (cluster, _)| {
-            (path, name) != (&kubeconfig_path, &context) || cluster == kube.identity()
+        forwards.retain(|(path, name, _), (opened, _)| {
+            (path, name) != (&kubeconfig_path, &context) || opened.reaches(&now)
         });
         let key = (kubeconfig_path, context, service.clone());
         if let Some((_, tunnel)) = forwards.get(&key) {
@@ -194,7 +238,7 @@ impl ServiceForwards {
             TunnelError::Config(t) | TunnelError::Connect(t) => t,
         })?;
         let port = tunnel.local_port;
-        forwards.insert(key, (kube.identity().clone(), tunnel));
+        forwards.insert(key, (now, tunnel));
         Ok(port)
     }
 
@@ -216,7 +260,7 @@ mod tests {
     }
 
     async fn external() -> Result<Through, String> {
-        Ok(None)
+        Ok(Through::External)
     }
 
     #[tokio::test]
@@ -231,8 +275,12 @@ mod tests {
             https: false,
         };
         let port = || forwards.port(file.path(), "forwards".into(), web.clone());
-        // What a reused forward asks: whether its pod is still ready.
-        let reused = ["/api/v1/namespaces/logging/pods/web-0"];
+        // What a reused forward asks: the cluster (the stub is not verified),
+        // and whether its pod is still ready.
+        let reused = [
+            "/api/v1/namespaces/kube-system",
+            "/api/v1/namespaces/logging/pods/web-0",
+        ];
 
         let first = port().await.expect("forward");
         old.requests();
@@ -251,6 +299,23 @@ mod tests {
         assert!(old.requests().is_empty());
         assert_ne!(new.requests(), reused, "the old forward was reused");
         assert_eq!(forwards.map.lock().await.len(), 1);
+
+        // Another cluster at the same address, the file untouched.
+        new.set_uid(Some("another"));
+        port().await.expect("forward");
+        assert_ne!(new.requests(), reused, "the old forward was reused");
+        port().await.expect("forward");
+        assert_eq!(new.requests(), reused);
+        // One that cannot be told: still opened, never reused.
+        new.set_uid(None);
+        port().await.expect("forward");
+        new.requests();
+        port().await.expect("forward");
+        assert_ne!(
+            new.requests(),
+            reused,
+            "a forward to an unknown cluster was reused"
+        );
     }
 
     #[tokio::test]
@@ -279,7 +344,7 @@ mod tests {
                                 started.notify_one();
                                 release.notified().await;
                             }
-                            Ok((None, n))
+                            Ok((Through::External, n))
                         }
                     })
                     .await
@@ -295,7 +360,7 @@ mod tests {
         );
         let cached = cache
             .get_or_connect(&key(), &"e".to_string(), external, || async {
-                Ok((None, 99))
+                Ok((Through::External, 99))
             })
             .await
             .expect("cached");
@@ -310,13 +375,13 @@ mod tests {
             .get_or_connect(&key(), &"e".to_string(), external, || async {
                 // A disconnect lands while connecting, every time.
                 cache.forget("prod").await;
-                Ok((None, 1))
+                Ok((Through::External, 1))
             })
             .await;
         assert!(conn.is_err());
         let fresh = cache
             .get_or_connect(&key(), &"e".to_string(), external, || async {
-                Ok((None, 2))
+                Ok((Through::External, 2))
             })
             .await
             .expect("connection");
