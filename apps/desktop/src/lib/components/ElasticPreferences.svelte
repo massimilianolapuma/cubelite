@@ -7,7 +7,7 @@
 	import FormActions from '#lib/components/integrations/FormActions.svelte';
 	import InClusterUi from '#lib/components/integrations/InClusterUi.svelte';
 	import TargetFields from '#lib/components/integrations/TargetFields.svelte';
-	import { DEFAULT_INDEX_PATTERN, clusterFieldHint, clusterFilterOf, newEndpoint } from '#lib/elastic.ts';
+	import { DEFAULT_INDEX_PATTERN, clusterFieldHint, clusterFilterOf, clusterFilterProblem, newEndpoint } from '#lib/elastic.ts';
 	import { DEFAULT_MODE_SEGMENTS } from '#lib/endpoint-scope.ts';
 	import { errorMessage } from '#lib/errors.ts';
 	import {
@@ -200,7 +200,13 @@
 	}
 
 	const kibanaError = $derived(form.mode === 'off' ? null : urlProblem(kibanaUrl));
-	const incomplete = $derived(form.incomplete || kibanaError !== null);
+	const filterError = $derived.by(() => {
+		if (view === 'inherited') {
+			return clusterFilterProblem(fallback?.preset ?? 'ecs', clusterField, clusterValue, fallback?.clusterFilter?.field);
+		}
+		return form.mode === 'off' ? null : clusterFilterProblem(preset, clusterField, clusterValue, null);
+	});
+	const incomplete = $derived(form.incomplete || kibanaError !== null || filterError !== null);
 	const usedBy = $derived(elastic.usersOfDefault(clusters.contexts.map((c) => c.name)));
 	const fieldHint = $derived(
 		view === 'inherited'
@@ -388,12 +394,12 @@
 			/>
 
 			{#if view === 'inherited'}
-				<ClusterFilterFields bind:field={clusterField} bind:value={clusterValue} {fieldHint} />
+				<ClusterFilterFields bind:field={clusterField} bind:value={clusterValue} {fieldHint} problem={filterError} />
 				<FormActions
 					active={true}
 					tls={false}
 					{busy}
-					incomplete={false}
+					incomplete={filterError !== null}
 					skipTlsVerify={false}
 					current={null}
 					{result}
@@ -426,7 +432,7 @@
 							<option value="fluent-bit" title="Fluent Bit, Fluentd: kubernetes.pod_name, log">Fluent Bit fields</option>
 						</select>
 					</div>
-					<ClusterFilterFields bind:field={clusterField} bind:value={clusterValue} {fieldHint} />
+					<ClusterFilterFields bind:field={clusterField} bind:value={clusterValue} {fieldHint} problem={filterError} />
 					<input class={INPUT_CLASS} aria-label="Kibana URL" placeholder="Kibana URL (optional), e.g. https://kibana.example.com" bind:value={kibanaUrl} />
 					{#if kibanaError}<p class="type-body-sm text-error">{kibanaError}</p>{/if}
 					{#if form.mode === 'in-cluster' && kibanaService}

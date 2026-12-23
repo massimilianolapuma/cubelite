@@ -12,7 +12,7 @@ use cubelite_core::elastic::{
     HistoryQuery, KibanaService,
 };
 
-use cubelite_core::elastic::cluster_filter::ClusterFilter;
+use cubelite_core::elastic::cluster_filter::{self, ClusterFilter};
 use cubelite_core::integration;
 use cubelite_core::prometheus::Workload;
 use cubelite_core::{ClusterIdentity, KubeClient};
@@ -244,8 +244,22 @@ pub async fn elastic_close_cursor(
     Ok(())
 }
 
+/// Refuses to keep what would never be sent (credentials for plain http to
+/// another host) or never searched (a cluster filter without its field).
+fn check_savable(endpoint: &EsEndpoint, auth: &EsAuth) -> Result<(), String> {
+    if *auth == EsAuth::None {
+        return Ok(());
+    }
+    cluster_filter::check(endpoint.cluster_filter.as_ref(), endpoint.preset)?;
+    if let EsTarget::External { url } = &endpoint.target {
+        transport::check_external_url(url, auth).map_err(text)?;
+    }
+    Ok(())
+}
+
 /// Saves `auth` for the key's context (see [`elastic_save_auth`]).
 async fn save_auth(key: &ConnKey, endpoint: EsEndpoint, auth: EsAuth) -> Result<(), String> {
+    check_savable(&endpoint, &auth)?;
     let cluster = match auth {
         // Removing them needs no cluster.
         EsAuth::None => None,
@@ -348,7 +362,8 @@ pub async fn kibana_port_forward(
     state.kibana.port(kubeconfig_path, context, service).await
 }
 
-/// Kibana Discover URL for a pod's logs.
+/// Kibana Discover URL for a pod's logs. Every link refuses a cluster filter
+/// it could not carry ([`cluster_filter::check`]).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn kibana_discover_url(
@@ -360,8 +375,9 @@ pub fn kibana_discover_url(
     from: String,
     to: String,
     cluster_filter: Option<ClusterFilter>,
-) -> String {
-    discover_url(
+) -> Result<String, String> {
+    cluster_filter::check(cluster_filter.as_ref(), preset)?;
+    Ok(discover_url(
         &kibana_url,
         preset,
         &namespace,
@@ -370,7 +386,7 @@ pub fn kibana_discover_url(
         &from,
         &to,
         cluster_filter.as_ref(),
-    )
+    ))
 }
 
 /// Opens Kibana Discover for a pod's logs in the default browser (the URL
@@ -388,6 +404,7 @@ pub fn open_kibana_discover(
     to: String,
     cluster_filter: Option<ClusterFilter>,
 ) -> Result<(), String> {
+    cluster_filter::check(cluster_filter.as_ref(), preset)?;
     let base = http_base(&kibana_url, "Kibana")?;
     let target = discover_url(
         base.as_str(),
@@ -416,6 +433,7 @@ pub fn open_kibana_workload(
     to: String,
     cluster_filter: Option<ClusterFilter>,
 ) -> Result<(), String> {
+    cluster_filter::check(cluster_filter.as_ref(), preset)?;
     let base = http_base(&kibana_url, "Kibana")?;
     let target = kibana_workload_discover_url(
         base.as_str(),
@@ -565,6 +583,70 @@ mod tests {
         let other_server = conn().await.expect("connection");
         assert!(!std::sync::Arc::ptr_eq(&other_ca, &other_server));
         assert!(old.requests().is_empty() && !new.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_could_not_be_used_is_not_saved() {
+        memory_keychain();
+        let key = ("/no/such/file".to_string(), "es-refused".to_string());
+        let external = |url: &str| -> EsEndpoint {
+            serde_json::from_value(serde_json::json!({
+                "target": { "kind": "external", "url": url },
+                "indexPattern": "logs-*",
+                "preset": "fluent-bit"
+            }))
+            .expect("endpoint")
+        };
+        let stored = || vault::read::<EsAuth>(KEYCHAIN_SERVICE, &key.1).map(|r| r.is_some());
+
+        let plain = external("http://es.example:9200");
+        assert_eq!(
+            save_auth(&key, plain.clone(), secret()).await,
+            Err("Credentials are only sent over https://".to_string())
+        );
+        assert_eq!(stored(), Ok(false));
+
+        let mut unfiltered = external("https://es.example");
+        unfiltered.cluster_filter = Some(ClusterFilter {
+            field: String::new(),
+            value: "eu".into(),
+        });
+        let error = save_auth(&key, unfiltered, secret())
+            .await
+            .expect_err("refused");
+        assert!(error.contains("but no field"), "{error}");
+        assert_eq!(stored(), Ok(false));
+
+        for url in ["https://es.example", "http://localhost:9200"] {
+            save_auth(&key, external(url), secret())
+                .await
+                .expect("save");
+            assert_eq!(stored(), Ok(true), "{url}");
+        }
+        // Removing them is never refused.
+        save_auth(&key, plain, EsAuth::None).await.expect("remove");
+        assert_eq!(stored(), Ok(false));
+    }
+
+    #[test]
+    fn kibana_links_refuse_a_filter_they_could_not_carry() {
+        let link = |field: &str| {
+            kibana_discover_url(
+                "https://kb.example".into(),
+                FieldPreset::FluentBit,
+                "shop".into(),
+                "api-0".into(),
+                None,
+                "now-1h".into(),
+                "now".into(),
+                Some(ClusterFilter {
+                    field: field.into(),
+                    value: "eu".into(),
+                }),
+            )
+        };
+        assert!(link("").expect_err("refused").contains("but no field"));
+        assert!(link("cluster").expect("url").contains("cluster"));
     }
 
     #[test]

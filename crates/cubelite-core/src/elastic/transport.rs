@@ -161,6 +161,7 @@ pub async fn connect(
     endpoint: &EsEndpoint,
     auth: &EsAuth,
 ) -> Result<EsConnection, ElasticError> {
+    check_cluster_filter(endpoint)?;
     let mut builder = integration::http_builder(endpoint.skip_tls_verify);
     let mut resolved: Option<EsAuth> = None;
     let (base, tunnel) = match &endpoint.target {
@@ -215,6 +216,11 @@ pub async fn connect(
     })
 }
 
+fn check_cluster_filter(endpoint: &EsEndpoint) -> Result<(), ElasticError> {
+    super::cluster_filter::check(endpoint.cluster_filter.as_ref(), endpoint.preset)
+        .map_err(ElasticError::Config)
+}
+
 /// The `_search` body of a history page, narrowed to the endpoint's
 /// cluster when it has a cluster filter (#528).
 fn history_body(endpoint: &EsEndpoint, query: &HistoryQuery, pit: Option<&str>) -> Value {
@@ -264,6 +270,7 @@ impl EsConnection {
         query: &HistoryQuery,
     ) -> Result<HistoryPage, ElasticError> {
         validate_index_pattern(&endpoint.index_pattern)?;
+        check_cluster_filter(endpoint)?;
         let size = query.size.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
         let Some(cursor) = &query.search_after else {
             return self.first_page(endpoint, query, size).await;

@@ -230,6 +230,36 @@ describe("Elasticsearch default endpoint (#528)", () => {
     expect(elastic.endpointFor("aks-test")?.clusterFilter).toBeUndefined();
   });
 
+  it("asks for the field of a cluster filter that has only a value, with Fluent Bit fields", async () => {
+    elastic.setDefault({ ...ES, preset: "fluent-bit" });
+    render(ElasticPreferences);
+    const problem = /Enter the cluster filter field/;
+    expect(screen.queryByText(problem)).not.toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText("Cluster filter value"), { target: { value: "aks-prod" } });
+    expect(screen.getByText(problem)).toHaveTextContent("the logs of every cluster would be searched");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Test connection" })).toBeDisabled();
+    await fireEvent.input(screen.getByLabelText("Cluster filter field"), { target: { value: "cluster" } });
+    expect(screen.queryByText(problem)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(elastic.endpointFor("aks-prod")?.clusterFilter).toEqual({ field: "cluster", value: "aks-prod" });
+  });
+
+  it("takes the field of the default for a context's value, and checks the default's own", async () => {
+    elastic.setDefault({ ...ES, preset: "fluent-bit", clusterFilter: { field: "cluster", value: "" } });
+    render(ElasticPreferences);
+    await fireEvent.input(screen.getByLabelText("Cluster filter value"), { target: { value: "aks-prod" } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await fireEvent.click(screen.getByRole("radio", { name: "All contexts (default)" }));
+    await fireEvent.input(await screen.findByLabelText("Cluster filter value"), { target: { value: "eu" } });
+    await fireEvent.input(screen.getByLabelText("Cluster filter field"), { target: { value: " " } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await fireEvent.change(screen.getByLabelText("Log shipper"), { target: { value: "ecs" } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
   it("saves the default's credentials once, for every context", async () => {
     render(ElasticPreferences);
     await fireEvent.click(screen.getByRole("radio", { name: "All contexts (default)" }));
