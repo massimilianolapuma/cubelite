@@ -102,20 +102,14 @@ class LogPanelStore {
   }
 
   /** `[time] LEVEL message` per line, one per newline; time omitted when the
-   * timestamps toggle is off (export flows). The parts of a line over the
-   * size limit are one line again. */
+   * timestamps toggle is off (export flows). */
   serialize(lines: KeyedLogLine[]): string {
     return lines
-      .map((l, i) => {
-        const above = lines[i - 1];
-        const goesOn =
-          l.part !== undefined && above?.continues && above.part === l.part - 1 && above.container === l.container;
-        if (goesOn) return l.message;
-        const newline = i === 0 ? "" : "\n";
+      .map((l) => {
         const ts = this.timestamps && l.time ? `${l.time} ` : "";
-        return `${newline}${ts}${l.level.toUpperCase()} ${l.message}`;
+        return `${ts}${l.level.toUpperCase()} ${l.message}`;
       })
-      .join("");
+      .join("\n");
   }
 
   registerSearchFocus(fn: (() => void) | null): void {
