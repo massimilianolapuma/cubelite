@@ -152,7 +152,7 @@ beforeEach(() => {
   mutations.pendingScales = {};
   app.kubeconfigPath = "/home/u/.kube/config";
   app.activeCluster = "prod";
-  app.namespace = null;
+  app.namespaces = null;
   app.selectedPod = null;
   lists.resetSession();
   lists.groupByNamespace = false;

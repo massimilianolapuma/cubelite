@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
+import { tick } from "svelte";
 import { render, screen, fireEvent, within } from "@testing-library/svelte";
 
 vi.mock("#lib/tauri.ts", () => ({
@@ -48,7 +49,7 @@ beforeEach(() => {
   app.view = "services";
   app.activeCluster = "prod";
   app.kubeconfigPath = "/home/u/.kube/config";
-  app.namespace = null;
+  app.namespaces = null;
   resources.clear();
   lists.resetSession();
   lists.groupByNamespace = false;
@@ -115,9 +116,22 @@ describe("ServicesView", () => {
   });
 
   it("names the namespace in the empty state", async () => {
-    app.namespace = "payments";
+    app.namespaces = ["payments"];
     render(ServicesView);
     expect(await screen.findByRole("heading", { name: "No services in payments" })).toBeInTheDocument();
+  });
+
+  it("loads once per selection: the same namespace chosen again does not reload (#704)", async () => {
+    vi.mocked(tauri.listServices).mockClear();
+    app.namespaces = ["payments"];
+    render(ServicesView);
+    await screen.findByRole("heading", { name: "No services in payments" });
+    app.namespaces = ["payments"];
+    await tick();
+    expect(tauri.listServices).toHaveBeenCalledTimes(1);
+    app.namespaces = ["billing"];
+    await screen.findByRole("heading", { name: "No services in billing" });
+    expect(tauri.listServices).toHaveBeenCalledTimes(2);
   });
 
   it("shows the load error and retries (#606)", async () => {
@@ -136,7 +150,7 @@ describe("ServicesView", () => {
   });
 
   it("says so when RBAC forbids the list", async () => {
-    app.namespace = "payments";
+    app.namespaces = ["payments"];
     vi.mocked(tauri.listServices).mockRejectedValueOnce(new Error('services is forbidden: User "dev" cannot list'));
     render(ServicesView);
     expect(await screen.findByText("You are not allowed to list services in payments.")).toBeInTheDocument();
@@ -319,7 +333,7 @@ describe("workload views", () => {
   });
 
   it("NodesView says this cluster, whatever namespace is selected", async () => {
-    app.namespace = "payments";
+    app.namespaces = ["payments"];
     render(NodesView);
     expect(await screen.findByRole("heading", { name: "No nodes in this cluster" })).toBeInTheDocument();
   });

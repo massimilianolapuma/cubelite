@@ -135,7 +135,7 @@ beforeEach(() => {
   app.activeCluster = "prod";
   app.kubeconfigPath = "/home/u/.kube/config";
   app.connecting = null;
-  app.namespace = null;
+  app.namespaces = null;
   resources.clear();
   lists.resetSession();
   lists.groupByNamespace = false;
@@ -272,7 +272,7 @@ describe("SecretsView (#661)", () => {
     await fireEvent.click(within(row("DB_PASSWORD")).getByRole("button", { name: "Reveal DB_PASSWORD" }));
 
     serve([apiCredentials()]);
-    app.namespace = "shop";
+    app.namespaces = ["shop"];
     await vi.waitFor(() => expect(vi.mocked(tauri.listSecrets)).toHaveBeenCalledTimes(2));
     late.resolve({ value: VALUES.DB_PASSWORD, resource_version: "41" });
     await new Promise((r) => setTimeout(r, 0));

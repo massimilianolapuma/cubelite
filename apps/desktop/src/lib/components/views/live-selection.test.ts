@@ -59,7 +59,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   app.kubeconfigPath = "/k";
   app.activeCluster = "prod";
-  app.namespace = "default";
+  app.namespaces = ["default"];
   app.view = "pods";
   app.selectedPod = null;
   app.selectedDeployment = null;

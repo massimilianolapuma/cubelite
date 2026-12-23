@@ -108,7 +108,7 @@
 	const shows = $derived(
 		listState({
 			nouns,
-			namespace: app.namespace,
+			namespaces: app.namespaces,
 			namespaced,
 			landed: resources.landedRefused,
 			loaded,

@@ -3,7 +3,7 @@ import { listState, NEEDS_NAMESPACE_LIST, type ListInput } from "./list-state";
 
 const base: ListInput = {
   nouns: ["pod", "pods"],
-  namespace: "payments",
+  namespaces: ["payments"],
   loaded: true,
   error: null,
   total: 3,
@@ -31,8 +31,24 @@ describe("listState", () => {
     });
   });
 
+  it.each([
+    [["shop-api", "shop-web"], "in shop-api or shop-web"],
+    [["shop-api", "shop-web", "shop-workers"], "in shop-api, shop-web or shop-workers"],
+    [["a", "b", "c", "d"], "in the 4 selected namespaces"],
+  ])("names up to three namespaces and counts more: %j", (namespaces, where) => {
+    expect(listState({ ...base, namespaces, total: 0, shown: 0 })).toEqual({
+      kind: "empty",
+      title: `No pods ${where}`,
+      hint: "Other namespaces may have some: change the namespaces in the top bar.",
+    });
+    expect(listState({ ...base, namespaces, error: "pods is forbidden" })).toEqual({
+      kind: "forbidden",
+      title: `You are not allowed to list pods ${where}.`,
+    });
+  });
+
   it("says any namespace when all namespaces are shown", () => {
-    const state = listState({ ...base, namespace: null, total: 0, shown: 0 });
+    const state = listState({ ...base, namespaces: null, total: 0, shown: 0 });
     expect(state).toMatchObject({ kind: "empty", title: "No pods in any namespace" });
   });
 
@@ -90,7 +106,7 @@ describe("listState", () => {
   });
 
   it("forbidden across all namespaces and for cluster-scoped kinds", () => {
-    expect(listState({ ...base, namespace: null, error: "HTTP 403" })).toMatchObject({
+    expect(listState({ ...base, namespaces: null, error: "HTTP 403" })).toMatchObject({
       title: "You are not allowed to list pods in any namespace.",
     });
     expect(listState({ ...base, nouns: ["node", "nodes"], namespaced: false, error: "403 Forbidden" })).toMatchObject({
@@ -101,15 +117,15 @@ describe("listState", () => {
   it("all namespaces refused says where to choose one; a cluster-scoped kind has none to choose (#764)", () => {
     const hint = "Choose a namespace you can use in the top bar.";
     const error = "pods is forbidden";
-    expect(listState({ ...base, namespace: null, error })).toMatchObject({ kind: "forbidden", hint });
+    expect(listState({ ...base, namespaces: null, error })).toMatchObject({ kind: "forbidden", hint });
     // One the app fell back to, refused as well: the user did not choose it.
     expect(listState({ ...base, error, landed: true })).toMatchObject({ kind: "forbidden", hint });
     expect(listState({ ...base, error })).not.toHaveProperty("hint");
-    expect(listState({ ...base, namespace: null, namespaced: false, error })).not.toHaveProperty("hint");
+    expect(listState({ ...base, namespaces: null, namespaced: false, error })).not.toHaveProperty("hint");
   });
 
   it("deployments of all namespaces without the namespace list: what is missing, not a refusal nobody gave (#764)", () => {
-    expect(listState({ ...base, namespace: null, error: NEEDS_NAMESPACE_LIST })).toEqual({
+    expect(listState({ ...base, namespaces: null, error: NEEDS_NAMESPACE_LIST })).toEqual({
       kind: "forbidden",
       title: "Deployments of all namespaces need the namespace list, which you are not allowed to read.",
       hint: "Choose a namespace you can use in the top bar.",

@@ -36,7 +36,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   app.kubeconfigPath = "/k";
   app.activeCluster = fresh();
-  app.namespace = null;
+  app.namespaces = null;
   dynamic.clear();
 });
 
@@ -106,7 +106,7 @@ describe("discovery", () => {
 
 describe("tables", () => {
   it("loads a cluster-scoped kind without namespace and counts it in any namespace", async () => {
-    app.namespace = "team-a";
+    app.namespaces = ["team-a"];
     table.mockResolvedValueOnce(tableOf(row("fast", null)));
     await dynamic.load("storageclasses");
     expect(table).toHaveBeenCalledWith(
@@ -116,7 +116,7 @@ describe("tables", () => {
       app.activeCluster,
     );
     expect(dynamic.count("storageclasses")).toBe(1);
-    app.namespace = "team-b";
+    app.namespaces = ["team-b"];
     expect(dynamic.count("storageclasses")).toBe(1);
   });
 
@@ -125,7 +125,7 @@ describe("tables", () => {
     await dynamic.load("serviceaccounts");
     expect(table).toHaveBeenCalledWith("/k", expect.objectContaining({ plural: "serviceaccounts" }), undefined, app.activeCluster);
     expect(dynamic.count("serviceaccounts")).toBe(2);
-    app.namespace = "x";
+    app.namespaces = ["x"];
     expect(dynamic.count("serviceaccounts")).toBeNull();
     expect(dynamic.count("daemonsets")).toBeNull();
   });
@@ -135,7 +135,7 @@ describe("tables", () => {
     table.mockReturnValueOnce(new Promise((r) => (resolve = r)));
     const first = dynamic.load("roles");
     await vi.waitFor(() => expect(table).toHaveBeenCalledTimes(1));
-    app.namespace = "b";
+    app.namespaces = ["b"];
     table.mockResolvedValueOnce(tableOf());
     await dynamic.load("roles");
     resolve(tableOf(row("stale")));
@@ -144,20 +144,41 @@ describe("tables", () => {
     expect(dynamic.count("roles")).toBe(0);
   });
 
+  it("keeps a cluster-scoped kind's answer whatever is selected meanwhile", async () => {
+    let resolve!: (t: ResourceTable) => void;
+    table.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    const load = dynamic.load("storageclasses");
+    await vi.waitFor(() => expect(table).toHaveBeenCalledTimes(1));
+    app.namespaces = ["b"];
+    resolve(tableOf(row("fast", null)));
+    await load;
+    expect(dynamic.count("storageclasses")).toBe(1);
+  });
+
+  it("several namespaces are never asked for as all, a cluster-scoped kind is", async () => {
+    app.namespaces = ["a", "b"];
+    await dynamic.load("roles");
+    expect(table).not.toHaveBeenCalled();
+    expect(dynamic.errors.roles).toMatch(/2 namespaces/);
+    table.mockResolvedValueOnce(tableOf(row("fast", null)));
+    await dynamic.load("storageclasses");
+    expect(dynamic.count("storageclasses")).toBe(1);
+  });
+
   it("a namespace change drops the previous namespace's rows and error at once", async () => {
     table.mockResolvedValueOnce(tableOf(row("a")));
     await dynamic.load("roles");
-    app.namespace = "b";
+    app.namespaces = ["b"];
     table.mockReturnValueOnce(new Promise(() => {}));
     void dynamic.load("roles");
     expect(dynamic.tables.roles).toBeUndefined();
     await vi.waitFor(() => expect(table).toHaveBeenCalledTimes(2));
 
     table.mockRejectedValueOnce("403 Forbidden");
-    app.namespace = "c";
+    app.namespaces = ["c"];
     await dynamic.load("roles");
     expect(dynamic.errors.roles).toContain("Forbidden");
-    app.namespace = "d";
+    app.namespaces = ["d"];
     table.mockReturnValueOnce(new Promise(() => {}));
     void dynamic.load("roles");
     expect(dynamic.errors.roles).toBeUndefined();
@@ -172,7 +193,7 @@ describe("tables", () => {
 
     table.mockResolvedValueOnce(tableOf(row("fast", null)));
     await dynamic.load("storageclasses");
-    app.namespace = "b";
+    app.namespaces = ["b"];
     table.mockReturnValueOnce(new Promise(() => {}));
     void dynamic.load("storageclasses");
     expect(dynamic.tables.storageclasses?.rows).toHaveLength(1);

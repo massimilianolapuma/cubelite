@@ -173,33 +173,40 @@ describe("prometheus sparklines store (#510)", () => {
     vi.mocked(prometheusSparklines).mockReturnValueOnce(
       new Promise((r) => (resolveA = r as typeof resolveA)) as never,
     );
-    const loadingA = prometheus.loadSparklines("shop", 5_000_000);
+    const loadingA = prometheus.loadSparklines(["shop"], 5_000_000);
     app.activeCluster = "staging";
     prometheus.setEndpoint("staging", endpoint);
     vi.mocked(prometheusSparklines).mockResolvedValueOnce({ cpu: { "shop/b-0": [[0, 1]] }, memory: {} });
-    await prometheus.loadSparklines("shop", 5_000_001);
+    await prometheus.loadSparklines(["shop"], 5_000_001);
     resolveA({ cpu: { "shop/a-0": [[0, 1]] }, memory: {} });
     await loadingA;
     expect(prometheus.cpuFor("shop", "b-0")).not.toBeNull();
     expect(prometheus.cpuFor("shop", "a-0")).toBeNull();
     prometheus.setEndpoint("staging", null);
-    await prometheus.loadSparklines("shop", 5_000_002);
+    await prometheus.loadSparklines(["shop"], 5_000_002);
     expect(prometheus.sparklines).toBeNull();
     app.activeCluster = "prod";
   });
 
   it("loads once per scope within the interval and keys by namespace/pod", async () => {
     vi.mocked(prometheusSparklines).mockResolvedValue({ cpu: { "shop/api-0": [[0, 0.1]] }, memory: {} });
-    await prometheus.loadSparklines("shop", 1_000_000);
-    await prometheus.loadSparklines("shop", 1_000_000 + 1_000);
+    await prometheus.loadSparklines(["shop"], 1_000_000);
+    await prometheus.loadSparklines(["shop"], 1_000_000 + 1_000);
     expect(prometheusSparklines).toHaveBeenCalledTimes(1);
     expect(prometheus.cpuFor("shop", "api-0")).toEqual([[0, 0.1]]);
     expect(prometheus.memoryFor("shop", "api-0")).toBeNull();
-    await prometheus.loadSparklines("shop", 1_000_000 + SPARKLINE_INTERVAL_MS);
+    await prometheus.loadSparklines(["shop"], 1_000_000 + SPARKLINE_INTERVAL_MS);
     expect(prometheusSparklines).toHaveBeenCalledTimes(2);
     vi.mocked(prometheusSparklines).mockRejectedValueOnce("nope");
     await prometheus.loadSparklines(null, 1_000_000 + 2 * SPARKLINE_INTERVAL_MS);
     expect(prometheus.sparklineError).toBe("nope");
     expect(prometheus.sparklines).toBeNull();
+  });
+
+  it("does not ask for every namespace when several are selected (#704)", async () => {
+    vi.mocked(prometheusSparklines).mockClear();
+    await prometheus.loadSparklines(["billing", "shop"], 9_000_000);
+    expect(prometheusSparklines).not.toHaveBeenCalled();
+    expect(prometheus.sparklineError).toMatch(/2 namespaces/);
   });
 });

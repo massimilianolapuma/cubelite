@@ -61,7 +61,7 @@ const rowNames = () =>
     .filter((t) => /-0$/.test(t));
 
 beforeEach(() => {
-  app.namespace = null;
+  app.namespaces = null;
   app.activeCluster = "prod";
   // No kubeconfig: the views' loaders return early and keep the rows set here.
   app.kubeconfigPath = "";
@@ -102,10 +102,17 @@ describe("PodTable grouped by namespace (#547)", () => {
 
   it("stays flat with a single namespace selected", () => {
     lists.groupByNamespace = true;
-    app.namespace = "team-a";
+    app.namespaces = ["team-a"];
     render(PodTable, { props: { pods: pods.filter((p) => p.namespace === "team-a") } });
     expect(groupHeaders()).toEqual([]);
     expect(screen.getByRole("button", { name: "Sort by Namespace" })).toBeInTheDocument();
+  });
+
+  it("groups the namespaces of a set (#704)", () => {
+    lists.groupByNamespace = true;
+    app.namespaces = ["team-a", "team-b"];
+    render(PodTable, { props: { pods: pods.filter((p) => p.namespace !== "kube-system") } });
+    expect(groupHeaders()).toEqual(["team-a", "team-b"]);
   });
 
   it("a header click collapses its group, Option-click collapses and expands all", async () => {
@@ -193,7 +200,7 @@ describe("ServicesView grouped by namespace (#547)", () => {
   });
 
   it("hides the toggle with a single namespace selected", () => {
-    app.namespace = "team-a";
+    app.namespaces = ["team-a"];
     render(ServicesView);
     expect(screen.queryByRole("button", { name: "Group by namespace" })).toBeNull();
   });

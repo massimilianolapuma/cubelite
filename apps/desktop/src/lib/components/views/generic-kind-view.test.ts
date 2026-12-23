@@ -32,7 +32,7 @@ beforeEach(() => {
   vi.mocked(listResourceTable).mockResolvedValue(daemonsets);
   app.kubeconfigPath = "/k";
   app.activeCluster = `ctx-${++n}`;
-  app.namespace = null;
+  app.namespaces = null;
   app.selectedObject = null;
   layout.contentWidth = 0;
   dynamic.clear();
@@ -138,7 +138,7 @@ describe("GenericKindView", () => {
     render(GenericKindView, { view: "daemonsets" });
     await screen.findByRole("button", { name: /fluent-bit/ });
     vi.mocked(listResourceTable).mockReturnValueOnce(new Promise(() => {}));
-    app.namespace = "logging";
+    app.namespaces = ["logging"];
     await vi.waitFor(() => expect(screen.getByRole("status", { name: "Loading daemon sets" })).toBeInTheDocument());
     expect(screen.queryByRole("button", { name: /fluent-bit/ })).toBeNull();
   });

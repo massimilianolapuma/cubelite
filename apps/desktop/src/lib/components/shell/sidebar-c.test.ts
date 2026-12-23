@@ -51,7 +51,7 @@ beforeEach(() => {
   navigation.reset();
   sidebar.close();
   app.view = "overview";
-  app.namespace = null;
+  app.namespaces = null;
   app.kubeconfigPath = "/k";
   app.activeCluster = `sidebar-c-${++n}`;
   app.preferencesOpen = false;

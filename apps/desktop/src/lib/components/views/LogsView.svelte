@@ -3,6 +3,7 @@
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import { onDestroy, untrack } from 'svelte';
 	import { listDaemonSets, type WorkloadRef } from '#lib/tauri.ts';
+	import { backendNamespace, single } from '#lib/namespace-scope.ts';
 	import { forbiddenTitle } from '#lib/list-state.ts';
 	import { logs, type LevelFilter } from '#lib/stores/logs.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
@@ -45,20 +46,22 @@
 	});
 
 	// Workloads to narrow to (#529): StatefulSets and Jobs are loaded on
-	// demand, once per namespace; DaemonSets (listed nowhere else) each time.
+	// demand, once per selection; DaemonSets (listed nowhere else) each time.
 	let daemonsets = $state<WorkloadRef[]>([]);
 	$effect(() => {
 		const cluster = app.activeCluster;
-		const ns = app.namespace ?? null;
+		const key = app.namespaceKey;
+		const namespaces = untrack(() => app.namespaces);
 		void untrack(async () => {
 			for (const kind of ['statefulsets', 'jobs'] as const) {
-				if (resources.loadedKinds[kind] !== ns) await resources.loadKind(kind);
+				if (resources.loadedKinds[kind] !== key) await resources.loadKind(kind);
 			}
 		});
 		daemonsets = [];
 		if (!cluster) return;
 		let current = true;
-		listDaemonSets(app.kubeconfigPath, ns ?? undefined, cluster).then(
+		const listed = async () => listDaemonSets(app.kubeconfigPath, backendNamespace(namespaces), cluster);
+		listed().then(
 			(list) => current && (daemonsets = list),
 			() => {} // RBAC or an old cluster: no DaemonSets to pick.
 		);
@@ -106,7 +109,7 @@
 
 	// (Re)start the aggregated stream when cluster/namespace/selector change.
 	$effect(() => {
-		void [app.activeCluster, app.namespace];
+		void [app.activeCluster, app.namespaceKey];
 		const pods = streamedPods;
 		void logs.start(pods);
 		return () => void logs.stop();
@@ -114,7 +117,7 @@
 
 	// Elasticsearch history of the same filter (#529).
 	const endpoint = $derived(elastic.endpointFor(app.activeCluster));
-	const mapping = $derived(logsHistoryMapping(app.namespace, logs.scope, debouncedSelector));
+	const mapping = $derived(logsHistoryMapping(single(app.namespaces), logs.scope, debouncedSelector));
 	$effect(() => {
 		const m = mapping;
 		const cluster = endpoint ? app.activeCluster : null;
@@ -183,7 +186,7 @@
 			<option value="">All pods</option>
 			{#each scopeOptions as option (scopeKey(option))}
 				<option value={scopeKey(option)}>
-					{kindLabel(option.workload.kind)} {app.namespace ? '' : `${option.namespace}/`}{option.workload.name}
+					{kindLabel(option.workload.kind)} {single(app.namespaces) !== null ? '' : `${option.namespace}/`}{option.workload.name}
 				</option>
 			{/each}
 		</select>
@@ -261,7 +264,7 @@
 								? 'No lines in Elasticsearch for this filter and range.'
 								: 'No lines match the filter.'}
 					{:else if resources.listRefused('pods')}
-						{forbiddenTitle('pods', app.namespace)}
+						{forbiddenTitle('pods', app.namespaces)}
 					{:else}
 						{logs.lines.length === 0 ? 'Waiting for log lines…' : 'No lines match the filter.'}
 					{/if}

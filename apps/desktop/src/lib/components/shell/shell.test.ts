@@ -74,7 +74,7 @@ beforeEach(() => {
   sidebar.close();
   profiles.reset();
   app.view = "overview";
-  app.namespace = null;
+  app.namespaces = null;
   app.activeCluster = "prod-aks";
   app.connecting = null;
   app.kubeconfigSources = [];
@@ -661,7 +661,7 @@ describe("Sidebar", () => {
   it("shows a loaded count for a new kind and greys kinds the cluster does not serve", async () => {
     app.kubeconfigPath = "/k";
     app.activeCluster = "sidebar-ctx";
-    app.namespace = null;
+    app.namespaces = null;
     vi.mocked(discoverResourceKinds).mockResolvedValueOnce([
       { group: "apps", version: "v1", kind: "DaemonSet", plural: "daemonsets", namespaced: true, short_names: ["ds"] },
     ]);
@@ -775,7 +775,7 @@ describe("Sidebar", () => {
     expect(row()).not.toHaveTextContent("1");
     unmount();
 
-    resources.loadedKinds = { services: null };
+    resources.loadedKinds = { services: app.namespaceKey };
     render(Sidebar);
     expect(row()).toHaveTextContent("1");
   });

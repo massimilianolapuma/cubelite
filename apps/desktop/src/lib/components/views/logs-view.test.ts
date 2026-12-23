@@ -56,7 +56,7 @@ beforeEach(async () => {
   app.view = "logs";
   app.activeCluster = "prod";
   app.kubeconfigPath = "/home/u/.kube/config";
-  app.namespace = null;
+  app.namespaces = null;
   resources.pods = [];
 });
 

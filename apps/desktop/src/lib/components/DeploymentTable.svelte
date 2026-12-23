@@ -8,6 +8,7 @@
 	import StatusBadge from '#lib/components/ui/StatusBadge.svelte';
 	import Sparkline from '#lib/components/metrics/Sparkline.svelte';
 	import { formatAge } from '#lib/age.ts';
+	import { single } from '#lib/namespace-scope.ts';
 	import type { DeploymentInfo } from '#lib/tauri.ts';
 	import { deploymentChip, deploymentProblem, deploymentStatus, STATUS_CHIPS } from '#lib/status.ts';
 	import { matchesSelector } from '#lib/k8s-match.ts';
@@ -65,7 +66,7 @@
 	// Last hour of CPU from Prometheus, summed over each deployment's pods (#510).
 	$effect(() => {
 		void deployments;
-		void prometheus.loadSparklines(app.namespace);
+		void prometheus.loadSparklines(app.namespaces);
 	});
 	// Current pods only: a rollout within the hour shows the new pods' part.
 	const cpuByDeployment = $derived.by(() => {
@@ -94,7 +95,7 @@
 	{filter}
 	{tracks}
 	minWidth={narrow ? undefined : withCpu ? 980 : 900}
-	namespaceColumn={!narrow || app.namespace === null}
+	namespaceColumn={!narrow || single(app.namespaces) === null}
 	accessors={{
 		name: (x) => x.name,
 		namespace: (x) => x.namespace,

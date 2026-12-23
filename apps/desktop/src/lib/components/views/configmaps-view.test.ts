@@ -135,7 +135,7 @@ beforeEach(() => {
   app.kubeconfigPath = "/home/u/.kube/config";
   app.connecting = null;
   toasts.items = [];
-  app.namespace = null;
+  app.namespaces = null;
   resources.clear();
   lists.resetSession();
   lists.groupByNamespace = false;
@@ -263,7 +263,7 @@ describe("ConfigMapsView (#668)", () => {
     await fireEvent.click(show("FEATURE_FLAGS"));
 
     serve([appConfig()]);
-    app.namespace = "shop";
+    app.namespaces = ["shop"];
     await vi.waitFor(() => expect(vi.mocked(tauri.listConfigMaps)).toHaveBeenCalledTimes(2));
     late.resolve({ value: VALUES.FEATURE_FLAGS, resource_version: "77" });
     await new Promise((r) => setTimeout(r, 0));

@@ -5,6 +5,7 @@
 	import ListStateBlock from './ListStateBlock.svelte';
 	import PinToggle from './PinToggle.svelte';
 	import type { ListState } from '#lib/list-state.ts';
+	import { single } from '#lib/namespace-scope.ts';
 	import { scrollHints } from '#lib/list-scroll.ts';
 	import type { ChipView } from '#lib/status-chips.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
@@ -145,7 +146,7 @@
 		</div>
 		<div class="min-w-0 flex-1"></div>
 		<PinToggle />
-		{#if groupable && app.namespace === null}
+		{#if groupable && single(app.namespaces) === null}
 			<button
 				type="button"
 				class={iconToggle(grouping)}

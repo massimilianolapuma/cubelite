@@ -59,7 +59,7 @@ beforeEach(() => {
   sidebar.close();
   sidebar.customFilter = "";
   app.view = "overview";
-  app.namespace = null;
+  app.namespaces = null;
   app.kubeconfigPath = "/k";
   app.activeCluster = `custom-none-${++n}`;
   resources.pods = [];

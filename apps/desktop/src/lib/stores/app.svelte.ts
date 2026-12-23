@@ -1,9 +1,11 @@
 /**
- * Global app state: active cluster, current view, namespace filter, overlays.
+ * Global app state: active cluster, current view, selected namespaces, overlays.
  */
 
+import { untrack } from "svelte";
 import { lists, type ListsSession } from "./lists.svelte";
 import { GENERIC_VIEWS, isCustomView, type CustomView } from "#lib/resource-kinds.ts";
+import { normalize, selectionKey, single, type NamespaceSelection } from "#lib/namespace-scope.ts";
 import type { DeploymentInfo, KubeconfigOrigin, KubeconfigSource, PodInfo } from "#lib/tauri.ts";
 
 export const VIEWS = [
@@ -74,7 +76,7 @@ export function isView(v: unknown): v is View {
 export interface ClusterSession {
   lists: ListsSession;
   view: View;
-  namespace: string | null;
+  namespaces: NamespaceSelection;
   openingNamespace: string | null;
   fellBackTo: string | null;
   selectedPod: PodInfo | null;
@@ -98,8 +100,20 @@ class AppState {
   /** Active kube context name; null until contexts are discovered. */
   activeCluster = $state<string | null>(null);
   view = $state<View>("dashboard");
-  /** Namespace filter; null = all namespaces. */
-  namespace = $state<string | null>(null);
+  #namespaces = $state.raw<NamespaceSelection>(null);
+  /**
+   * The namespaces shown (#704); null = all. Always normalized. Assigning the
+   * same set again changes nothing, so nothing that reads it runs again.
+   */
+  get namespaces(): NamespaceSelection {
+    return this.#namespaces;
+  }
+  set namespaces(names: readonly string[] | null) {
+    const next = normalize(names);
+    if (selectionKey(next) !== untrack(() => this.namespaceKey)) this.#namespaces = next;
+  }
+  /** What identifies `namespaces` in a load and in an effect: "*" for all, else its names. */
+  readonly namespaceKey = $derived(selectionKey(this.#namespaces));
   /**
    * Where to go if the cluster refuses the lists of all namespaces (#764): the
    * kubeconfig context's namespace, from the start of a connect until the
@@ -111,9 +125,9 @@ class AppState {
   fellBackTo = $state<string | null>(null);
   /** The top bar's namespace menu is open. */
   namespaceMenuOpen = $state(false);
-  /** Lists show namespace groups: the preference is on and all namespaces are shown (#547). */
+  /** Lists show namespace groups: the preference is on and more than one namespace can show (#547). */
   get groupedLists(): boolean {
-    return lists.groupByNamespace && this.namespace === null;
+    return lists.groupByNamespace && single(this.namespaces) === null;
   }
   /** Cluster name a switch is in flight for; null when idle. */
   connecting = $state<string | null>(null);
@@ -222,9 +236,9 @@ class AppState {
   podFilter = $state("");
   deploymentFilter = $state("");
 
-  /** The user's choice of a namespace, or of all (null): nothing replaces it (#764). */
-  selectNamespace(namespace: string | null): void {
-    this.namespace = namespace;
+  /** The user's choice of namespaces, or of all (null): nothing replaces it (#764). */
+  selectNamespaces(namespaces: readonly string[] | null): void {
+    this.namespaces = namespaces;
     this.openingNamespace = null;
     this.fellBackTo = null;
   }
@@ -238,12 +252,12 @@ class AppState {
   }
 
   /**
-   * Reset per-cluster state on switch (spec: reset namespace, clear selections).
+   * Reset per-cluster state on switch (spec: all namespaces, clear selections).
    * `openingNamespace` is the new context's, for a cluster that refuses "all".
    */
   resetForClusterSwitch(openingNamespace: string | null = null): void {
     lists.resetSession();
-    this.namespace = null;
+    this.namespaces = null;
     this.openingNamespace = openingNamespace;
     this.fellBackTo = null;
     this.selectedPod = null;
@@ -260,7 +274,7 @@ class AppState {
     return {
       lists: lists.session(),
       view: this.view,
-      namespace: this.namespace,
+      namespaces: this.namespaces,
       openingNamespace: this.openingNamespace,
       fellBackTo: this.fellBackTo,
       selectedPod: this.selectedPod,
@@ -280,7 +294,7 @@ class AppState {
   restoreClusterSession(session: ClusterSession): void {
     lists.restoreSession(session.lists);
     this.view = session.view;
-    this.namespace = session.namespace;
+    this.namespaces = session.namespaces;
     this.openingNamespace = session.openingNamespace;
     this.fellBackTo = session.fellBackTo;
     this.selectedPod = session.selectedPod;

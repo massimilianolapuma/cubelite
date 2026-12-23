@@ -39,7 +39,7 @@ beforeEach(() => {
   app.connecting = null;
   app.view = "pods";
   app.namespaceMenuOpen = false;
-  app.selectNamespace("team-a");
+  app.selectNamespaces(["team-a"]);
   clusters.contexts = [{ name: "prod", cluster_server: "https://prod:6443", namespace: "team-a", is_active: true }];
   resources.namespacesForbidden = true;
 });
@@ -63,6 +63,14 @@ describe("the namespace menu without the namespace list", () => {
     expect(screen.getByRole("listbox", { name: "Namespaces on prod" })).toBeInTheDocument();
   });
 
+  it("marks every selected namespace, and the chip counts the ones after the first (#704)", async () => {
+    app.selectNamespaces(["team-a", "team-b"]);
+    await open();
+    const selected = screen.getAllByRole("option").filter((o) => o.getAttribute("aria-selected") === "true");
+    expect(selected.map((o) => o.textContent?.trim().split(/\s/)[0])).toEqual(["team-a", "team-b"]);
+    expect(document.querySelector("[data-namespace-chip]")).toHaveTextContent("team-a +1");
+  });
+
   it("says All is not allowed once the cluster has refused it", async () => {
     namespaceAccess.setAllRefused("prod", true);
     await open();
@@ -74,7 +82,7 @@ describe("the namespace menu without the namespace list", () => {
     await fireEvent.input(input, { target: { value: "team-c" } });
     expect(options()).toEqual(["Add team-c"]);
     await fireEvent.keyDown(input, { key: "Enter" });
-    expect(app.namespace).toBe("team-c");
+    expect(app.namespaces).toEqual(["team-c"]);
     expect(namespaceAccess.typedOn("prod")).toEqual(["team-c"]);
     expect(listPods).toHaveBeenCalledWith("/kc", "team-c", "prod");
     await waitFor(() => expect(watchResources).toHaveBeenCalledWith("/kc", "pod", "team-c", "prod"));
@@ -88,7 +96,7 @@ describe("the namespace menu without the namespace list", () => {
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(input).toHaveAccessibleDescription(/A namespace name has lowercase letters/);
     await fireEvent.keyDown(input, { key: "Enter" });
-    expect(app.namespace).toBe("team-a");
+    expect(app.namespaces).toEqual(["team-a"]);
     expect(listPods).not.toHaveBeenCalled();
   });
 
@@ -108,7 +116,7 @@ describe("the namespace menu without the namespace list", () => {
 
   it("does not offer a context's namespace that cannot be one", async () => {
     clusters.contexts = [{ name: "prod", cluster_server: "https://prod:6443", namespace: "Team_A", is_active: true }];
-    app.selectNamespace(null);
+    app.selectNamespaces(null);
     await open();
     expect(options()).toEqual(["all namespaces"]);
   });
@@ -124,7 +132,7 @@ describe("the namespace menu without the namespace list", () => {
 
   it("a choice takes away the toast of the fallback", async () => {
     vi.mocked(listPods).mockRejectedValueOnce("pods is forbidden");
-    app.selectNamespace(null);
+    app.selectNamespaces(null);
     app.openingNamespace = "team-a";
     await resources.load();
     expect(toasts.items.map((t) => t.message)).toEqual([expect.stringContaining("Showing team-a")]);

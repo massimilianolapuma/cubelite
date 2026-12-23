@@ -8,6 +8,7 @@
 	import StatusBadge from '#lib/components/ui/StatusBadge.svelte';
 	import Sparkline from '#lib/components/metrics/Sparkline.svelte';
 	import { formatAge } from '#lib/age.ts';
+	import { single } from '#lib/namespace-scope.ts';
 	import type { PodInfo } from '#lib/tauri.ts';
 	import { podChip, podGlyph, podStatusLabel, podTone, STATUS_CHIPS } from '#lib/status.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
@@ -57,7 +58,7 @@
 	// status and three more columns, and the rest is in the panel (Tonal §3 #2).
 	// The namespace is one of them only when it tells rows apart.
 	const narrow = $derived(layout.docked && selected !== null);
-	const namespaceColumn = $derived(!narrow || app.namespace === null);
+	const namespaceColumn = $derived(!narrow || single(app.namespaces) === null);
 	const namespaceShown = $derived(namespaceColumn && !app.groupedLists);
 	// A list sorted by Age keeps Age in view, in Ready's place: the panel has Ready.
 	const sortedByAge = $derived(lists.specFor('pods').field === 'age');
@@ -72,7 +73,7 @@
 	// Last hour of CPU and memory from Prometheus, after the rows (#510).
 	$effect(() => {
 		void pods;
-		void prometheus.loadSparklines(app.namespace);
+		void prometheus.loadSparklines(app.namespaces);
 	});
 	const sparkTitle = $derived(
 		prometheus.sparklineError ? `sparklines unavailable: ${prometheus.sparklineError}` : 'sparkline: last hour, from Prometheus'

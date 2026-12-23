@@ -100,7 +100,7 @@ beforeEach(() => {
   app.kubeconfigPath = KC;
   app.activeCluster = "prod";
   app.connecting = null;
-  app.namespace = null;
+  app.namespaces = null;
   app.podFilter = "";
   app.selectedPod = pod();
 });

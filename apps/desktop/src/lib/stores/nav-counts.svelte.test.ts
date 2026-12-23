@@ -35,7 +35,7 @@ const pod = (ready: boolean): PodInfo => ({
 beforeEach(() => {
   app.kubeconfigPath = "/k";
   app.activeCluster = "counts";
-  app.namespace = null;
+  app.namespaces = null;
   resources.clear();
 });
 
@@ -54,7 +54,7 @@ describe("countFor", () => {
     expect(countFor("roles")).toBeNull();
     await dynamic.load("roles");
     expect(countFor("roles")).toEqual({ value: 1, attention: null });
-    app.namespace = "other";
+    app.namespaces = ["other"];
     expect(countFor("roles")).toBeNull();
   });
 

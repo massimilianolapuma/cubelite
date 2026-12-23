@@ -21,6 +21,7 @@
 		taintText
 	} from '#lib/node-maintenance.ts';
 	import { toneGlyph } from '#lib/status.ts';
+	import { describe } from '#lib/namespace-scope.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
 	import { drains } from '#lib/stores/drains.svelte.ts';
@@ -43,11 +44,15 @@
 		['Age', info ? formatAge(info.creation_timestamp) : null]
 	]);
 
-	// Pods are loaded for the selected namespace: the tile says so, rather than
+	// Pods are loaded for the selected namespaces: the tile says so, rather than
 	// passing a part for the whole.
 	const podsKnown = $derived(resources.mainLoaded && resources.listError('pods') === null);
 	const podCount = $derived(resources.pods.filter((p) => p.node === name).length);
-	const podLabel = $derived(app.namespace === null ? 'Pods' : `Pods in ${app.namespace}`);
+	const podLabel = $derived.by(() => {
+		const { short, count } = describe(app.namespaces);
+		if (count === 0) return 'Pods';
+		return count === 1 ? `Pods in ${short}` : `Pods in ${count} namespaces`;
+	});
 
 	const capacity = $derived(resources.nodes.find((n) => n.name === name) ?? null);
 	const cpu = $derived(capacity ? percentOf(capacity.cpu_used_millis, capacity.cpu_allocatable_millis) : null);

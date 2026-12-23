@@ -161,7 +161,7 @@ describe("switchCluster", () => {
 
     expect(setContext).toHaveBeenCalledWith("staging", "/home/u/.kube/config");
     expect(app.activeCluster).toBe("staging");
-    expect(app.namespace).toBeNull();
+    expect(app.namespaces).toBeNull();
     expect(app.view).toBe("overview");
     expect(app.connecting).toBeNull();
     expect(clusters.connectionState).toBe("connected");
@@ -346,7 +346,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
   function expectBackOnProd(): void {
     expect(app.activeCluster).toBe("prod");
     expect(app.connecting).toBeNull();
-    expect(app.namespace).toBe("team-a");
+    expect(app.namespaces).toEqual(["team-a"]);
     expect(clusters.contexts.filter((c) => c.is_active).map((c) => c.name)).toEqual(["prod"]);
     expect(clusters.connectionState).toBe("connected");
     expect(clusters.unreachableReason).toBeNull();
@@ -367,7 +367,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
       live.delete(id);
     });
     clusters.contexts = [...contexts, lab];
-    app.namespace = "team-a";
+    app.namespaces = ["team-a"];
     clusters.connectionState = "connected";
     // prod is on screen and watched, as after a connect.
     await resources.startWatching();
@@ -564,7 +564,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
 
   it("with no cluster to come back to, it stays on the target, unreachable, with nothing watched", async () => {
     app.activeCluster = null;
-    app.namespace = null;
+    app.namespaces = null;
     await resources.stopWatching();
     clusters.contexts = contexts.map((c) => ({ ...c, is_active: false }));
     clusters.connectionState = "unknown";
@@ -590,7 +590,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
 
   it("with no cluster to come back to, a cancel once the target is written lands on it, unreachable", async () => {
     app.activeCluster = null;
-    app.namespace = null;
+    app.namespaces = null;
     await resources.stopWatching();
     clusters.contexts = contexts.map((c) => ({ ...c, is_active: false }));
     clusters.connectionState = "unknown";
@@ -619,7 +619,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
 
   it("with no cluster to come back to, a cancel before anything is written leaves nothing to restore", async () => {
     app.activeCluster = null;
-    app.namespace = null;
+    app.namespaces = null;
     await resources.stopWatching();
     clusters.connectionState = "unknown";
 
@@ -757,7 +757,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     const returning = clusters.cancelSwitch();
     await vi.waitFor(() => expect(listPods).toHaveBeenCalledWith(kc, "team-a", "prod"));
     // The namespace menu, while prod reloads.
-    app.namespace = "ns-x";
+    app.namespaces = ["ns-x"];
 
     const labProbe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(labProbe.promise);
@@ -770,7 +770,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     await Promise.all([switching, returning, toLab]);
 
     expect(app.activeCluster).toBe("prod");
-    expect(app.namespace).toBe("ns-x");
+    expect(app.namespaces).toEqual(["ns-x"]);
     expect(listPods).toHaveBeenLastCalledWith(kc, "ns-x", "prod");
   });
 
@@ -973,7 +973,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     await Promise.all([returning, switching]);
 
     expect(app.activeCluster).toBe("lab-693");
-    expect(app.namespace).toBeNull();
+    expect(app.namespaces).toBeNull();
     expect(app.connecting).toBeNull();
     expect(clusters.contexts.filter((c) => c.is_active).map((c) => c.name)).toEqual(["lab-693"]);
     expect(clusters.connectionState).toBe("connected");

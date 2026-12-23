@@ -5,6 +5,7 @@
 	import ObjectYamlDrawer from '#lib/components/dynamic/ObjectYamlDrawer.svelte';
 	import { formatAge } from '#lib/age.ts';
 	import { listState } from '#lib/list-state.ts';
+	import { single } from '#lib/namespace-scope.ts';
 	import { isCustomView, type KindView } from '#lib/resource-kinds.ts';
 	import { cellText, narrowPlan, planColumns, planTracks } from '#lib/table-columns.ts';
 	import type { TableRow } from '#lib/tauri.ts';
@@ -31,7 +32,7 @@
 	});
 
 	$effect(() => {
-		void [app.namespace, app.activeCluster];
+		void [app.namespaceKey, app.activeCluster];
 		void dynamic.load(view);
 	});
 
@@ -41,7 +42,7 @@
 	const narrow = $derived(layout.docked && selected !== null);
 
 	const table = $derived(dynamic.tables[view]);
-	const withNamespace = $derived(namespaced && !grouped && (!narrow || app.namespace === null));
+	const withNamespace = $derived(namespaced && !grouped && (!narrow || single(app.namespaces) === null));
 	const fullPlan = $derived(planColumns(table?.columns ?? [], withNamespace));
 	const plan = $derived(narrow ? narrowPlan(fullPlan, lists.specFor(view).field) : fullPlan);
 	const all = $derived(table?.rows ?? []);
@@ -54,7 +55,7 @@
 	const shows = $derived(
 		listState({
 			nouns: meta.nouns,
-			namespace: app.namespace,
+			namespaces: app.namespaces,
 			namespaced,
 			landed: resources.landedRefused,
 			loaded: table !== undefined,

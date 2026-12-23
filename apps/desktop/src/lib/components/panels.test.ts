@@ -131,7 +131,7 @@ const tile = (label: string) => screen.getByText(label, { selector: "[data-tone]
 const terms = () => screen.getAllByRole("term").map((el) => el.textContent);
 
 beforeEach(() => {
-  app.namespace = null;
+  app.namespaces = null;
   app.kubeconfigPath = "";
   resources.clear();
 });
@@ -664,11 +664,17 @@ describe("NodeDrawer", () => {
   });
 
   it("says which namespace the pod count is for when one is selected, and an en dash without metrics", async () => {
-    app.namespace = "default";
+    app.namespaces = ["default"];
     await loadPods([]);
     render(NodeDrawer, { props: { name: "node-1", info, onClose: vi.fn() } });
     expect(tile("Pods in default")).toHaveTextContent("0");
     expect(tile("CPU")).toHaveTextContent("–");
+  });
+
+  it("says how many namespaces the pod count is for when several are selected (#704)", () => {
+    app.namespaces = ["billing", "default", "shop"];
+    render(NodeDrawer, { props: { name: "node-1", info, onClose: vi.fn() } });
+    expect(tile("Pods in 3 namespaces")).toBeInTheDocument();
   });
 
   it("shows an en dash for the pod count while the pods are not known", () => {
@@ -823,7 +829,7 @@ describe("PodDrawer: Adjust on deployment (#650 §3.1)", () => {
   async function withDeployments(deployments: DeploymentInfo[]) {
     app.kubeconfigPath = "/k";
     app.activeCluster = "prod";
-    app.namespace = "default";
+    app.namespaces = ["default"];
     vi.mocked(listDeployments).mockResolvedValue(deployments);
     await resources.load();
   }

@@ -73,7 +73,7 @@ beforeEach(() => {
   resources.clear();
   app.kubeconfigPath = "/home/u/.kube/config";
   app.activeCluster = "prod";
-  app.namespace = null;
+  app.namespaces = null;
   app.view = "overview";
   vi.mocked(listNamespaces).mockResolvedValue(namespaces);
 });
@@ -93,7 +93,7 @@ describe("podCountsByNamespace", () => {
     vi.mocked(listPods).mockResolvedValueOnce([pod("a", "default"), pod("c", "kube-system")]);
     await resources.load();
 
-    app.namespace = "default";
+    app.namespaces = ["default"];
     vi.mocked(listPods).mockResolvedValueOnce([pod("a", "default"), pod("new", "default")]);
     await resources.load();
     // "default" is live (2), the others come from the earlier snapshot.
@@ -101,10 +101,18 @@ describe("podCountsByNamespace", () => {
   });
 
   it("only knows the filtered namespace without an all-namespaces snapshot", async () => {
-    app.namespace = "default";
+    app.namespaces = ["default"];
     vi.mocked(listPods).mockResolvedValue([pod("a", "default")]);
     await resources.load();
     expect(resources.podCountsByNamespace).toEqual({ default: 1 });
+  });
+
+  it("keeps every selected namespace live, the others from the snapshot", async () => {
+    vi.mocked(listPods).mockResolvedValueOnce([pod("a", "default"), pod("b", "empty"), pod("c", "kube-system")]);
+    await resources.load();
+    app.namespaces = ["default", "kube-system"];
+    resources.pods = [pod("a", "default"), pod("new", "default")];
+    expect(resources.podCountsByNamespace).toEqual({ default: 2, "kube-system": 0, empty: 1 });
   });
 });
 
@@ -126,14 +134,14 @@ describe("kindCount", () => {
     await resources.loadKind("services");
     expect(resources.kindCount("services")).toBe(1);
 
-    app.namespace = "kube-system";
+    app.namespaces = ["kube-system"];
     expect(resources.kindCount("services")).toBeNull();
   });
 
   it("treats nodes as cluster-scoped", async () => {
     vi.mocked(listNodes).mockResolvedValue([]);
     await resources.loadKind("nodes");
-    app.namespace = "default";
+    app.namespaces = ["default"];
     expect(resources.kindCount("nodes")).toBe(0);
   });
 
@@ -269,7 +277,7 @@ describe("list load state (#606)", () => {
   it("mainLoaded drops when the namespace changes, until that namespace has loaded", async () => {
     vi.mocked(listPods).mockResolvedValue([pod("a", "default")]);
     await resources.load();
-    app.namespace = "default";
+    app.namespaces = ["default"];
     expect(resources.mainLoaded).toBe(false);
     await resources.load();
     expect(resources.mainLoaded).toBe(true);
@@ -294,7 +302,7 @@ describe("list load state (#606)", () => {
     expect(resources.kindLoaded("services")).toBe(false);
     await resources.loadKind("services");
     expect(resources.kindLoaded("services")).toBe(true);
-    app.namespace = "default";
+    app.namespaces = ["default"];
     expect(resources.kindLoaded("services")).toBe(false);
   });
 
@@ -335,7 +343,7 @@ describe("each main list reports its own failure (#606)", () => {
   });
 
   it("a failed deployments load in one namespace does not fail pods", async () => {
-    app.namespace = "default";
+    app.namespaces = ["default"];
     vi.mocked(listDeployments).mockRejectedValueOnce(refused("deployments.apps"));
     expect(await resources.load()).toBe(true);
     expect(resources.listError("deployments")).toContain("deployments.apps is forbidden");
@@ -368,25 +376,25 @@ describe("each main list reports its own failure (#606)", () => {
   });
 
   it("an error belongs to the namespace it was loaded for", async () => {
-    app.namespace = "default";
+    app.namespaces = ["default"];
     vi.mocked(listPods).mockRejectedValueOnce(refused("pods"));
     await resources.load();
     expect(resources.listError("pods")).toContain("forbidden");
-    app.namespace = "kube-system";
+    app.namespaces = ["kube-system"];
     expect(resources.listError("pods")).toBeNull();
     expect(resources.mainLoaded).toBe(false);
   });
 
   it("a kind's error belongs to the namespace it was loaded for; nodes are cluster-scoped", async () => {
-    app.namespace = "default";
+    app.namespaces = ["default"];
     vi.mocked(listServices).mockRejectedValueOnce(refused("services"));
     vi.mocked(listNodes).mockRejectedValueOnce(refused("nodes"));
     await resources.loadKind("services");
     expect(resources.kindError("services")).toContain("forbidden");
-    app.namespace = "kube-system";
+    app.namespaces = ["kube-system"];
     expect(resources.kindError("services")).toBeNull();
     await resources.loadKind("nodes");
-    app.namespace = "default";
+    app.namespaces = ["default"];
     expect(resources.kindError("nodes")).toContain("forbidden");
   });
 
@@ -394,7 +402,7 @@ describe("each main list reports its own failure (#606)", () => {
     let answer: (rows: never[]) => void = () => {};
     vi.mocked(listServices).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     const batch = resources.loadOverviewExtras();
-    app.namespace = "default";
+    app.namespaces = ["default"];
     vi.mocked(listServices).mockResolvedValueOnce([]);
     await resources.loadKind("services");
     expect(resources.kindLoaded("services")).toBe(true);
@@ -692,5 +700,31 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
     resources.clear();
     await vi.advanceTimersByTimeAsync(2000);
     expect(listPods).not.toHaveBeenCalled();
+  });
+});
+
+describe("several namespaces, while a command takes one (#704)", () => {
+  it("are never asked for as all: the lists fail instead, and nothing is watched", async () => {
+    app.namespaces = ["default", "kube-system"];
+    expect(await resources.load()).toBe(false);
+    for (const list of ["pods", "deployments", "events"] as const) {
+      expect(resources.listError(list)).toMatch(/2 namespaces/);
+    }
+    expect(resources.loading).toBe(false);
+    expect(await resources.loadKind("services")).toBe("failed");
+    expect(resources.kindError("services")).toMatch(/2 namespaces/);
+    await resources.loadOverviewExtras();
+    await resources.startWatching();
+    await resources.stopWatching();
+    for (const command of [listPods, listDeployments, listEvents, listServices, listSecrets, watchResources]) {
+      expect(command).not.toHaveBeenCalled();
+    }
+  });
+
+  it("still list what belongs to no namespace", async () => {
+    app.namespaces = ["default", "kube-system"];
+    vi.mocked(listNodes).mockResolvedValue([]);
+    expect(await resources.loadKind("nodes")).toBe("loaded");
+    expect(resources.kindCount("nodes")).toBe(0);
   });
 });

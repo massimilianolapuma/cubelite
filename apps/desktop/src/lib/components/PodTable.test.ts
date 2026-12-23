@@ -33,7 +33,7 @@ const rowOf = (name: string) => screen.getByText(name).closest<HTMLElement>('[ro
 beforeEach(() => {
   lists.resetSession();
   lists.groupByNamespace = false;
-  app.namespace = null;
+  app.namespaces = null;
   layout.contentWidth = 0;
 });
 
@@ -245,10 +245,18 @@ describe("PodTable beside a docked detail panel (Tonal §3 #2)", () => {
 
   it("drops the namespace column for Age when one namespace is selected", () => {
     layout.contentWidth = 1200;
-    app.namespace = "default";
+    app.namespaces = ["default"];
     const p = pod();
     render(PodTable, { props: { pods: [p], selected: p } });
     expect(headers()).toEqual(["Name", "Status", "Ready", "Age", "Restarts"]);
+  });
+
+  it("keeps the namespace column when several are selected (#704)", () => {
+    layout.contentWidth = 1200;
+    app.namespaces = ["default", "shop"];
+    const p = pod();
+    render(PodTable, { props: { pods: [p], selected: p } });
+    expect(headers()).toEqual(["Name", "Namespace", "Status", "Ready", "Restarts"]);
   });
 
   it("keeps the column the list is sorted by: Age takes Ready's place", async () => {

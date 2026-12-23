@@ -44,7 +44,7 @@
 		// The cluster and the namespace filter: another one is another history.
 		void app.activeCluster;
 		void app.kubeconfigPath;
-		void app.namespace;
+		void app.namespaceKey;
 		// A switch that ends on this cluster (Cancel, a failed context write):
 		// an answer dropped while it ran is asked again.
 		void app.connecting;

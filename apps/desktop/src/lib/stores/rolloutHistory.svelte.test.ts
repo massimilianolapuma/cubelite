@@ -73,7 +73,7 @@ beforeEach(() => {
   app.kubeconfigPath = KC;
   app.activeCluster = "prod";
   app.connecting = null;
-  app.namespace = null;
+  app.namespaces = null;
 });
 
 afterEach(() => {
@@ -180,7 +180,7 @@ describe("rolloutHistory: the history of the panel's deployment", () => {
     const late = deferred<DeploymentHistory>();
     history.mockReturnValueOnce(late.promise);
     const load = rolloutHistory.show(API);
-    app.namespace = "default";
+    app.namespaces = ["default"];
     late.resolve(HISTORY);
     await load;
     expect(rolloutHistory.history).toBeNull();
@@ -190,13 +190,25 @@ describe("rolloutHistory: the history of the panel's deployment", () => {
     const late = deferred<DeploymentHistory>();
     history.mockReturnValueOnce(late.promise);
     const first = rolloutHistory.show(API);
-    app.namespace = "default";
+    app.namespaces = ["default"];
     history.mockResolvedValueOnce({ ...HISTORY, resource_version: "900" });
     await rolloutHistory.show(API);
     late.resolve(HISTORY);
     await first;
     expect(history).toHaveBeenCalledTimes(2);
     expect(rolloutHistory.history?.resource_version).toBe("900");
+  });
+
+  it("is kept for the same set of namespaces, and read again for another", async () => {
+    app.namespaces = ["default", "shop"];
+    history.mockResolvedValue(HISTORY);
+    await rolloutHistory.show(API);
+    app.namespaces = ["shop", "default"];
+    await rolloutHistory.show(API);
+    expect(history).toHaveBeenCalledTimes(1);
+    app.namespaces = ["default"];
+    await rolloutHistory.show(API);
+    expect(history).toHaveBeenCalledTimes(2);
   });
 
   it("drops an answer that lands after the panel closed", async () => {
@@ -653,7 +665,7 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     const write = deferred<RollbackOutcome>();
     rollback.mockReturnValueOnce(write.promise);
     const writing = rolloutHistory.rollBack();
-    app.namespace = "payments";
+    app.namespaces = ["payments"];
     write.resolve(written());
     expect(await writing).toBe(true);
     expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 3, false, "prod");

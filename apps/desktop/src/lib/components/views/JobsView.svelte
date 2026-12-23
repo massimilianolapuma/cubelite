@@ -6,7 +6,7 @@
 	import { resources } from '#lib/stores/resources.svelte.ts';
 
 	$effect(() => {
-		void [app.namespace, app.activeCluster];
+		void [app.namespaceKey, app.activeCluster];
 		void resources.loadKind('jobs');
 	});
 </script>

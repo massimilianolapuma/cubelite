@@ -149,7 +149,7 @@ beforeEach(() => {
   app.kubeconfigPath = KC;
   app.activeCluster = "prod-aks";
   app.connecting = null;
-  app.namespace = null;
+  app.namespaces = null;
   app.view = "nodes";
 });
 

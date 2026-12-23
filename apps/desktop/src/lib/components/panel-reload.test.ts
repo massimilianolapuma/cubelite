@@ -95,7 +95,7 @@ async function scrolledThen(change: () => Promise<unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  app.namespace = null;
+  app.namespaces = null;
   app.kubeconfigPath = "";
   app.activeCluster = null;
   resources.clear();

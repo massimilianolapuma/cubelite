@@ -167,7 +167,7 @@
 				</Button>
 			</div>
 			{#if resources.listRefused('events')}
-				<p class="type-body-sm text-text-muted">{forbiddenTitle('events', app.namespace)}</p>
+				<p class="type-body-sm text-text-muted">{forbiddenTitle('events', app.namespaces)}</p>
 			{:else if warnings.length === 0}
 				<p class="type-body-sm text-text-muted">No warning events.</p>
 			{:else}

@@ -26,6 +26,7 @@ import {
   type CustomView,
   type KindView,
 } from "#lib/resource-kinds.ts";
+import { backendNamespace } from "#lib/namespace-scope.ts";
 import { app } from "./app.svelte";
 
 /** What a list and the sidebar need to show a Table-listed kind. */
@@ -73,10 +74,10 @@ class DynamicStore {
   #failed = $state<Record<string, true>>({});
   /** Context → discovery in flight. */
   #pending: Record<string, Promise<void>> = {};
-  /** Namespace each kind was last loaded with (null = all); missing = not loaded. */
-  #loadedFor = $state<Partial<Record<KindView, string | null>>>({});
-  /** View → namespace of its last answer, rows or error (not reactive). */
-  #triedFor: Partial<Record<KindView, string | null>> = {};
+  /** Key of the namespaces each kind was last loaded for; missing = not loaded. */
+  #loadedFor = $state<Partial<Record<KindView, string>>>({});
+  /** View → key of its last answer, rows or error (not reactive). */
+  #triedFor: Partial<Record<KindView, string>> = {};
   #seq: Partial<Record<KindView, number>> = {};
   /** Bumped by clear(): answers from before it are dropped. */
   #epoch = 0;
@@ -206,7 +207,7 @@ class DynamicStore {
     };
   }
 
-  /** Loads one kind's Table for the active cluster and namespace. Never rejects. */
+  /** Loads one kind's Table for the active cluster and namespaces. Never rejects. */
   async load(view: KindView): Promise<void> {
     const kc = app.kubeconfigPath;
     const cluster = app.activeCluster;
@@ -215,22 +216,23 @@ class DynamicStore {
     this.#seq[view] = seq;
     const epoch = this.#epoch;
     const current = () => this.#seq[view] === seq && this.#epoch === epoch;
-    const ns = app.namespace;
+    const namespaces = app.namespaces;
+    const key = app.namespaceKey;
 
     // Views call load() from an effect: reading `loading` here must not subscribe it.
     untrack(() => {
       this.loading = { ...this.loading, [view]: true };
-      this.#dropOtherNamespace(view, ns);
+      this.#dropOtherNamespaces(view, key);
     });
     try {
       await this.#pending[cluster];
       if (!current() || this.isUnavailable(view)) return;
       const ref = this.refFor(view);
-      const result = await listResourceTable(kc, ref, ref.namespaced ? (ns ?? undefined) : undefined, cluster);
+      const result = await listResourceTable(kc, ref, ref.namespaced ? backendNamespace(namespaces) : undefined, cluster);
       if (!current()) return;
       this.tables = { ...this.tables, [view]: result };
-      this.#loadedFor = { ...this.#loadedFor, [view]: ns };
-      this.#triedFor[view] = ns;
+      this.#loadedFor = { ...this.#loadedFor, [view]: key };
+      this.#triedFor[view] = key;
       if (view in this.errors) {
         const errors = { ...this.errors };
         delete errors[view];
@@ -239,7 +241,7 @@ class DynamicStore {
     } catch (e) {
       if (current()) {
         this.errors = { ...this.errors, [view]: errorMessage(e) };
-        this.#triedFor[view] = ns;
+        this.#triedFor[view] = key;
       }
     } finally {
       if (current()) this.loading = { ...this.loading, [view]: false };
@@ -247,12 +249,12 @@ class DynamicStore {
   }
 
   /**
-   * A namespaced kind's rows or error belong to the namespace they were
-   * loaded for: on a namespace change drop them at once, so the list says
-   * Loading… instead of showing the previous namespace until the answer.
+   * A namespaced kind's rows or error belong to the namespaces they were
+   * loaded for: on a change of the selection drop them at once, so the list says
+   * Loading… instead of showing the previous ones until the answer.
    */
-  #dropOtherNamespace(view: KindView, ns: string | null): void {
-    if (!(view in this.#triedFor) || this.#triedFor[view] === ns) return;
+  #dropOtherNamespaces(view: KindView, key: string): void {
+    if (!(view in this.#triedFor) || this.#triedFor[view] === key) return;
     if (!this.refFor(view).namespaced) return;
     if (view in this.tables) {
       const tables = { ...this.tables };
@@ -266,12 +268,12 @@ class DynamicStore {
     }
   }
 
-  /** Rows of a loaded kind, or null when not loaded for the current namespace. */
+  /** Rows of a loaded kind, or null when not loaded for the current namespaces. */
   count(view: KindView): number | null {
     const loadedFor = this.#loadedFor[view];
     const rows = this.tables[view]?.rows;
     if (loadedFor === undefined || !rows) return null;
-    if (this.refFor(view).namespaced && loadedFor !== app.namespace) return null;
+    if (this.refFor(view).namespaced && loadedFor !== app.namespaceKey) return null;
     return rows.length;
   }
 

@@ -35,7 +35,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   app.kubeconfigPath = "/home/u/.kube/config";
   app.activeCluster = "prod";
-  app.namespace = null;
+  app.namespaces = null;
   lists.resetSession();
   lists.groupByNamespace = false;
   layout.contentWidth = 0;

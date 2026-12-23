@@ -221,7 +221,7 @@ beforeEach(() => {
   toasts.items = [];
   app.kubeconfigPath = "/home/u/.kube/config";
   app.activeCluster = "prod-aks";
-  app.namespace = "default";
+  app.namespaces = ["default"];
   app.view = "deployments";
   vi.mocked(resourceFacts).mockImplementation(async () => facts());
   // As the core: a change for each container the proposal lists.

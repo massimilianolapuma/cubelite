@@ -22,7 +22,7 @@
 	const shows = $derived(
 		listState({
 			nouns: NOUNS,
-			namespace: app.namespace,
+			namespaces: app.namespaces,
 			landed: resources.landedRefused,
 			loaded: resources.mainLoaded,
 			error: resources.listError('events'),
