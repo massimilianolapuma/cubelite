@@ -24,7 +24,7 @@ export function offeredNamespaces(from: {
 }): string[] {
   const others = new Set(from.selected === null ? from.typed : [...from.typed, from.selected]);
   others.delete(from.context);
-  return [...(isNamespaceName(from.context) ? [from.context] : []), ...[...others].sort()];
+  return [...(isNamespaceName(from.context) ? [from.context] : []), ...[...others].sort((a, b) => a.localeCompare(b))];
 }
 
 export interface NamespaceMatch {
