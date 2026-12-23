@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - A log window can do only what it needs. A pod's log popped out into its own window had every permission of the main one. It can now read its log, its history and the pod's containers, export, open Kibana and close itself; anything else, from an update to a change to a cluster, is refused by the backend, and a window the app does not know is refused everything.
+- No window can leave the app. A navigation to any address but the app's own page is refused, in the main window and in the log windows, and the page's security policy now also forbids frames, plug-ins, a form sent to an address and a changed base address. Links to Kibana and Grafana open in the browser, as before.
 
 ## [0.13.0] - 2026-12-10
 

@@ -1,6 +1,7 @@
 pub mod clipboard;
 pub mod commands;
 pub mod env;
+mod navigation;
 
 use tauri::Manager;
 
@@ -88,6 +89,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(navigation::stay_in_app())
         .manage(WatchState::default())
         .manage(KubeconfigWatchState::default())
         .manage(LogState::default())
