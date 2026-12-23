@@ -73,11 +73,44 @@ test("a context opened before is checked from the start", async ({ page }) => {
   await expect(page.getByRole("button", { name: "staging, connected" })).toBeVisible();
 });
 
-test("with no current context and none opened, nothing is contacted: All Clusters is shown", async ({ page }) => {
+/** No current context, and none opened before: the app starts with no cluster open. */
+async function bootWithNone(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript(tauriMockScript({ contexts: FIXTURES.contexts.map((c) => ({ ...c, is_active: false })) }));
   await page.addInitScript(() => window.localStorage.setItem("cubelite.onboardingSeen", "true"));
   await page.goto("/");
+}
+
+test("with no current context and none opened, nothing is contacted: All Clusters is shown", async ({ page }) => {
+  await bootWithNone(page);
   await expect(page.getByRole("heading", { level: 1, name: "All Clusters" })).toBeVisible();
   await expect(page.getByText("Not checked until you open it")).toHaveCount(2);
   expect(await probed(page)).toEqual([]);
+});
+
+test("no cluster open: every view says so and leads to All Clusters, and nothing is counted", async ({ page }) => {
+  await bootWithNone(page);
+  await expect(page.getByRole("heading", { level: 1, name: "All Clusters" })).toBeVisible();
+  // No cluster: no namespace to choose either.
+  await expect(page.locator("[data-namespace-chip]")).toHaveCount(0);
+
+  const none = page.getByRole("heading", { level: 1, name: "No cluster open" });
+  for (const view of ["Overview", "Pods", "Nodes", "Secrets", "Roles", "Logs"]) {
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox").fill(view);
+    await page.getByRole("option", { name: new RegExp(`^${view}`) }).first().click();
+    await expect(none, view).toBeVisible();
+    await expect(page.getByRole("main").getByRole("heading"), view).toHaveCount(1);
+    await expect(page.getByRole("main").locator("[aria-busy], [data-placeholder]"), view).toHaveCount(0);
+  }
+  await expect(page.getByTestId("nav-count")).toHaveCount(0);
+
+  await page.getByRole("main").getByRole("button", { name: "All Clusters" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "All Clusters" })).toBeVisible();
+  expect(await probed(page)).toEqual([]);
+
+  // The shortcut of a cluster opens it, as from any view.
+  await page.keyboard.press("Control+1");
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+  await expect(page.locator("[data-namespace-chip]")).toBeVisible();
 });

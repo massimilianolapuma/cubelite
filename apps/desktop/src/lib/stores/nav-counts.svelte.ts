@@ -3,6 +3,7 @@
  * a neutral total plus, for pods and events, a separate attention badge.
  * Null while the kind is not loaded for the current cluster + namespace, and
  * for a list whose load failed, by a refusal (#764) or not: nobody counted it.
+ * Null for every type with no cluster open.
  */
 import { app, type View } from "./app.svelte";
 import { dynamic } from "./dynamic.svelte";
@@ -32,6 +33,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /** One right-aligned count per row; null when the kind is not loaded. */
 export function countFor(v: View): Count | null {
+  if (app.activeCluster === null) return null;
   if ((v === "pods" || v === "deployments" || v === "events") && resources.listUncounted(v)) return null;
   switch (v) {
     case "pods": {

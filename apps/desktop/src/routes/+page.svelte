@@ -13,6 +13,8 @@
 	import IntegrationsBanner from '#lib/components/IntegrationsBanner.svelte';
 	import ConnectingOverlay from '#lib/components/ui/ConnectingOverlay.svelte';
 	import Toaster from '#lib/components/ui/Toaster.svelte';
+	import Button from '#lib/components/ui/Button.svelte';
+	import EmptyStateView from '#lib/components/views/EmptyStateView.svelte';
 	import UnreachableView from '#lib/components/views/UnreachableView.svelte';
 	import { viewEntry } from '#lib/components/views/index.ts';
 	import LogPanel from '#lib/components/logpanel/LogPanel.svelte';
@@ -234,7 +236,13 @@
 		<div class="relative flex min-h-40 min-w-0 grow basis-56" bind:clientWidth={layout.contentWidth}>
 			<main class="card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-surface-container">
 				<div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
-					{#if app.view !== 'dashboard' && clusters.connectionState === 'unreachable'}
+					{#if app.view !== 'dashboard' && app.activeCluster === null}
+						<!-- Contexts, and none that connects by itself (`clusters.firstContext`): a
+						     view of a cluster would show its lists loading for ever. -->
+						<EmptyStateView title="No cluster open" message="Open a cluster to see what runs on it.">
+							<Button variant="tonal" onclick={() => app.navigate('dashboard')}>All Clusters</Button>
+						</EmptyStateView>
+					{:else if app.view !== 'dashboard' && clusters.connectionState === 'unreachable'}
 						<UnreachableView />
 					{:else}
 						<Current {...entry.props ?? {}} />

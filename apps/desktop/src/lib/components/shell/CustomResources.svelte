@@ -59,7 +59,9 @@
 	{/if}
 </button>
 {#if open}
-	{#if dynamic.discoveryFailed}
+	{#if app.activeCluster === null}
+		<p class="type-body-sm mb-0.5 pl-8.5 text-text-subtle">No cluster open</p>
+	{:else if dynamic.discoveryFailed}
 		<p class="type-body-sm mb-0.5 pl-8.5 text-text-subtle">Couldn't discover custom resources</p>
 	{:else if !dynamic.customKnown}
 		<p class="type-body-sm mb-0.5 pl-8.5 text-text-subtle">Loading…</p>
