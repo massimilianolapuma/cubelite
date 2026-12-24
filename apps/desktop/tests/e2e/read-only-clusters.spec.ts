@@ -474,3 +474,36 @@ test("forced colours: the badges keep an edge, and every mark takes the text's s
   expect(timed.style).toBe("solid");
   expect(timed.width).toBeGreaterThanOrEqual(1);
 });
+
+// #809: what is set for a server is not another's of the same name.
+test("a name that comes to mean another server: no Always and no unlock of the first, which has its Always when it comes back", async ({ page }) => {
+  await boot(page);
+  const move = (server: string | null) =>
+    page.evaluate((url) => {
+      window.__repointed = url === null ? undefined : { "aks-prod-01-emm": { server: url, pods: [{ name: "lab-0", namespace: "default" }] } };
+      window.__emitTauriEvent?.("kubeconfig-changed", { paths: ["/home/test/.kube/config"] });
+    }, server);
+
+  await unlockFromChip(page, "5 minutes");
+  await page.getByRole("dialog").getByRole("button", { name: "Make writable" }).click();
+  await expect(access(page)).toHaveAttribute("data-access", "timed");
+  await move("https://other:6443");
+  await expect(access(page)).toHaveAttribute("data-access", "read_only");
+  const panel = await openDeployment(page);
+  await expectBlocked(panel.getByRole("button", { name: "Rollout Restart" }));
+  await page.keyboard.press("Escape");
+
+  // The unlock ended with the move: the first server does not have it back.
+  await move(null);
+  await expect(page.getByText(/changed in the kubeconfig/)).toHaveCount(2);
+  await expect(access(page)).toHaveAttribute("data-access", "read_only");
+
+  // Always is kept, for that server alone.
+  await unlockFromChip(page, "Always");
+  await page.getByRole("dialog").getByRole("button", { name: "Make writable" }).click();
+  await expect(access(page)).toHaveCount(0);
+  await move("https://other:6443");
+  await expect(access(page)).toHaveAttribute("data-access", "read_only");
+  await move(null);
+  await expect(access(page)).toHaveCount(0);
+});

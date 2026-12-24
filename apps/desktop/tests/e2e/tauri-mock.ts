@@ -1177,8 +1177,17 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     }
     return null;
   };
-  const environmentView = (name) => {
-    const setting = envSettings[name] ?? { source: "detected" };
+  // The label and the access are of a context on a server (#809): the key is
+  // the name alone on the server the fixture gives it, which is what
+  // fixtures.clusterAccess speaks of.
+  const keyOf = (name, server) => {
+    const known = [...fixtures.contexts, fixtures.extraContext].find((c) => c.name === name);
+    return !server || known?.cluster_server === server ? name : name + " @@ " + server;
+  };
+  const nameOf = (key) => key.split(" @@ ")[0];
+  const environmentView = (key) => {
+    const name = nameOf(key);
+    const setting = envSettings[key] ?? { source: "detected" };
     const detected = detectEnvironment(name);
     return {
       name,
@@ -1221,6 +1230,10 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       access: access[name] === "writable" || timed ? "writable" : "read_only",
       writable_until: timed ? unlocks[name] : null,
     };
+  };
+  // A timed unlock of the name on another server ends: it means this one now.
+  const endElsewhere = (key) => {
+    for (const other of Object.keys(unlocks)) if (other !== key && nameOf(other) === nameOf(key)) endUnlock(other);
   };
   const settingsAnswer = (contexts) => ({
     contexts: contexts.map(contextView),
@@ -1279,15 +1292,18 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     if (SECRET_READS.includes(cmd)) return checkServer(args.context, args.expected);
     if (!WRITES.includes(cmd)) return;
     let context = args.context;
+    let key = keyOf(context, args.expected?.cluster_server);
     if (cmd === "exec_send") {
       context = execContexts[args.sessionId];
       // An ended session: the command answers that itself.
       if (context === undefined) return;
+      key = context;
     }
     if (typeof context !== "string") {
       throw { kind: "no_context", message: "No cluster was named for this change." };
     }
-    if (!writeAllowed(context)) {
+    if (!writeAllowed(key)) {
+      context = nameOf(key);
       throw { kind: "read_only", context, message: context + " is read-only. Make it writable from the cluster menu." };
     }
     // The shell of exec_send was checked when it started.
@@ -1405,15 +1421,20 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
 
   const responses = (cmd, args) => {
     switch (cmd) {
-      case "cluster_settings":
-        for (const name of args.contexts) envSettings[name] ??= { source: "detected" };
-        return settingsAnswer(args.contexts);
+      case "cluster_settings": {
+        const keys = args.contexts.map((c) => keyOf(c.name, c.server));
+        for (const key of keys) {
+          envSettings[key] ??= { source: "detected" };
+          endElsewhere(key);
+        }
+        return settingsAnswer(keys);
+      }
       case "set_cluster_environment":
-        envSettings[args.context] = args.setting;
+        envSettings[keyOf(args.context, args.server)] = args.setting;
         settingsChanged();
-        return settingsAnswer([args.context]);
+        return settingsAnswer([keyOf(args.context, args.server)]);
       case "make_cluster_writable": {
-        const name = args.context;
+        const name = keyOf(args.context, args.server);
         if (![5, 15, 60, "always"].includes(args.duration)) throw "5, 15 or 60 minutes, or always";
         endUnlock(name);
         if (args.duration === "always") {
@@ -1432,10 +1453,10 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         return settingsAnswer([name]);
       }
       case "make_cluster_read_only":
-        endUnlock(args.context);
-        access[args.context] = "read_only";
+        endUnlock(keyOf(args.context, args.server));
+        access[keyOf(args.context, args.server)] = "read_only";
         settingsChanged();
-        return settingsAnswer([args.context]);
+        return settingsAnswer([keyOf(args.context, args.server)]);
       case "set_cluster_access_preferences":
         if (typeof args.confirmUnlock === "boolean") confirmUnlock = args.confirmUnlock;
         if (Array.isArray(args.readOnlyFromStart)) readOnlyFromStart = args.readOnlyFromStart;
@@ -1613,7 +1634,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
             return emit();
           }
           // The access is asked again before each eviction, as in the core.
-          if (!writeAllowed(args.context)) {
+          if (!writeAllowed(keyOf(args.context, args.expected?.cluster_server))) {
             progress.end = "read_only";
             return emit();
           }
@@ -1724,7 +1745,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       case "get_resource_yaml": return "kind: Pod\\nmetadata:\\n  name: " + args.name + "\\n";
       case "start_exec": {
         window.__lastExec = args;
-        execContexts[args.sessionId] = args.context;
+        execContexts[args.sessionId] = keyOf(args.context, args.expected?.cluster_server);
         return null;
       }
       case "exec_send": {

@@ -105,14 +105,11 @@ test("a delete confirmed after the file changed, before the app was told: refuse
   await expect(page.getByText("api-0", { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => window.__podDeletes ?? [])).toEqual([]);
 
-  // What is done on the new rows goes to the new server.
+  // The new server is one never seen: a Production name starts read-only there (#809).
   await page.getByText("lab-0", { exact: true }).click();
-  await page.getByRole("dialog", { name: "lab-0" }).getByRole("button", { name: "Delete" }).click();
-  await page.getByRole("dialog", { name: "Delete Pod" }).getByRole("button", { name: "Delete Pod" }).click();
-  await expect(page.getByText("Pod lab-0 deleted")).toBeVisible();
-  expect(await page.evaluate(() => window.__podDeletes?.map((d) => (d as { expected?: { cluster_server?: string } }).expected?.cluster_server))).toEqual([
-    "https://lab:6443",
-  ]);
+  await expect(page.getByRole("dialog", { name: "lab-0" }).getByRole("button", { name: "Delete" })).toHaveAccessibleDescription(
+    "prod-aks is read-only",
+  );
 });
 
 test("a scale held in the debounce while the file changes is not sent on", async ({ page }) => {

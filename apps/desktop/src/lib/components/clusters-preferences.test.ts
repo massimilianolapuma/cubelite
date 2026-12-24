@@ -77,8 +77,8 @@ beforeEach(() => {
   clusterSettings.reset();
   clusters.contexts = ["aks-prod-01-emm", "minikube", "dol-lab-aks"].map(context);
   clusterSettings.byName = Object.fromEntries(entries.map((e) => [e.name, e]));
-  vi.mocked(fetchClusterSettings).mockImplementation(async (names: string[]) => ({
-    contexts: entries.filter((e) => names.includes(e.name)),
+  vi.mocked(fetchClusterSettings).mockImplementation(async (contexts) => ({
+    contexts: entries.filter((e) => contexts.some((c) => c.name === e.name)),
     variants: clusterSettings.variants,
     recovered: false,
     ...PREFS,
@@ -122,13 +122,13 @@ describe("ClustersPreferences (#662)", () => {
     });
     render(ClustersPreferences);
     await fireEvent.change(selectOf("aks-prod-01-emm"), { target: { value: "test" } });
-    expect(setClusterEnvironment).toHaveBeenCalledWith("aks-prod-01-emm", { source: "manual", value: "test" });
+    expect(setClusterEnvironment).toHaveBeenCalledWith("aks-prod-01-emm", "https://aks-prod-01-emm:6443", { source: "manual", value: "test" });
     await waitFor(() => expect(selectOf("aks-prod-01-emm").value).toBe("test"));
 
     await fireEvent.change(selectOf("minikube"), { target: { value: "none" } });
-    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", { source: "manual", value: null });
+    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", "https://minikube:6443", { source: "manual", value: null });
     await fireEvent.change(selectOf("minikube"), { target: { value: "detected" } });
-    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", { source: "detected" });
+    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", "https://minikube:6443", { source: "detected" });
   });
 
   it("a choice the backend did not save goes back to the stored one", async () => {

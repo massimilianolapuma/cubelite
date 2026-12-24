@@ -1770,14 +1770,21 @@ export interface AccessPreferences {
 /** Tauri event emitted after any change of the cluster settings; payload `null`. */
 export const CLUSTER_SETTINGS_CHANGED = "cluster-settings-changed";
 
+/** A context and the server the kubeconfig gives it: its label and access are kept for both (#809). */
+export type ContextServer = { name: string; server: string | null };
+
 /** The environment of each context; records the names seen for the first time. */
-export function clusterSettings(contexts: string[]): Promise<ClusterSettings> {
+export function clusterSettings(contexts: ContextServer[]): Promise<ClusterSettings> {
   return invoke<ClusterSettings>("cluster_settings", { contexts });
 }
 
 /** Answers the settings of that one context and the variants. */
-export function setClusterEnvironment(context: string, setting: EnvironmentSetting): Promise<ClusterSettings> {
-  return invoke<ClusterSettings>("set_cluster_environment", { context, setting });
+export function setClusterEnvironment(
+  context: string,
+  server: string | null,
+  setting: EnvironmentSetting,
+): Promise<ClusterSettings> {
+  return invoke<ClusterSettings>("set_cluster_environment", { context, server, setting });
 }
 
 /** Saves the variants (validated by the backend); rejects with the reason as text. */
@@ -1786,13 +1793,17 @@ export function setEnvironmentVariants(variants: EnvironmentVariants): Promise<E
 }
 
 /** Writable for 5, 15 or 60 minutes (in memory), or always (saved); answers that context. */
-export function makeClusterWritable(context: string, duration: UnlockFor): Promise<ClusterSettings> {
-  return invoke<ClusterSettings>("make_cluster_writable", { context, duration });
+export function makeClusterWritable(
+  context: string,
+  server: string | null,
+  duration: UnlockFor,
+): Promise<ClusterSettings> {
+  return invoke<ClusterSettings>("make_cluster_writable", { context, server, duration });
 }
 
 /** Read-only (saved), ending a timed unlock; answers that context. */
-export function makeClusterReadOnly(context: string): Promise<ClusterSettings> {
-  return invoke<ClusterSettings>("make_cluster_read_only", { context });
+export function makeClusterReadOnly(context: string, server: string | null): Promise<ClusterSettings> {
+  return invoke<ClusterSettings>("make_cluster_read_only", { context, server });
 }
 
 /** Saves the access preferences; answers the settings with no contexts. */

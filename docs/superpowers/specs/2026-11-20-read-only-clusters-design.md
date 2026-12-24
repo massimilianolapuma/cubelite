@@ -94,7 +94,8 @@ With the user's kubeconfig of 2026-11-20:
 
 From the active cluster's menu (§5.2) and from Preferences (§6.2): a choice of the four values, plus
 "Detect from name" (back to detection) and "Not set". A label set by hand is kept until the user
-changes it; detection never overwrites it.
+changes it; detection never overwrites it. It is of the context on its server (§4.3): when the
+name comes to mean another server, that one is detected from the name until it is set by hand too.
 
 Setting a context to Production by hand while it is writable offers to lock it. Nothing changes on
 its own.
@@ -155,6 +156,26 @@ The first launch after this ships sees every context for the first time: existin
 contexts become read-only then. A context that disappears from the kubeconfig keeps its record, so
 it comes back with the same state.
 
+**A context is a name and a server** (#809; at first this was keyed by name only). A kubeconfig can
+give the same name another server, and an access is a decision about a cluster: "Always" on a lab
+must not open the production that takes its name. So the label set by hand, the access and a timed
+unlock are kept for the name on its server, and a name on another server is seen for the first time:
+
+- Two spellings of one server are the same: the case of the host, the default port, a slash at the
+  end. A server on this computer that only changes port is the same too, since minikube, kind and
+  k3d do that when they start again. Another host, scheme or path is another server. Another file
+  that gives the same server changes nothing.
+- What was set for a server is kept while the name means another one, and is there when it comes
+  back, except a timed unlock: that ends when the app reads the kubeconfig that moves the name, and
+  a drain that ran under it stops. A drain or a shell on the first server goes on under the access of
+  that server.
+- A record saved before servers were kept takes the first server its context is seen on after the
+  update, with its access and its label. No other server takes it.
+- A context with no server, or with one that is not a URL, is shown and nothing can be set for it:
+  "aks-prod-01-emm has no server in the kubeconfig." It cannot be written either.
+- The Elasticsearch and Prometheus endpoints stay by name: they allow nothing by themselves, and
+  the credentials for them are already tied to the cluster.
+
 The guard runs the first-sight check itself on a context it has not seen: a context added to the
 kubeconfig while the app runs cannot be written before it has been recorded. A record written by
 the first pull request (§9), with no access field, counts as first sight.
@@ -188,6 +209,8 @@ It also tells every window when an unlock ends, and the interface follows:
   guard first, and the test of §8 checks it.
 - A write command with no context (`context: None`, which today falls back to the kubeconfig's
   `current-context`) is refused. The frontend always sends one.
+- The access asked for is that of the context on the server the command names (`expected`, below), so
+  a kubeconfig edited an instant ago cannot lend a server the access of another.
 - Every registered command is in one table that says read or write. A command missing from the
   table fails a test.
 - **The server** (#808). A context name is not a cluster: the kubeconfig can be edited between the
@@ -418,7 +441,9 @@ A new settings file written by the backend, `cluster-access.json` in the app con
 says. Contents:
 
 - per context name: `environment` (value or null), `environment_source` (`detected` | `manual`),
-  `access` (`read_only` | `writable`);
+  `access` (`read_only` | `writable`), and `server`, the one they were set for: its URL in one
+  spelling, without user, password or query, and without the port when it is on this computer;
+  `other_servers` has a record of the same shape for each other server the name has had;
 - `confirm_unlock` (bool), `read_only_from_start` (set of environments), `variants` (map).
 
 Timed unlocks are in memory (managed state), never in the file. Writes are atomic (temp file and
@@ -426,11 +451,16 @@ rename). An unreadable file is set aside (`cluster-access.json.bad`) and replace
 with every context seen again for the first time, so production comes back read-only; the user is
 told once with a toast.
 
-Contexts are identified by name, as everywhere in the app (keychain, caches, identity colours).
+A version that knows no servers reads the record of a name as before, the one set last, and writes
+`server` and `other_servers` back as it found them. What it changes, it changes for that server.
+
+Contexts are identified by name and server here (§4.3), by name elsewhere (caches, identity
+colours, endpoints).
 
 ### 7.2 Commands
 
-Names left to the builder; what they do:
+Names left to the builder; what they do, each for contexts named with the server the kubeconfig
+gives them:
 
 - **read the state**: per context of the current kubeconfig, label, its source, access (with the
   end time of a timed unlock), and the preferences of §6.3–6.4. Loading the contexts records the
@@ -446,8 +476,8 @@ the settings file and the guard are in the Tauri crate.
 
 ### 7.3 Exec sessions
 
-`ExecState` records the context of each session at `start_exec`; `exec_send` is checked against
-it (§4.4).
+The context and the server of each session are recorded at `start_exec`; `exec_send` is checked
+against them (§4.4).
 
 ## 8. Tests
 
@@ -471,7 +501,11 @@ it (§4.4).
   - `exec_send` refused after the session's context becomes read-only, `stop_exec` allowed;
   - first sight: production read-only, others writable, a vanished context keeps its record;
   - settings file: round trip, atomic write, unreadable file set aside and defaults applied;
-  - a label set by hand survives a change of variants.
+  - a label set by hand survives a change of variants;
+  - another server of a name goes through first sight, in the guard too, and leaves what was set for
+    the first; a timed unlock ends then, and its drain stops; the same server spelled otherwise, or
+    local on another port, keeps all of it (#809);
+  - a file with no servers keeps its accesses; an older version's save loses none.
 - **Desktop unit**: the chip and badge in each state; the menu entries per state; the confirmation
   on and off ("Don't ask again" sets the preference); each control of §5.4 with
   `aria-disabled`, description, no call to the backend when pressed; the drawer line; shell input
@@ -515,7 +549,8 @@ Mine, to check:
 6. **Changing a label never changes read-only on its own**; Production by hand offers to lock.
 7. **Port-forward allowed, shell blocked**, dry-run of resources blocked.
 8. **Open shell at the end of an unlock stays open with input off.**
-9. **State in a backend settings file**, timed unlocks in memory; context identified by name.
+9. **State in a backend settings file**, timed unlocks in memory; context identified by name, and
+   by its server since #809.
 10. **No rail menu**: the menu is on the top bar chip and in Preferences.
 11. **Simple confirmation** (no typed name), "Make writable" tonal, focus on Cancel.
 12. **Neutral environment chip**; `warning` only for "writable for a while"; nothing shown for

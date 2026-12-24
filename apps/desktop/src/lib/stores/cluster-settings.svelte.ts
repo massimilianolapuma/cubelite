@@ -6,6 +6,10 @@
  * window's change, the end of a timed unlock). The backend refuses a write to
  * a read-only cluster whatever the webview shows; `lockReason` lets the write
  * controls say so before they are pressed.
+ *
+ * A label and an access are of a context on a server (#809): each call names
+ * the server the kubeconfig gives the context now, and `byName` is what the
+ * backend answered for that one.
  */
 
 import { listen } from "@tauri-apps/api/event";
@@ -28,11 +32,15 @@ import {
 import { defaultVariants } from "#lib/environment.ts";
 import { errorMessage } from "#lib/errors.ts";
 import { focusOrigin } from "#lib/focus-origin.ts";
+import { app } from "./app.svelte";
 import { clock } from "./clock.svelte";
 import { toasts } from "./toasts.svelte";
 
 /** A context's access as shown: `timed` is writable until its unlock ends. */
 export type AccessState = "read_only" | "writable" | "timed";
+
+/** The server the context `name` has in the kubeconfig as the app shows it. */
+const serverOf = (name: string): string | null => app.expectedOf(name)?.cluster_server ?? null;
 
 class ClusterSettingsStore {
   byName = $state<Record<string, ContextEnvironment>>({});
@@ -44,9 +52,14 @@ class ClusterSettingsStore {
   /**
    * The unlock waiting for the confirmation dialog, and where the focus goes
    * back when the dialog closes (recorded when asked, while a menu that asked
-   * is still open).
+   * is still open). The unlock is for the server the context had then.
    */
-  pendingUnlock = $state<{ name: string; duration: UnlockFor; returnFocus?: HTMLElement | null } | null>(null);
+  pendingUnlock = $state<{
+    name: string;
+    server: string | null;
+    duration: UnlockFor;
+    returnFocus?: HTMLElement | null;
+  } | null>(null);
 
   /** The names of the last load, for a reload on the event. */
   #names: string[] = [];
@@ -98,7 +111,7 @@ class ClusterSettingsStore {
     const notSaved = new Map(this.#notSaved);
     let answer: ClusterSettings;
     try {
-      answer = await fetchClusterSettings(this.#names);
+      answer = await fetchClusterSettings(this.#names.map((name) => ({ name, server: serverOf(name) })));
     } catch {
       // Labels are an aid: without them the app works as before.
       return;
@@ -121,7 +134,7 @@ class ClusterSettingsStore {
     const seq = ++this.#seq;
     let answer: ClusterSettings;
     try {
-      answer = await setClusterEnvironment(name, setting);
+      answer = await setClusterEnvironment(name, serverOf(name), setting);
     } catch (e) {
       toasts.push(`Could not set the environment: ${errorMessage(e)}`, "err");
       return false;
@@ -136,10 +149,10 @@ class ClusterSettingsStore {
    */
   async requestUnlock(name: string, duration: UnlockFor): Promise<void> {
     if (this.confirmUnlock) {
-      this.pendingUnlock = { name, duration, returnFocus: focusOrigin() };
+      this.pendingUnlock = { name, server: serverOf(name), duration, returnFocus: focusOrigin() };
       return;
     }
-    await this.#makeWritable(name, duration);
+    await this.#makeWritable(name, serverOf(name), duration);
   }
 
   /** The dialog's "Make writable"; `dontAskAgain` turns the confirmation off. */
@@ -147,7 +160,7 @@ class ClusterSettingsStore {
     const pending = this.pendingUnlock;
     if (!pending) return;
     this.pendingUnlock = null;
-    await this.#makeWritable(pending.name, pending.duration);
+    await this.#makeWritable(pending.name, pending.server, pending.duration);
     if (dontAskAgain) await this.setAccessPreferences({ confirmUnlock: false });
   }
 
@@ -164,7 +177,7 @@ class ClusterSettingsStore {
     const seq = ++this.#seq;
     let answer: ClusterSettings;
     try {
-      answer = await makeClusterReadOnly(name);
+      answer = await makeClusterReadOnly(name, serverOf(name));
     } catch (e) {
       toasts.push(`Could not make ${name} read-only: ${errorMessage(e)}`, "err");
       return false;
@@ -215,11 +228,11 @@ class ClusterSettingsStore {
     return true;
   }
 
-  async #makeWritable(name: string, duration: UnlockFor): Promise<boolean> {
+  async #makeWritable(name: string, server: string | null, duration: UnlockFor): Promise<boolean> {
     const seq = ++this.#seq;
     let answer: ClusterSettings;
     try {
-      answer = await makeClusterWritable(name, duration);
+      answer = await makeClusterWritable(name, server, duration);
     } catch (e) {
       toasts.push(`Could not make ${name} writable: ${errorMessage(e)}`, "err");
       return false;

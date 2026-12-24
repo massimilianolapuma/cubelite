@@ -20,7 +20,7 @@ use cubelite_core::{ExpectedCluster, KubeClient, KubeconfigError};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-use super::cluster_access::ClusterAccessState;
+use super::cluster_access::{ClusterAccessState, ClusterKey};
 use super::write_guard::Refusal;
 
 /// Why a cordon or an uncordon was not written, as the webview receives it:
@@ -139,6 +139,8 @@ struct RunningDrain {
     context: String,
     /// What the context meant when it started: its evictions go there.
     expected: ExpectedCluster,
+    /// What its access is kept under.
+    cluster: ClusterKey,
     node: String,
     stop: DrainStop,
     progress: Option<DrainProgress>,
@@ -175,7 +177,7 @@ impl DrainState {
     }
 
     /// Record the drain `id` of `node` on `context`, and give its stop. At
-    /// most one drain runs per node (§5.4); one that ended makes room. An id
+    /// most one drain runs per node of a cluster (§5.4); one that ended makes room. An id
     /// is never used twice.
     fn begin(
         &self,
@@ -188,7 +190,8 @@ impl DrainState {
     ) -> Result<DrainStop, String> {
         let mut drains = self.lock();
         Self::prune(&mut drains, now);
-        let same_node = |d: &RunningDrain| d.node == node && d.context == context;
+        let cluster = ClusterKey::new(context, expected.cluster_server.as_deref());
+        let same_node = |d: &RunningDrain| d.node == node && d.cluster == cluster;
         if drains
             .values()
             .any(|d| same_node(d) && d.ended_at.is_none())
@@ -206,6 +209,7 @@ impl DrainState {
                 kubeconfig_path: kubeconfig_path.to_string(),
                 context: context.to_string(),
                 expected: expected.clone(),
+                cluster,
                 node: node.to_string(),
                 stop: stop.clone(),
                 progress: None,
@@ -237,18 +241,18 @@ impl DrainState {
     }
 
     /// Stop the running drains of every cluster that may not be written now,
-    /// as `may_write` answers for its context.
-    fn stop_locked(&self, may_write: impl Fn(&str) -> bool) {
+    /// as `may_write` answers for it.
+    fn stop_locked(&self, may_write: impl Fn(&ClusterKey) -> bool) {
         // Copied out first: a drain that reports its progress does not wait
         // for the answers.
-        let running: Vec<(String, DrainStop)> = self
+        let running: Vec<(ClusterKey, DrainStop)> = self
             .lock()
             .values()
             .filter(|d| d.ended_at.is_none())
-            .map(|d| (d.context.clone(), d.stop.clone()))
+            .map(|d| (d.cluster.clone(), d.stop.clone()))
             .collect();
-        for (context, stop) in running {
-            if !may_write(&context) {
+        for (cluster, stop) in running {
+            if !may_write(&cluster) {
                 stop.stop_read_only();
             }
         }
@@ -294,14 +298,14 @@ pub(crate) fn stop_locked_drains<R: Runtime>(app: &AppHandle<R>) {
     ) else {
         return;
     };
-    drains.stop_locked(|context| access.write_allowed(context));
+    drains.stop_locked(|cluster| access.write_allowed(cluster));
 }
 
-/// Whether `context` may be written now, for a drain about to write: not
+/// Whether `cluster` may be written now, for a drain about to write: not
 /// before the settings are loaded.
-fn may_write<R: Runtime>(app: &AppHandle<R>, context: &str) -> bool {
+fn may_write<R: Runtime>(app: &AppHandle<R>, cluster: &ClusterKey) -> bool {
     app.try_state::<ClusterAccessState>()
-        .is_some_and(|access| access.write_allowed(context))
+        .is_some_and(|access| access.write_allowed(cluster))
 }
 
 /// Runs its closure when dropped: at the end of a task, whether it returned
@@ -351,6 +355,7 @@ pub async fn start_drain<R: Runtime>(
             return Err(NodeWriteFailure::no_client(e));
         }
     };
+    let cluster = ClusterKey::new(&context, expected.cluster_server.as_deref());
     let id = drain_id.clone();
     tauri::async_runtime::spawn(async move {
         let event = format!("drain-progress:{id}");
@@ -364,7 +369,7 @@ pub async fn start_drain<R: Runtime>(
                 pods,
                 DrainTiming::default(),
                 &stop,
-                || may_write(&app, &context),
+                || may_write(&app, &cluster),
                 |progress| {
                     drains.record(&id, progress, Instant::now());
                     // Ignore emit errors: the window may have been closed.
@@ -663,7 +668,7 @@ mod tests {
             "aks-pool1-1".into(),
             vec![],
             "prod-aks".into(),
-            ExpectedCluster::default(),
+            there(),
         )
         .await;
         assert_eq!(
@@ -704,6 +709,11 @@ mod tests {
 
     const PROD: &str = "aks-prod-01-emm";
 
+    /// `context` where these drains run.
+    fn on(context: &str) -> ClusterKey {
+        ClusterKey::new(context, there().cluster_server.as_deref())
+    }
+
     /// A mock app with its cluster settings in `dir`, at a time set by hand.
     fn app_with_access(dir: &tempfile::TempDir) -> (tauri::App<MockRuntime>, TestClock) {
         let clock = TestClock::at(1_800_000_000);
@@ -724,7 +734,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (app, clock) = app_with_access(&dir);
         app.state::<ClusterAccessState>()
-            .make_writable(PROD, UnlockFor::Minutes(5))
+            .make_writable(&on(PROD), UnlockFor::Minutes(5))
             .expect("unlock");
         let prod = begin(&app, "d1", PROD);
         let other = begin(&app, "d2", "minikube");
@@ -746,9 +756,14 @@ mod tests {
         let (app, _) = app_with_access(&dir);
         let minikube = begin(&app, "d1", "minikube");
         let other = begin(&app, "d2", "kind-dev");
-        make_cluster_read_only(app.handle().clone(), app.state(), "minikube".into())
-            .await
-            .expect("read-only");
+        make_cluster_read_only(
+            app.handle().clone(),
+            app.state(),
+            "minikube".into(),
+            there().cluster_server,
+        )
+        .await
+        .expect("read-only");
         assert!(minikube.is_stopped());
         assert!(!other.is_stopped());
     }
@@ -758,15 +773,48 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (app, _) = app_with_access(&dir);
         app.state::<ClusterAccessState>()
-            .make_writable(PROD, UnlockFor::Always)
+            .make_writable(&on(PROD), UnlockFor::Always)
             .expect("writable");
         let prod = begin(&app, "d1", PROD);
         let (other, _) = ClusterAccessState::load(dir.path().join(FILE_NAME));
-        other.make_read_only(PROD).expect("locked elsewhere");
+        other.make_read_only(&on(PROD)).expect("locked elsewhere");
         // A write check has read the change already: the tick still acts on it.
-        assert!(!app.state::<ClusterAccessState>().write_allowed(PROD));
+        assert!(!app.state::<ClusterAccessState>().write_allowed(&on(PROD)));
         tick_once(app.handle());
         assert!(prod.is_stopped());
+    }
+
+    #[test]
+    fn a_name_that_goes_to_another_server_leaves_the_drains_of_the_first_without_its_unlock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (app, _) = app_with_access(&dir);
+        let access = app.state::<ClusterAccessState>();
+        for context in [PROD, "eu-prod"] {
+            access
+                .make_writable(&on(context), UnlockFor::Minutes(60))
+                .expect("unlock");
+        }
+        let prod = begin(&app, "d1", PROD);
+        let other = begin(&app, "d2", "eu-prod");
+        access.settings(&[ClusterKey::new(PROD, Some("https://b:6443")), on("eu-prod")]);
+        tick_once(app.handle());
+        assert!(prod.is_stopped());
+        assert!(!other.is_stopped());
+    }
+
+    #[test]
+    fn a_node_of_the_same_name_on_another_server_is_another_node() {
+        let drains = DrainState::default();
+        let elsewhere = ExpectedCluster {
+            cluster_server: Some("https://b:6443".to_string()),
+            ..there()
+        };
+        let mut begin = |id: &str, on: &ExpectedCluster| {
+            drains.begin(id, KC, PROD, on, "aks-pool1-1", Instant::now())
+        };
+        assert!(begin("d1", &there()).is_ok());
+        assert!(begin("d2", &elsewhere).is_ok());
+        assert!(begin("d3", &elsewhere).is_err());
     }
 
     /// An API server on this machine for a node cordoned already: every
@@ -843,11 +891,13 @@ mod tests {
         // the first evictions are being answered; each eviction asks first.
         let dir = tempfile::tempdir().expect("tempdir");
         let (app, _) = app_with_access(&dir);
-        assert!(app.state::<ClusterAccessState>().write_allowed("minikube"));
+        // The server below, on whatever port it gets.
+        let here = ClusterKey::new("minikube", Some("http://127.0.0.1"));
+        assert!(app.state::<ClusterAccessState>().write_allowed(&here));
         let settings = dir.path().join(FILE_NAME);
         let (url, evictions) = api_server(move || {
             let (other, _) = ClusterAccessState::load(settings.clone());
-            other.make_read_only("minikube").expect("locked elsewhere");
+            other.make_read_only(&here).expect("locked elsewhere");
         })
         .await;
         let kubeconfig = dir.path().join("config");

@@ -480,13 +480,15 @@ class ClustersStore {
     const origin = this.#origin;
     if (origin !== null && origin.cluster !== null && moved.includes(origin.cluster)) origin.moved = true;
     const activeMoved = active !== null && moved.includes(active);
+    // Asked for the server its context had: also when that is not the active one.
+    const unlocking = clusterSettings.pendingUnlock;
+    if (unlocking && moved.includes(unlocking.name)) clusterSettings.cancelPendingUnlock();
     if (activeMoved) {
       mutations.cancelDrafts();
       void resources.stopWatching();
       resources.clear();
       this.connectionState = "unknown";
       this.unreachableReason = null;
-      if (clusterSettings.pendingUnlock?.name === active) clusterSettings.cancelPendingUnlock();
     }
     if (connecting !== null) {
       // The switch goes on, from the start if its target is another server.

@@ -37,7 +37,7 @@ use serde_json::Value;
 use tauri::ipc::{Invoke, InvokeBody};
 use tauri::{Manager, Runtime};
 
-use super::cluster_access::ClusterAccessState;
+use super::cluster_access::{ClusterAccessState, ClusterKey};
 use super::{is_log_popout, is_main_window};
 
 /// What a command does to the cluster.
@@ -209,22 +209,22 @@ pub fn kind_of(command: &str) -> Option<Kind> {
         .map(|(_, kind)| *kind)
 }
 
-/// The context of each live shell session, by session id. Kept apart from
+/// The cluster of each live shell session, by session id. Kept apart from
 /// `ExecState` (behind a tokio mutex) so the synchronous guard can read it.
 #[derive(Default)]
-pub struct ExecContexts(Mutex<HashMap<String, String>>);
+pub struct ExecContexts(Mutex<HashMap<String, ClusterKey>>);
 
 impl ExecContexts {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, String>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, ClusterKey>> {
         // A panic while holding the lock leaves plain data behind: keep it.
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Record the context session `id` was started on.
-    pub fn insert(&self, id: String, context: String) {
-        self.lock().insert(id, context);
+    /// Record the cluster session `id` was started on.
+    pub fn insert(&self, id: String, cluster: ClusterKey) {
+        self.lock().insert(id, cluster);
     }
 
     /// Forget session `id`.
@@ -232,8 +232,8 @@ impl ExecContexts {
         self.lock().remove(id);
     }
 
-    /// The context session `id` was started on, while it lives.
-    pub fn get(&self, id: &str) -> Option<String> {
+    /// The cluster session `id` was started on, while it lives.
+    pub fn get(&self, id: &str) -> Option<ClusterKey> {
         self.lock().get(id).cloned()
     }
 }
@@ -338,7 +338,7 @@ fn string_arg<'a>(args: Option<&'a Value>, key: &str) -> Option<&'a str> {
 /// Whether `command`, invoked with `args` (`None`: a body that is not JSON),
 /// may run. A write needs a string `context` that is writable now and an
 /// `expected` server, a [`Kind::SecretRead`] the same but writable; an
-/// `exec_send` follows its session's context, and passes for a session that
+/// `exec_send` follows its session's cluster, and passes for a session that
 /// is not live (the command then answers that it has ended). A command not
 /// in [`COMMANDS`] is refused as a write with no context, whatever it names.
 pub fn check(
@@ -347,30 +347,30 @@ pub fn check(
     access: &ClusterAccessState,
     exec: &ExecContexts,
 ) -> Result<(), Refusal> {
-    let context = match kind_of(command) {
+    let cluster = match kind_of(command) {
         // Not classified: refused whatever it names, so it fails closed.
         None => return Err(Refusal::no_context()),
         Some(Kind::Read) => return Ok(()),
         Some(kind @ (Kind::Write | Kind::SecretRead)) => {
             let context = string_arg(args, "context").ok_or_else(Refusal::no_context)?;
-            expected_cluster(args).ok_or_else(Refusal::no_server)?;
+            let expected = expected_cluster(args).ok_or_else(Refusal::no_server)?;
             if kind == Kind::SecretRead {
                 return Ok(());
             }
-            context.to_string()
+            ClusterKey::new(context, expected.cluster_server.as_deref())
         }
         Some(Kind::WriteBySession) => {
             let id = string_arg(args, "sessionId").ok_or_else(Refusal::no_context)?;
             match exec.get(id) {
-                Some(context) => context,
+                Some(cluster) => cluster,
                 None => return Ok(()),
             }
         }
     };
-    if access.write_allowed(&context) {
+    if access.write_allowed(&cluster) {
         Ok(())
     } else {
-        Err(Refusal::read_only(&context))
+        Err(Refusal::read_only(&cluster.name))
     }
 }
 
@@ -499,6 +499,11 @@ mod tests {
             "cluster_source": "/k/config",
             "user_source": "/k/config"
         })
+    }
+
+    /// `context` there.
+    fn on(context: &str) -> ClusterKey {
+        ClusterKey::new(context, Some("https://api.example"))
     }
 
     fn no_server() -> Refusal {
@@ -695,7 +700,7 @@ mod tests {
         let t = f.clock.now();
         let args = json!({ "context": PROD, "expected": server() });
         f.access
-            .make_writable(PROD, UnlockFor::Minutes(5))
+            .make_writable(&on(PROD), UnlockFor::Minutes(5))
             .expect("unlock");
         f.clock.set(t + Duration::from_secs(5 * 60 - 1));
         assert_eq!(f.check("scale_deployment", Some(&args)), Ok(()));
@@ -709,10 +714,10 @@ mod tests {
     #[test]
     fn exec_send_follows_its_session() {
         let f = fixture();
-        f.exec.insert("s1".to_string(), "minikube".to_string());
+        f.exec.insert("s1".to_string(), on("minikube"));
         let send = json!({ "sessionId": "s1", "data": "ls\n" });
         assert_eq!(f.check("exec_send", Some(&send)), Ok(()));
-        f.access.make_read_only("minikube").expect("lock");
+        f.access.make_read_only(&on("minikube")).expect("lock");
         assert_eq!(
             f.check("exec_send", Some(&send)),
             Err(read_only("minikube"))
@@ -724,10 +729,41 @@ mod tests {
     }
 
     #[test]
+    fn a_write_follows_the_access_of_the_server_it_names_not_of_the_name() {
+        let f = fixture();
+        f.access
+            .make_writable(&on(PROD), UnlockFor::Always)
+            .expect("by hand");
+        f.access.make_read_only(&on("minikube")).expect("by hand");
+        let write = |context: &str, url: &str| {
+            f.check(
+                "delete_pod",
+                Some(&json!({ "context": context, "expected": { "cluster_server": url } })),
+            )
+        };
+        assert_eq!(write(PROD, "https://API.example:443/"), Ok(()));
+        assert_eq!(write(PROD, "https://other.example"), Err(read_only(PROD)));
+        assert_eq!(
+            write("minikube", "https://api.example"),
+            Err(read_only("minikube"))
+        );
+        assert_eq!(write("minikube", "https://other.example"), Ok(()));
+        // An open shell types on the server it was started on.
+        let send = json!({ "sessionId": "s1", "data": "ls\n" });
+        f.exec.insert("s1".to_string(), on("minikube"));
+        assert_eq!(
+            f.check("exec_send", Some(&send)),
+            Err(read_only("minikube"))
+        );
+        // What is not the URL of a server has no access to follow.
+        assert_eq!(write("minikube", "not a url"), Err(read_only("minikube")));
+    }
+
+    #[test]
     fn exec_send_unknown_session_passes() {
         // Review Focus 5: the command answers "The shell session has ended."
         let f = fixture();
-        f.access.make_read_only("minikube").expect("lock");
+        f.access.make_read_only(&on("minikube")).expect("lock");
         assert_eq!(
             f.check(
                 "exec_send",
@@ -754,8 +790,8 @@ mod tests {
     fn exec_contexts_insert_get_remove() {
         let exec = ExecContexts::default();
         assert_eq!(exec.get("s1"), None);
-        exec.insert("s1".to_string(), "minikube".to_string());
-        assert_eq!(exec.get("s1").as_deref(), Some("minikube"));
+        exec.insert("s1".to_string(), on("minikube"));
+        assert_eq!(exec.get("s1"), Some(on("minikube")));
         exec.remove("s1");
         assert_eq!(exec.get("s1"), None);
     }
@@ -765,7 +801,9 @@ mod tests {
         // Review Focus 2. `minikube` is read-only by hand: defaults would
         // make it writable, so only memory kept can refuse it.
         let f = fixture();
-        f.access.make_read_only("minikube").expect("lock by hand");
+        f.access
+            .make_read_only(&on("minikube"))
+            .expect("lock by hand");
         let refused = |why: &str| {
             for context in [PROD, "minikube"] {
                 assert_eq!(

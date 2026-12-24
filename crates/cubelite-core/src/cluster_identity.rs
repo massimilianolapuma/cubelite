@@ -181,6 +181,19 @@ pub fn same_server(a: &str, b: &str) -> bool {
     a == b || (!one.is_empty() && one == other)
 }
 
+/// The server at `url`, to keep what the user set for it: equal for two
+/// spellings of one server ([`normalized`]), and for two ports of a server on
+/// this computer, which minikube, kind and k3d change when they start again.
+/// Never a user or a password. `None` for what is not the URL of a server.
+pub fn server_key(url: &str) -> Option<String> {
+    let mut url = url::Url::parse(&normalized(url)).ok()?;
+    url.host()?;
+    if is_local(url.as_str()) {
+        url.set_port(None).ok()?;
+    }
+    Some(url.as_str().trim_end_matches('/').to_string())
+}
+
 /// Whether `server` is on this computer, as minikube, kind and k3d clusters
 /// are. k3d writes `0.0.0.0`, which connects to loopback.
 fn is_local(server: &str) -> bool {
@@ -498,6 +511,43 @@ mod tests {
         }
         assert!(!same_server("https://127.0.0.1:1", "https://127.0.0.1:2"));
         assert!(!same_server("not a url", "nor this"));
+    }
+
+    #[test]
+    fn what_is_set_for_a_server_is_kept_under_one_key() {
+        for same in [
+            "https://api.example/",
+            "https://api.example:443",
+            "https://API.Example",
+            "https://user:secret@api.example/?token=secret#x",
+        ] {
+            assert_eq!(server_key(same).as_deref(), Some("https://api.example"));
+        }
+        // minikube, kind and k3d come back on another port.
+        for (one, other) in [
+            ("https://127.0.0.1:32771", "https://127.0.0.1:49153/"),
+            ("https://localhost:6443", "https://LOCALHOST"),
+            ("https://0.0.0.0:6550", "https://0.0.0.0:6551"),
+            ("https://[::1]:1", "https://[::1]:2"),
+        ] {
+            assert_eq!(server_key(one), server_key(other), "{one}");
+            assert!(server_key(one).is_some());
+        }
+        for (one, other) in [
+            ("https://api.example:6443", "https://api.example"),
+            ("http://api.example", "https://api.example"),
+            ("https://192.168.49.2:8443", "https://192.168.49.2:8444"),
+            (
+                "https://127.0.0.1:1/k8s/clusters/a",
+                "https://127.0.0.1:1/k8s/clusters/b",
+            ),
+            ("http://127.0.0.1:1", "https://127.0.0.1:1"),
+        ] {
+            assert_ne!(server_key(one), server_key(other), "{one}");
+        }
+        for none in ["", "not a url", "localhost:6443", "10.0.0.1"] {
+            assert_eq!(server_key(none), None, "{none}");
+        }
     }
 
     fn exec(args: &str, env: &str) -> String {

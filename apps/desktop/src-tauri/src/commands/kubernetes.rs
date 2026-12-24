@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+use super::cluster_access::ClusterKey;
 use super::write_guard::{ExecContexts, WriteError};
 
 /// The sentence to show: a client error's reason alone, without the error-kind
@@ -209,11 +210,12 @@ pub async fn start_exec<R: Runtime>(
         .await;
     });
 
-    // The write guard checks `exec_send` against this context (#662). The
-    // context goes in before the session, under the same lock: no input can
+    // The write guard checks `exec_send` against this cluster (#662). The
+    // cluster goes in before the session, under the same lock: no input can
     // reach a session the guard has no context for.
+    let cluster = ClusterKey::new(&context, expected.cluster_server.as_deref());
     app.state::<ExecContexts>()
-        .insert(session_id.clone(), context);
+        .insert(session_id.clone(), cluster);
     sessions.insert(
         session_id,
         ExecEntry {
@@ -1627,7 +1629,10 @@ mod exec_session_tests {
         // stopped leaves no context behind for the write guard.
         let sessions = ExecState::default();
         let contexts = ExecContexts::default();
-        contexts.insert("s1".to_string(), "minikube".to_string());
+        contexts.insert(
+            "s1".to_string(),
+            ClusterKey::new("minikube", Some("https://a:6443")),
+        );
         assert!(forget_session(&sessions, &contexts, "s1").await.is_none());
         assert_eq!(contexts.get("s1"), None);
         // A session never started: nothing to forget, no error.

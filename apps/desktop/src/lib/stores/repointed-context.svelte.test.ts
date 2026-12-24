@@ -268,7 +268,7 @@ describe.each(["preferences", "file-change"] as const)("the active context means
     app.view = "deployments";
     vi.mocked(tauri.resourceFacts).mockReturnValue(new Promise(() => {}));
     void resourceEditor.open(resources.deployments[0]);
-    clusterSettings.pendingUnlock = { name: "default", duration: "always" };
+    clusterSettings.pendingUnlock = { name: "default", server: A, duration: "always" };
     repoint();
     await clusters.reloadKubeconfig(reason);
     expect(resourceEditor.target).toBeNull();
@@ -756,7 +756,7 @@ describe("connecting by itself", () => {
     app.view = "pods";
     app.selectedPod = resources.pods[0];
     app.podFilter = "db";
-    clusterSettings.pendingUnlock = { name: "default", duration: "always" };
+    clusterSettings.pendingUnlock = { name: "default", server: A, duration: "always" };
     specs[BOTH].default = dropped;
     sent = [];
     await clusters.reloadKubeconfig("file-change");
@@ -1066,6 +1066,21 @@ describe("an action taken before the app has seen the kubeconfig edited (#808)",
     await reloading;
     expect(activeClusterRef()!.expected?.user_source).toBe("/x/b.yaml");
     expect(await mutations.restartDeployment("default", "api")).toBe(true);
+  });
+
+  it("an unlock asked for a context that is not the active one closes too when that one moves", async () => {
+    clusterSettings.pendingUnlock = { name: "lab", server: LAB, duration: "always" };
+    await clusters.reloadKubeconfig("file-change");
+    expect(clusterSettings.pendingUnlock).not.toBeNull();
+    specs[BOTH].lab = { source: "/x/lab.yaml", server: B };
+    await clusters.reloadKubeconfig("file-change");
+    expect(clusterSettings.pendingUnlock).toBeNull();
+    expect(vi.mocked(tauri.clusterSettings).mock.lastCall).toEqual([
+      [
+        { name: "default", server: A },
+        { name: "lab", server: B },
+      ],
+    ]);
   });
 
   it("two refusals at once read the kubeconfig once", async () => {

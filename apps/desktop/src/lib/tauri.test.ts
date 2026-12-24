@@ -506,17 +506,20 @@ describe("kubeconfig wrapper arguments", () => {
 });
 
 describe("cluster settings bindings (#662)", () => {
-  it("clusterSettings passes the context names", async () => {
+  it("clusterSettings passes each context with its server", async () => {
     mockedInvoke.mockResolvedValueOnce({ contexts: [], variants: {}, recovered: false });
-    await clusterSettings(["a", "b"]);
-    expect(mockedInvoke).toHaveBeenCalledWith("cluster_settings", { contexts: ["a", "b"] });
+    await clusterSettings([{ name: "a", server: "https://a" }, { name: "b", server: null }]);
+    expect(mockedInvoke).toHaveBeenCalledWith("cluster_settings", {
+      contexts: [{ name: "a", server: "https://a" }, { name: "b", server: null }],
+    });
   });
 
   it("setClusterEnvironment passes the context and the setting as the backend reads it", async () => {
     mockedInvoke.mockResolvedValueOnce({ contexts: [], variants: {}, recovered: false });
-    await setClusterEnvironment("a", { source: "manual", value: "test" });
+    await setClusterEnvironment("a", "https://a", { source: "manual", value: "test" });
     expect(mockedInvoke).toHaveBeenCalledWith("set_cluster_environment", {
       context: "a",
+      server: "https://a",
       setting: { source: "manual", value: "test" },
     });
   });
@@ -530,16 +533,16 @@ describe("cluster settings bindings (#662)", () => {
 
   it("makeClusterWritable passes the context and the duration as the backend reads it", async () => {
     mockedInvoke.mockResolvedValueOnce({}).mockResolvedValueOnce({});
-    await makeClusterWritable("a", 15);
-    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", duration: 15 });
-    await makeClusterWritable("a", "always");
-    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", duration: "always" });
+    await makeClusterWritable("a", "https://a", 15);
+    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", server: "https://a", duration: 15 });
+    await makeClusterWritable("a", "https://a", "always");
+    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", server: "https://a", duration: "always" });
   });
 
   it("makeClusterReadOnly passes the context", async () => {
     mockedInvoke.mockResolvedValueOnce({ contexts: [], variants: {}, recovered: false });
-    await makeClusterReadOnly("a");
-    expect(mockedInvoke).toHaveBeenCalledWith("make_cluster_read_only", { context: "a" });
+    await makeClusterReadOnly("a", "https://a");
+    expect(mockedInvoke).toHaveBeenCalledWith("make_cluster_read_only", { context: "a", server: "https://a" });
   });
 
   it("setClusterAccessPreferences sends only what is set, in the names Tauri maps to snake case", async () => {
