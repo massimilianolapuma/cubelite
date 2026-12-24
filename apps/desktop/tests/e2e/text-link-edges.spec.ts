@@ -1,5 +1,5 @@
-// The text buttons in the primary colour (ACCENT_LINK_CLASS): in forced colours
-// each has an edge that clears its words; with no such theme it is no wider than
+// The text buttons (ACCENT_LINK_CLASS, and UI_LINK_CLASS for Kibana, Grafana and
+// the banner's second button): in forced colours each has an edge that clears its words; with no such theme it is no wider than
 // they are (#805).
 import { type Locator, type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
@@ -23,6 +23,14 @@ const DEFAULT_PROMETHEUS = {
   grafanaUrl: null,
   skipTlsVerify: false,
 };
+const KIBANA = {
+  target: { kind: "in-cluster", namespace: "logging", service: "quickstart-es-http", port: 9200, https: true },
+  indexPattern: "logs-*",
+  preset: "ecs",
+  kibanaUrl: "https://kibana.example",
+  skipTlsVerify: false,
+};
+const GRAFANA = { ...DEFAULT_PROMETHEUS, grafanaUrl: "https://grafana.example" };
 const names = ["default", "a", "b", "c", "d", "lost", "gone"];
 const LACKING = {
   namespaces: names.map((name) => ({ name, phase: "Active" })),
@@ -37,11 +45,15 @@ async function boot(page: Page, saved: Record<string, unknown>, found: Record<st
       window.localStorage.setItem("cubelite.onboardingSeen", "true");
       for (const [key, value] of Object.entries(entries)) window.localStorage.setItem(`cubelite.${key}`, JSON.stringify(value));
       if (detected) window.__detectedIntegrations = detected;
-      // Preferences' own Detect, which the shared mock does not answer.
+      // Preferences' own Detect, which the shared mock does not answer, and an
+      // Elasticsearch that refuses to be enabled when `found` says so.
       const tauri = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> } })
         .__TAURI_INTERNALS__;
       const invoke = tauri.invoke.bind(tauri);
-      tauri.invoke = async (cmd, args) => (cmd === "elastic_detect" ? (detected?.elasticServices ?? []) : invoke(cmd, args));
+      tauri.invoke = async (cmd, args) => {
+        if (cmd === "elastic_test" && detected?.refuses) throw "connection refused";
+        return cmd === "elastic_detect" ? (detected?.elasticServices ?? []) : invoke(cmd, args);
+      };
     },
     [saved, found] as const,
   );
@@ -55,6 +67,31 @@ const PLACES: Record<string, (page: Page, check: Check) => Promise<void>> = {
   "the banner of the integrations found": async (page, check) => {
     await boot(page, {}, FOUND);
     await check("Enable", page.getByTestId("integrations-banner").getByRole("button", { name: "Enable" }));
+    await check("Review, beside Enable", page.getByTestId("integrations-banner").getByRole("button", { name: "Review" }));
+  },
+  "the banner of an integration that could not be enabled": async (page, check) => {
+    await boot(page, {}, { ...FOUND, refuses: true });
+    const banner = page.getByTestId("integrations-banner");
+    await banner.getByRole("button", { name: "Enable" }).click();
+    await expect(banner).toHaveAttribute("data-tone", "err");
+    await check("Review, after a failure", banner.getByRole("button", { name: "Review" }));
+  },
+  "the links to Kibana and Grafana": async (page, check) => {
+    await boot(page, { "elastic.endpoints": { "prod-aks": KIBANA }, "prometheus.endpoints": { "prod-aks": GRAFANA } });
+    const aside = page.getByRole("complementary");
+    await aside.getByText("Pods", { exact: true }).click();
+    await page.getByText("api-0", { exact: true }).click();
+    const pod = page.getByRole("dialog", { name: "api-0" });
+    await check("Logs in Kibana, pod", pod.getByRole("button", { name: "Logs in Kibana" }));
+    await check("Metrics in Grafana, pod", pod.getByRole("button", { name: "Metrics in Grafana" }));
+    await aside.getByText("Deployments", { exact: true }).click();
+    await page.getByText("api", { exact: true }).click();
+    const deployment = page.getByRole("dialog", { name: "api" });
+    await check("Logs in Kibana, deployment", deployment.getByRole("button", { name: "Logs in Kibana" }));
+    await check("Metrics in Grafana, deployment", deployment.getByRole("button", { name: "Metrics in Grafana" }));
+    await deployment.getByRole("button", { name: "Logs", exact: true }).click();
+    await page.getByTestId("logs-source").getByRole("radio", { name: "History" }).click();
+    await check("Open in Kibana, Logs", page.getByRole("main").getByRole("button", { name: "Open in Kibana" }));
   },
   "the banner that offers a review only": async (page, check) => {
     await boot(page, {}, { ...FOUND, elasticsearchOneClick: false });
