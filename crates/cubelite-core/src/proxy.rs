@@ -14,13 +14,15 @@ use base64::Engine;
 use http::{HeaderValue, Uri};
 use hyper::rt::{Read, Write};
 use hyper_timeout::TimeoutConnector;
-use hyper_util::client::legacy::connect::proxy::{SocksV5, Tunnel};
+use hyper_util::client::legacy::connect::proxy::Tunnel;
 use hyper_util::client::legacy::connect::{Connection, HttpConnector};
 use hyper_util::client::legacy::{Client as HyperClient, Error as HyperError};
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use kube::client::{retry::RetryPolicy, Body, ConfigExt};
 use kube::{Client, Config};
 use percent_encoding::percent_decode_str;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tower::retry::RetryLayer;
 use tower::{BoxError, Service, ServiceBuilder, ServiceExt};
 
@@ -43,7 +45,8 @@ impl std::fmt::Display for Proxy {
 
 const NO_SCHEME: &str = "it has no scheme: write http://, https:// or socks5:// before the host";
 const NOT_ENCODED: &str =
-    "a '/', '?' or '#' in the user or password must be percent-encoded (%2F, %3F, %23)";
+    "a '/', '\\', '?' or '#' in the user or password must be percent-encoded \
+     (%2F, %5C, %3F, %23)";
 
 impl Proxy {
     /// Reads a proxy's URL. The errors never quote it: it can hold a password.
@@ -66,9 +69,9 @@ impl Proxy {
                 ))
             }
         };
-        // Cut there, a password would be read as the path and its start as
-        // the port.
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        // Cut there, a password would be read as the path, and its start as
+        // the port or the user as the host.
+        let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
         if rest[end..].contains('@') {
             return Err(NOT_ENCODED.to_string());
         }
@@ -110,9 +113,14 @@ impl Proxy {
     /// The proxy `env` sets for `server`, as Go's `ProxyFromEnvironment`:
     /// `HTTPS_PROXY`, or `HTTP_PROXY` for a plain http server, unless
     /// `NO_PROXY` or loopback says to go straight; each name also in lower
-    /// case. Two differences: `0.0.0.0`, which k3d writes, and `LocalHost` in
-    /// any letters count as this computer, and a value that cannot be read is
-    /// an error, where Go leaves it out without a word.
+    /// case. What differs from Go:
+    /// - `0.0.0.0` (k3d writes it), `::` and `localhost` in any letters count
+    ///   as this computer too;
+    /// - a proxy that cannot be used is an error, where Go connects directly
+    ///   or fails later;
+    /// - in `NO_PROXY`, brackets need no port after them (`[fd00::1]`), and a
+    ///   block of IPv4 addresses written as IPv6 is not known;
+    /// - `REQUEST_METHOD`, set for a CGI program, is not looked at.
     pub(crate) fn of_environment(
         server: &Uri,
         env: impl Fn(&str) -> Option<String>,
@@ -154,14 +162,21 @@ impl Proxy {
         let way = format!("context '{context}', through the proxy {self}");
         match self.uri.scheme_str() {
             Some("socks5") => {
-                let mut socks = SocksV5::new(self.uri.clone(), tcp);
-                if let Some((user, password)) = &self.auth {
-                    socks = socks.with_auth(user.clone(), password.clone());
-                }
+                let proxy = self.clone();
+                let socks = tower::service_fn(move |server: Uri| {
+                    let (proxy, tcp) = (proxy.clone(), tcp.clone());
+                    async move {
+                        let mut socket = tcp.oneshot(proxy.uri).await?.into_inner();
+                        socks5(&mut socket, &server, proxy.auth.as_ref()).await?;
+                        Ok::<_, BoxError>(TokioIo::new(socket))
+                    }
+                });
                 over(socks, config, way)
             }
-            // The proxy's certificate is checked as the cluster's is, with
-            // the kubeconfig's CA: kubectl does the same.
+            // The proxy's certificate is checked as the server's is, by the
+            // kubeconfig's CA and for its tls-server-name when it has them,
+            // and not at all with insecure-skip-tls-verify: kubectl does the
+            // same.
             Some("https") => {
                 let tls = config.rustls_https_connector_with_connector(tcp)?;
                 over(self.tunnel(tls)?, config, way)
@@ -184,7 +199,93 @@ impl Proxy {
     }
 }
 
-/// `server` with its port written: hyper-util's proxies take 443 for any
+/// Asks a SOCKS5 proxy for a connection to `server` (RFC 1928 and 1929).
+/// hyper-util's own sends an IPv6 address as a name, brackets included.
+async fn socks5(
+    socket: &mut TcpStream,
+    server: &Uri,
+    auth: Option<&(String, String)>,
+) -> Result<(), BoxError> {
+    const NOT_SOCKS: &str = "the proxy did not answer as a SOCKS5 proxy does";
+    let host = server.host().unwrap_or_default();
+    let port = server.port_u16().unwrap_or(443);
+
+    // With a user, none is offered too, as Go does.
+    let ways: &[u8] = if auth.is_some() {
+        &[5, 2, 0, 2]
+    } else {
+        &[5, 1, 0]
+    };
+    socket.write_all(ways).await?;
+    let mut answer = [0; 2];
+    socket.read_exact(&mut answer).await?;
+    match (answer, auth) {
+        ([5, 0], _) => {}
+        ([5, 2], Some((user, password))) => {
+            // `Proxy::parse` has checked that each length fits its byte.
+            let mut request = vec![1];
+            for text in [user, password] {
+                request.push(u8::try_from(text.len())?);
+                request.extend_from_slice(text.as_bytes());
+            }
+            socket.write_all(&request).await?;
+            socket.read_exact(&mut answer).await?;
+            if answer[1] != 0 {
+                return Err("the proxy refused the user and password".into());
+            }
+        }
+        ([5, 0xff], None) => return Err("the proxy asks for a user and password".into()),
+        ([5, 0xff], Some(_)) => return Err("the proxy takes no user and password, nor none".into()),
+        _ => return Err(NOT_SOCKS.into()),
+    }
+
+    let mut request = vec![5, 1, 0];
+    match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            request.push(1);
+            request.extend_from_slice(&ip.octets());
+        }
+        Ok(IpAddr::V6(ip)) => {
+            request.push(4);
+            request.extend_from_slice(&ip.octets());
+        }
+        Err(_) => {
+            let length = u8::try_from(host.len()).map_err(|_| "the server's name is too long")?;
+            request.extend_from_slice(&[3, length]);
+            request.extend_from_slice(host.as_bytes());
+        }
+    }
+    request.extend_from_slice(&port.to_be_bytes());
+    socket.write_all(&request).await?;
+    let mut answer = [0; 4];
+    socket.read_exact(&mut answer).await?;
+    if answer[0] != 5 {
+        return Err(NOT_SOCKS.into());
+    }
+    let problem = match answer[1] {
+        0 => {
+            // The address it connected from is of no use, but must be read.
+            let length = match answer[3] {
+                1 => 4,
+                3 => usize::from(socket.read_u8().await?),
+                4 => 16,
+                _ => return Err(NOT_SOCKS.into()),
+            };
+            socket.read_exact(&mut vec![0; length + 2]).await?;
+            return Ok(());
+        }
+        2 => "not allowed by its rules",
+        3 => "network unreachable",
+        4 => "host unreachable",
+        5 => "connection refused",
+        6 => "timed out",
+        8 => "it does not take this type of address",
+        _ => "general failure",
+    };
+    Err(format!("the proxy could not connect to {host}:{port}: {problem}").into())
+}
+
+/// `server` with its port written: hyper-util's tunnel takes 443 for any
 /// server that names none.
 fn with_port(server: Uri) -> Uri {
     if server.port().is_some() || server.scheme_str() != Some("http") {
@@ -212,6 +313,7 @@ where
     connector.set_read_timeout(config.read_timeout);
     connector.set_write_timeout(config.write_timeout);
     let client: HyperClient<_, Body> = HyperClient::builder(TokioExecutor::new()).build(connector);
+    let server = with_port(config.cluster_url.clone());
     let retry = config
         .default_retry
         .then(|| RetryLayer::new(RetryPolicy::server_retry()));
@@ -224,7 +326,7 @@ where
             if !error.is_connect() {
                 return error.into();
             }
-            let reason = reason(&error);
+            let reason = reason(&error, &server);
             Unreachable {
                 way: way.clone(),
                 reason,
@@ -247,12 +349,26 @@ struct Unreachable {
     error: HyperError,
 }
 
-/// What is under `error`: its sources, each once.
-fn reason(error: &HyperError) -> String {
+/// What is under `error`, a connection to `server` that failed: its sources,
+/// each once.
+fn reason(error: &HyperError, server: &Uri) -> String {
     let mut texts: Vec<String> = Vec::new();
     let mut source = std::error::Error::source(error);
     while let Some(error) = source {
-        let text = error.to_string();
+        let text = match error.to_string() {
+            // hyper-util's text for any answer to CONNECT but 200 and 407.
+            text if text == "tunnel error: unsuccessful" => {
+                let (host, port) = (server.host().unwrap_or_default(), server.port_u16());
+                let port = port.unwrap_or(443);
+                let why = if port == 443 {
+                    ""
+                } else {
+                    ": it may allow only port 443"
+                };
+                format!("the proxy refused to connect to {host}:{port}{why}")
+            }
+            text => text,
+        };
         if texts.last() != Some(&text) {
             texts.push(text);
         }
@@ -261,11 +377,7 @@ fn reason(error: &HyperError) -> String {
     if texts.is_empty() {
         return error.to_string();
     }
-    // Said also when the kubeconfig has no user and the proxy wants one.
-    texts.join(": ").replace(
-        "server does not support user/pass authentication",
-        "the proxy refused the way to sign in (user and password, or none)",
-    )
+    texts.join(": ")
 }
 
 /// Whether the server `host`, on `port`, is reached without the proxy of the
@@ -298,6 +410,9 @@ fn goes_straight(host: &str, port: u16, no_proxy: &str) -> bool {
                 _ => (entry.as_str(), ""),
             },
         };
+        if name.is_empty() {
+            return false;
+        }
         if !only_port.is_empty() && only_port != port.to_string() {
             return false;
         }
@@ -441,8 +556,53 @@ mod tests {
             ("https://[fd00::1]:6443", "[fd00::1]:443", false),
             ("https://[fd00::1]:6443", "fd00::/8", true),
             ("https://api.example", ",:443,.,", false),
+            ("https://api.example.", "", false),
+            ("https://api.example.:6443", " ,:6443,[]:6443", false),
         ] {
             assert_eq!(straight(server, no_proxy), expected, "{server} {no_proxy}");
         }
+    }
+
+    /// A tunnel to a server that neither reads nor answers.
+    async fn to_a_silent_server(set: impl Fn(&mut Config), body: usize) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _ = crate::integration::http_builder(false); // Installs ring.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let proxy = format!("http://{}", listener.local_addr().expect("addr"));
+        let held = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.expect("read"));
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 X\r\n\r\n")
+                .await
+                .expect("write");
+            std::future::pending::<()>().await;
+            drop(socket);
+        });
+        let mut config = Config::new("http://api.example".parse().expect("uri"));
+        (config.read_timeout, config.write_timeout) = (None, None);
+        set(&mut config);
+        let proxy = Proxy::parse(&proxy).expect("proxy");
+        let client = proxy.client(config, "c").expect("client");
+        let request = http::Request::post("/x")
+            .body(vec![0; body])
+            .expect("request");
+        let answer = client.request_text(request);
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(10), answer).await;
+        held.abort();
+        answer.expect("in time").expect_err("no answer").to_string()
+    }
+
+    #[tokio::test]
+    async fn the_timeouts_of_the_configuration_count_in_the_tunnel() {
+        let short = Some(std::time::Duration::from_millis(200));
+        to_a_silent_server(|config| config.read_timeout = short, 0).await;
+        // More than the buffers between the two take.
+        to_a_silent_server(|config| config.write_timeout = short, 64 << 20).await;
     }
 }

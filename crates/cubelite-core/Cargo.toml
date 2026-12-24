@@ -34,7 +34,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The proxy of a cluster (`src/proxy.rs`, #807): the parts kube and reqwest are
 # already built from.
 hyper = "1"
-hyper-util = { version = "0.1.20", features = ["client-legacy", "client-proxy", "http1", "tokio"] }
+# 0.1.21 reads the answer of a proxy that comes in pieces.
+hyper-util = { version = "0.1.21", features = ["client-legacy", "client-proxy", "http1", "tokio"] }
 hyper-timeout = "0.5"
 tower = { version = "0.5", features = ["retry", "util"] }
 percent-encoding = "2"

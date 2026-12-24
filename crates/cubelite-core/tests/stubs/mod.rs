@@ -7,6 +7,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use cubelite_core::KubeClient;
 use futures::{SinkExt, StreamExt};
@@ -70,20 +71,57 @@ async fn head(socket: &mut (impl AsyncRead + Unpin)) -> io::Result<String> {
 /// its shell (says "hello") and its ports (send back what they get). Every
 /// request without the token is refused.
 pub async fn api_server(tls: Option<Tls>) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
-            tokio::spawn(answer(tls.clone(), socket));
-        }
-    });
-    addr
+    Api::start(tls, 0).await.addr
 }
 
-async fn answer(tls: Option<Tls>, socket: TcpStream) -> io::Result<()> {
+/// The API server with a record of its requests.
+pub struct Api {
+    pub addr: SocketAddr,
+    /// The head of each request.
+    heads: Arc<Mutex<Vec<String>>>,
+}
+
+impl Api {
+    /// It answers the first `busy` requests with a 503.
+    pub async fn start(tls: Option<Tls>, busy: usize) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let heads = Arc::default();
+        let api = Self { addr, heads };
+        let heads = api.heads.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(answer(tls.clone(), socket, heads.clone(), busy));
+            }
+        });
+        api
+    }
+
+    /// The heads so far, which are then forgotten.
+    pub fn take_heads(&self) -> Vec<String> {
+        std::mem::take(&mut self.heads.lock().expect("heads"))
+    }
+}
+
+async fn answer(
+    tls: Option<Tls>,
+    socket: TcpStream,
+    heads: Arc<Mutex<Vec<String>>>,
+    busy: usize,
+) -> io::Result<()> {
     let mut socket = accept(tls, socket).await?;
     loop {
         let head = head(&mut socket).await?;
+        let requests = {
+            let mut heads = heads.lock().expect("heads");
+            heads.push(head.clone());
+            heads.len()
+        };
+        if requests <= busy {
+            let refusal = "HTTP/1.1 503 X\r\ncontent-length: 0\r\n\r\n";
+            socket.write_all(refusal.as_bytes()).await?;
+            continue;
+        }
         let path = head.split(' ').nth(1).unwrap_or_default().to_string();
         if !head.contains(&format!("Bearer {TOKEN}")) {
             let refusal = "HTTP/1.1 401 X\r\ncontent-length: 0\r\n\r\n";
@@ -177,6 +215,18 @@ pub enum Kind {
     HttpRefusing(u16),
     /// SOCKS5; with user and password when true.
     Socks5(bool),
+    /// SOCKS5, answered with this error.
+    Socks5Refusing(u8),
+}
+
+/// Sends `bytes` one at a time, each in a packet of its own.
+async fn trickle(socket: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
+    for byte in bytes {
+        socket.write_all(&[*byte]).await?;
+        socket.flush().await?;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    Ok(())
 }
 
 /// A proxy that leads to `upstream` whatever it is asked for.
@@ -234,9 +284,13 @@ async fn greet(kind: Kind, socket: TcpStream) -> io::Result<(Option<Box<dyn Stre
             let mut socket = accept(None, socket).await?;
             Ok((None, connect(&mut socket, status).await?))
         }
+        Kind::Socks5Refusing(error) => {
+            let mut socket = socket;
+            Ok((None, socks5(&mut socket, false, error).await?))
+        }
         Kind::Socks5(auth) => {
             let mut socket = socket;
-            let asked = socks5(&mut socket, auth).await?;
+            let asked = socks5(&mut socket, auth, 0).await?;
             Ok((Some(Box::new(socket)), asked))
         }
     }
@@ -254,11 +308,11 @@ async fn connect(socket: &mut Box<dyn Stream>, status: u16) -> io::Result<String
         None => target.to_string(),
     };
     let answer = format!("HTTP/1.1 {status} X\r\n\r\n");
-    socket.write_all(answer.as_bytes()).await?;
+    trickle(socket, answer.as_bytes()).await?;
     Ok(asked)
 }
 
-async fn socks5(socket: &mut TcpStream, auth: bool) -> io::Result<String> {
+async fn socks5(socket: &mut TcpStream, auth: bool, error: u8) -> io::Result<String> {
     async fn text(socket: &mut TcpStream) -> io::Result<String> {
         let mut bytes = vec![0; socket.read_u8().await?.into()];
         socket.read_exact(&mut bytes).await?;
@@ -272,23 +326,27 @@ async fn socks5(socket: &mut TcpStream, auth: bool) -> io::Result<String> {
         socket.write_all(&[5, 0xff]).await?;
         return Err(io::Error::other("no method"));
     }
-    socket.write_all(&[5, method]).await?;
+    trickle(socket, &[5, method]).await?;
     let mut credentials = String::new();
     if auth {
         assert_eq!(socket.read_u8().await?, 1);
         let user = text(socket).await?;
         credentials = format!(" {user}:{}", text(socket).await?);
-        socket.write_all(&[1, 0]).await?;
+        trickle(socket, &[1, 0]).await?;
     }
     let mut request = [0; 4];
     socket.read_exact(&mut request).await?;
     let host = match request[3] {
         1 => std::net::Ipv4Addr::from(socket.read_u32().await?).to_string(),
         3 => text(socket).await?,
+        4 => {
+            let ip = std::net::Ipv6Addr::from(socket.read_u128().await?);
+            format!("the address [{ip}]")
+        }
         other => panic!("address type {other}"),
     };
     let port = socket.read_u16().await?;
-    socket.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+    trickle(socket, &[5, error, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
     Ok(format!("{host}:{port}{credentials}"))
 }
 
@@ -347,6 +405,19 @@ impl Kubeconfig {
         std::fs::write(&path, config.to_string()).expect("write kubeconfig");
         let path = path.to_string_lossy().into_owned();
         Self { _dir: dir, path }
+    }
+
+    /// Adds `more` to the cluster and to the user.
+    pub fn with(self, cluster: serde_json::Value, user: serde_json::Value) -> Self {
+        let text = std::fs::read_to_string(&self.path).expect("read kubeconfig");
+        let mut config: serde_json::Value = serde_json::from_str(&text).expect("json");
+        for (place, more) in [("/clusters/0/cluster", cluster), ("/users/0/user", user)] {
+            let place = config.pointer_mut(place).and_then(|v| v.as_object_mut());
+            let more = more.as_object().expect("object").clone();
+            place.expect("object").extend(more);
+        }
+        std::fs::write(&self.path, config.to_string()).expect("write kubeconfig");
+        self
     }
 
     pub async fn client(&self) -> Result<KubeClient, cubelite_core::KubeconfigError> {

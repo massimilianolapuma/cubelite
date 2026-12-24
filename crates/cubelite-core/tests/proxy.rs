@@ -9,7 +9,8 @@ use cubelite_core::logs::stream_pod_logs;
 use cubelite_core::portforward::forward_pod_port;
 use cubelite_core::{KubeClient, ResourceInfo, ResourceType, ResourceWatcher, WatchEvent};
 use futures::StreamExt;
-use stubs::{api_server, Kind, Kubeconfig, Proxy, Tls, HOST, TOKEN};
+use serde_json::json;
+use stubs::{api_server, Api, Kind, Kubeconfig, Proxy, Tls, HOST, TOKEN};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Everything the app does with a cluster: requests, a watch, a log, a shell
@@ -164,6 +165,7 @@ async fn a_proxy_that_refuses_is_named_without_its_password() {
     let refusing = |status| Proxy::start(Kind::HttpRefusing(status), api);
     let (asks, denies) = (refusing(407).await, refusing(403).await);
     let socks = Proxy::start(Kind::Socks5(true), api).await;
+    let denying = Proxy::start(Kind::Socks5Refusing(2), api).await;
     for (scheme, addr, user, problem) in [
         (
             "http",
@@ -171,13 +173,24 @@ async fn a_proxy_that_refuses_is_named_without_its_password() {
             "mallory:s3cret@",
             "proxy authorization required",
         ),
-        ("http", denies.addr, "mallory:s3cret@", "unsuccessful"),
-        ("http", closed, "mallory:s3cret@", "failed to create"),
-        ("socks5", closed, "mallory:s3cret@", "failed to create"),
-        ("socks5", socks.addr, "", "refused the way to sign in"),
+        (
+            "http",
+            denies.addr,
+            "mallory:s3cret@",
+            "the proxy refused to connect to api.cubelite.invalid:6443: it may allow only port 443",
+        ),
+        ("http", closed, "mallory:s3cret@", "Connection refused"),
+        ("socks5", closed, "mallory:s3cret@", "Connection refused"),
+        ("socks5", socks.addr, "", "asks for a user and password"),
+        (
+            "socks5",
+            denying.addr,
+            "",
+            "could not connect to api.cubelite.invalid:6443: not allowed by its rules",
+        ),
     ] {
         let url = format!("{scheme}://{user}{addr}");
-        let file = Kubeconfig::new(&format!("https://{HOST}"), Some(&url), None);
+        let file = Kubeconfig::new(&format!("https://{HOST}:6443"), Some(&url), None);
         let client = file.client().await.expect("client");
         let error = client.server_version().await.expect_err("refused");
         let error = error.to_string();
@@ -206,6 +219,8 @@ async fn a_proxy_url_that_cannot_be_used_says_why_without_its_password() {
         ("socks5://mallory:s3cret@", "host"),
         ("http://mallory:12/s3cret@proxy:3128", "percent-encoded"),
         ("socks5://mallory:12#s3cret@proxy:3128", "percent-encoded"),
+        ("http://mallory\\s3cret:x@proxy:3128", "%5C"),
+        ("socks5://mallory:12\\s3cret@proxy:3128", "%5C"),
         ("http://s3cret%ff@proxy:3128", "UTF-8"),
         (
             &format!("socks5://mallory:s3cret{}@proxy", "x".repeat(250)),
@@ -257,4 +272,124 @@ async fn a_silent_proxy_does_not_hold_a_probe() {
     let version = tokio::time::timeout(Duration::from_secs(10), probe.server_version());
     let error = version.await.expect("in time").expect_err("no answer");
     assert!(error.to_string().contains("through the proxy"), "{error}");
+}
+
+/// A port of 443 is no reason to be refused.
+#[tokio::test]
+async fn a_refusal_on_port_443_gives_no_reason() {
+    let proxy = Proxy::start(Kind::HttpRefusing(302), api_server(None).await).await;
+    let url = format!("http://{}", proxy.addr);
+    let file = Kubeconfig::new(&format!("https://{HOST}"), Some(&url), None);
+    let client = file.client().await.expect("client");
+    let error = client
+        .server_version()
+        .await
+        .expect_err("refused")
+        .to_string();
+    let end = format!("the proxy refused to connect to {HOST}:443");
+    assert!(error.ends_with(&end), "{error}");
+}
+
+#[tokio::test]
+async fn an_ipv6_server_goes_to_the_proxy_as_an_address() {
+    let api = api_server(None).await;
+    for (kind, scheme, asked) in [
+        (Kind::Http(None), "http", "CONNECT [fd00::1]:6443"),
+        (Kind::Socks5(false), "socks5", "the address [fd00::1]:6443"),
+    ] {
+        let proxy = Proxy::start(kind, api).await;
+        let url = format!("{scheme}://{}", proxy.addr);
+        let file = Kubeconfig::new("http://[fd00::1]:6443", Some(&url), None);
+        let client = file.client().await.expect("client");
+        client.server_version().await.expect("version");
+        assert_eq!(proxy.asked(), [asked]);
+    }
+}
+
+/// As Go: both ways to sign in are offered.
+#[tokio::test]
+async fn a_socks5_proxy_that_wants_no_password_is_used_with_one() {
+    let proxy = Proxy::start(Kind::Socks5(false), api_server(None).await).await;
+    let url = format!("socks5://me:pw@{}", proxy.addr);
+    let file = Kubeconfig::new(&format!("http://{HOST}"), Some(&url), None);
+    let client = file.client().await.expect("client");
+    client.server_version().await.expect("version");
+}
+
+/// The client of a proxy is made here, the one without by kube: what they
+/// send must not differ.
+#[tokio::test]
+async fn the_same_requests_are_sent_with_and_without_a_proxy() {
+    let api = Api::start(None, 1).await;
+    let mut sent = Vec::new();
+    for (kind, scheme) in [
+        (Kind::Http(None), ""),
+        (Kind::Http(None), "http"),
+        (Kind::Socks5(false), "socks5"),
+    ] {
+        let proxy = Proxy::start(kind, api.addr).await;
+        let url = (!scheme.is_empty()).then(|| format!("{scheme}://{}", proxy.addr));
+        let user = json!({ "as": "jane", "as-groups": ["dev", "ops"] });
+        let file = Kubeconfig::new(&format!("http://{}", api.addr), url.as_deref(), None)
+            .with(json!({}), user);
+        let client = file.client().await.expect("client");
+        client.server_version().await.expect("after a 503");
+        client.list_pods(Some("d")).await.expect("pods");
+        assert_eq!(proxy.asked().is_empty(), scheme.is_empty());
+        sent.push(api.take_heads());
+    }
+    let direct = &sent[0];
+    assert_eq!(direct.len(), 3, "the first is sent again: {direct:?}");
+    for part in ["impersonate-user: jane", "group: dev", "group: ops", TOKEN] {
+        assert!(direct.iter().all(|head| head.contains(part)), "{part}");
+    }
+    assert_eq!(direct, &sent[1], "http");
+    assert_eq!(direct, &sent[2], "socks5");
+}
+
+#[tokio::test]
+async fn the_certificate_of_the_server_is_checked_through_the_tunnel() {
+    let (tls, other) = (Tls::new(), Tls::new());
+    let api = Api::start(Some(tls.clone()), 0).await;
+    for (kind, scheme) in [(Kind::Http(None), "http"), (Kind::Socks5(false), "socks5")] {
+        for (host, ca, name, accepted) in [
+            (HOST, &other, None, false),
+            ("other.invalid", &tls, None, false),
+            ("other.invalid", &tls, Some(HOST), true),
+            (HOST, &tls, Some("other.invalid"), false),
+        ] {
+            let proxy = Proxy::start(kind.clone(), api.addr).await;
+            let url = format!("{scheme}://{}", proxy.addr);
+            let cluster = name.map_or(json!({}), |name| json!({ "tls-server-name": name }));
+            let file = Kubeconfig::new(&format!("https://{host}"), Some(&url), Some(ca))
+                .with(cluster, json!({}));
+            let client = file.client().await.expect("client");
+            let version = client.server_version().await;
+            let case = format!("{scheme} {host} {name:?}: {version:?}");
+            assert_eq!(version.is_ok(), accepted, "{case}");
+            assert_eq!(!api.take_heads().is_empty(), accepted, "{case}");
+            assert_eq!(proxy.asked().len(), 1, "{case}");
+        }
+    }
+}
+
+/// Its user and password are for a proxy that proves who it is.
+#[tokio::test]
+async fn the_certificate_of_an_https_proxy_is_checked() {
+    let (tls, other) = (Tls::new(), Tls::new());
+    let api = api_server(Some(tls.clone())).await;
+    for (cluster, accepted) in [
+        (json!({}), false),
+        // As kubectl: this is for the proxy too.
+        (json!({ "insecure-skip-tls-verify": true }), true),
+    ] {
+        let proxy = Proxy::start(Kind::Http(Some(other.clone())), api).await;
+        let url = format!("https://me:pw@{}", proxy.addr);
+        let ca = (!accepted).then_some(&tls);
+        let file =
+            Kubeconfig::new(&format!("https://{HOST}"), Some(&url), ca).with(cluster, json!({}));
+        let client = file.client().await.expect("client");
+        assert_eq!(client.server_version().await.is_ok(), accepted);
+        assert_eq!(!proxy.asked().is_empty(), accepted);
+    }
 }
