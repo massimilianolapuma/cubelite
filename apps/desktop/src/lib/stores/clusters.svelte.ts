@@ -208,6 +208,7 @@ class ClustersStore {
     // A scale still held in the debounce was made on the cluster being left:
     // drop it at the click, before any await lets its timer fire (#682).
     mutations.cancelDrafts();
+    resources.dropUntoldFallback();
     try {
       await resources.stopWatching();
       if (epoch !== this.#switchEpoch) return;

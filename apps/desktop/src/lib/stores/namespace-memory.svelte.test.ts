@@ -338,6 +338,47 @@ describe("what writes", () => {
     expect(saved()).toEqual({ prod: names(["a"]) });
   });
 
+  /** scoped, whose fallback to team-a gets no answer. */
+  async function fallBackUnanswered() {
+    allowed = { scoped: ["team-a"] };
+    vi.mocked(listPods).mockImplementation((_kc, ns, c) =>
+      c === "scoped" && ns !== null ? Promise.reject(TIMEOUT) : answer("pods", c, ns, () => []),
+    );
+    await clusters.switchCluster("scoped");
+    expect([clusters.connectionState, app.fellBackTo]).toEqual(["unreachable", "team-a"]);
+    vi.mocked(listPods).mockImplementation((_kc, ns, c) => answer("pods", c, ns, () => []));
+  }
+
+  it("a fallback whose first load got no answer, once one does (#804)", async () => {
+    remember({});
+    await fallBackUnanswered();
+    expect(saved()).toBeNull();
+    await clusters.retry();
+    expect(saved()).toEqual({ scoped: names(["team-a"]) });
+    // Once: forgotten since, the next loads do not bring it back.
+    namespaceMemory.forgetAll();
+    await clusters.retry();
+    await resources.load();
+    expect(namespaceMemory.count).toBe(0);
+  });
+
+  it("not such a fallback when a choice, or a switch that is cancelled, comes first (#804)", async () => {
+    remember({});
+    await fallBackUnanswered();
+    vi.mocked(probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+    await clusters.cancelSwitch();
+    await clusters.retry();
+    expect([app.namespaces, saved()]).toEqual([["team-a"], null]);
+
+    await clusters.switchCluster("lab");
+    await fallBackUnanswered();
+    app.selectNamespaces(["team-b"]);
+    await clusters.retry();
+    expect(saved()).toEqual({ scoped: names(["team-b"]) });
+  });
+
   it("not a restore, a cancelled switch, a retry or a kubeconfig reload; nor anything with the switch off", async () => {
     const write = vi.spyOn(window.localStorage, "setItem");
     const written = () => write.mock.calls.map(([key]) => key).filter((key) => key.includes("namespaces"));
@@ -512,6 +553,41 @@ describe("a remembered namespace that is gone", () => {
       "The namespace remembered for scoped no longer exists (old).",
       expect.stringContaining("Showing team-a"),
     ]);
+  });
+
+  it("none left, and the fallback's first load gets no answer: both are said on the Retry that gets one (#804)", async () => {
+    allowed = { scoped: ["team-a"] };
+    remember({ scoped: ["old"] });
+    vi.mocked(listPods)
+      .mockResolvedValueOnce(scoped([]))
+      .mockRejectedValueOnce(forbidden("pods"))
+      .mockRejectedValueOnce(TIMEOUT);
+    await clusters.switchCluster("scoped");
+    expect([clusters.connectionState, app.fellBackTo, toasts.items.length]).toEqual(["unreachable", "team-a", 0]);
+    expect(saved()).toEqual({ scoped: names(["old"]) });
+    await clusters.retry();
+    expect(toastTexts()).toEqual([
+      "The namespace remembered for scoped no longer exists (old).",
+      expect.stringContaining("Showing team-a"),
+    ]);
+    expect(saved()).toEqual({ scoped: names(["team-a"]) });
+  });
+
+  it("the same with a switch cancelled in between: only what was left out is said, and what is shown (#804)", async () => {
+    allowed = { scoped: ["team-a"] };
+    remember({ scoped: ["old"] });
+    vi.mocked(listPods)
+      .mockResolvedValueOnce(scoped([]))
+      .mockRejectedValueOnce(forbidden("pods"))
+      .mockRejectedValueOnce(TIMEOUT);
+    await clusters.switchCluster("scoped");
+    vi.mocked(probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+    await clusters.cancelSwitch();
+    expect(app.namespaces).toEqual(["team-a"]);
+    expect(toastTexts()).toEqual(["old is no longer on scoped, so it was left out. Showing team-a."]);
+    expect(saved()).toEqual({});
   });
 
   it("none left, and the fallback comes with a later load: nothing says that all are shown", async () => {

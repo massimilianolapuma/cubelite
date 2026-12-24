@@ -54,7 +54,7 @@ import { isKindView } from "#lib/resource-kinds.ts";
 import { ask, chunks, kept, NOTHING_HELD, settle, type HeldFor, type ListFailure, type ScopedAnswer } from "#lib/scoped-list.ts";
 import { needsAttention } from "#lib/status.ts";
 import { app } from "./app.svelte";
-import { clusterRef, onScreen } from "./cluster-ref";
+import { clusterRef, onScreen, type ClusterRef } from "./cluster-ref";
 import { dynamic } from "./dynamic.svelte";
 import { namespaceAccess } from "./namespace-access.svelte";
 import { namespaceMemory } from "./namespace-memory.svelte";
@@ -232,6 +232,8 @@ class ResourcesStore {
   #watching = false;
   /** The toasts that say why other namespaces are shown than were asked for. */
   #namespaceToasts: number[] = [];
+  /** The fallback no load has succeeded for yet, so not said nor remembered (#804). */
+  #untoldFallback: { on: ClusterRef; namespace: string } | null = null;
   #reloadTimer: ReturnType<typeof setTimeout> | null = null;
   /** Ends the wait the first event of a burst started, however many follow. */
   #reloadDeadline: ReturnType<typeof setTimeout> | null = null;
@@ -327,7 +329,9 @@ class ResourcesStore {
       }
       const gone = this.#goneSinceRestore(cluster, nsRefused);
       if (gone.length > 0) return await this.#leaveOut(cluster, gone);
-      this.#settleRestore(cluster);
+      const fallback = this.#answeredFallback();
+      this.#settleRestore(cluster, fallback !== null);
+      if (fallback !== null) this.#tellFallback(cluster, fallback);
       this.onAnswer?.();
       void this.#loadMetrics(kc, selected, cluster, current);
       // Keep the currently open extra view in sync with refresh/watch cycles.
@@ -342,22 +346,35 @@ class ResourcesStore {
 
   /**
    * The cluster refused the pods of all namespaces at connect and the user has
-   * chosen none: show the context's namespace instead, and say so (#764).
+   * chosen none: show the context's namespace instead (#764), and say so with
+   * the first load that succeeds for it (#804).
    */
-  async #fallBack(cluster: string, namespace: string): Promise<boolean> {
-    const on = clusterRef(cluster);
+  #fallBack(cluster: string, namespace: string): Promise<boolean> {
     app.namespaces = [namespace];
     app.fellBackTo = namespace;
-    const answered = await this.#reselected();
-    // Not once the user has chosen, or left (a cancelled switch included).
-    if (answered && app.fellBackTo === namespace && onScreen(on)) {
-      this.#tell(fallbackText(cluster, namespace, this.listRefused("pods")));
-      // Remembered as a choice is: the next time the cluster opens on it. Not one
-      // the cluster does not have: that would be left out then, each time.
-      const missing = this.namespaces.length > 0 && !this.namespaces.some((ns) => ns.name === namespace);
-      if (!missing && app.memoryFollows) namespaceMemory.store(cluster, [namespace]);
-    }
-    return answered;
+    this.#untoldFallback = { on: clusterRef(cluster), namespace };
+    return this.#reselected();
+  }
+
+  /** The fallback the load that has just succeeded is the first one for; null when it is not. */
+  #answeredFallback(): string | null {
+    const untold = this.#untoldFallback;
+    this.#untoldFallback = null;
+    // Not once the user has chosen, or left.
+    return untold !== null && app.fellBackTo === untold.namespace && onScreen(untold.on) ? untold.namespace : null;
+  }
+
+  #tellFallback(cluster: string, namespace: string): void {
+    this.#tell(fallbackText(cluster, namespace, this.listRefused("pods")));
+    // Remembered as a choice is: the next time the cluster opens on it. Not one
+    // the cluster does not have: that would be left out then, each time.
+    const missing = this.namespaces.length > 0 && !this.namespaces.some((ns) => ns.name === namespace);
+    if (!missing && app.memoryFollows) namespaceMemory.store(cluster, [namespace]);
+  }
+
+  /** The user leaves the cluster: a fallback not said yet is not said any more, also if the switch is cancelled. */
+  dropUntoldFallback(): void {
+    this.#untoldFallback = null;
   }
 
   /**
@@ -397,14 +414,15 @@ class ResourcesStore {
    * let the memory follow, so that nothing is dropped from it unsaid. Whatever
    * ends the restore before (a switch, a quit) leaves it to the next one; a
    * cancelled switch, or a cluster that did not answer, to the next load.
+   * `fallbackTold`: this load's own toast says that the app fell back.
    */
-  #settleRestore(cluster: string): void {
+  #settleRestore(cluster: string, fallbackTold: boolean): void {
     const gone = app.unsettledRestore?.gone ?? [];
     if (gone.length === 0 || !onScreen(clusterRef(cluster))) return;
     app.unsettledRestore = null;
     if (app.memoryFollows) namespaceMemory.leaveOut(cluster, gone);
-    // What the app fell back to is said by its own toast.
-    this.#tell(leftOutToast(cluster, gone, app.fellBackTo === null ? app.namespaces : undefined));
+    // Then that toast says what is shown.
+    this.#tell(leftOutToast(cluster, gone, fallbackTold ? undefined : app.namespaces));
   }
 
   /** Load the selection the app has just changed by itself, and move to it the watches a connect already started. */
