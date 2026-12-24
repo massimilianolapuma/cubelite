@@ -6,12 +6,15 @@
 	let {
 		field = $bindable(),
 		value = $bindable(),
-		fieldHint
+		fieldHint,
+		problem
 	}: {
 		field: string;
 		value: string;
 		/** The field used when left blank. */
 		fieldHint: string;
+		/** Why the filter cannot be used as typed. */
+		problem: string | null;
 	} = $props();
 </script>
 
@@ -24,3 +27,4 @@
 		bind:value
 	/>
 </div>
+{#if problem}<p class="type-body-sm text-error">{problem}</p>{/if}

@@ -1883,14 +1883,39 @@ export function elasticCloseCursor(
   return invoke("elastic_close_cursor", { kubeconfigPath, context, endpoint, cursor });
 }
 
-/** Stores `auth` in the OS keychain, bound to `endpoint`'s origin and TLS setting. */
-export function elasticSaveAuth(context: string, endpoint: EsEndpoint, auth: EsAuth): Promise<void> {
-  return invoke("elastic_save_auth", { context, endpoint, auth });
+/**
+ * Stores `auth` in the OS keychain, bound to `endpoint`'s origin and TLS
+ * setting and, for a service in the cluster, to the cluster `context` means now.
+ */
+export function elasticSaveAuth(
+  kubeconfigPath: string,
+  context: string,
+  endpoint: EsEndpoint,
+  auth: EsAuth,
+): Promise<void> {
+  return invoke("elastic_save_auth", { kubeconfigPath, context, endpoint, auth });
 }
 
-/** Stored method for this endpoint; `none` when the stored credentials belong to another one. */
-export function elasticAuthMethod(context: string, endpoint: EsEndpoint): Promise<EsAuthMethod> {
-  return invoke<EsAuthMethod>("elastic_auth_method", { context, endpoint });
+/** What the keychain has for an endpoint, without the secret. */
+export interface StoredAuth<M extends string> {
+  method: M;
+  /** Why it cannot be used here, and what to do. */
+  problem: string | null;
+  /** What is stored belongs to another endpoint: `method` is "none", and saving "none" removes it. */
+  otherEndpoint: boolean;
+}
+
+/**
+ * Stored method for this endpoint; `none` when the stored credentials belong
+ * to another one, which `otherEndpoint` says. `problem` is a text for the user when they cannot be used on
+ * the cluster `context` means now.
+ */
+export function elasticAuthMethod(
+  kubeconfigPath: string,
+  context: string,
+  endpoint: EsEndpoint,
+): Promise<StoredAuth<EsAuthMethod>> {
+  return invoke("elastic_auth_method", { kubeconfigPath, context, endpoint });
 }
 
 /** Stores ECK's `elastic` user for this in-cluster endpoint; returns the stored method. */
@@ -2115,8 +2140,8 @@ export function prometheusSaveAuth(context: string, endpoint: PromEndpoint, auth
 }
 
 /** The stored method for this endpoint (never the secret). */
-export function prometheusAuthMethod(context: string, endpoint: PromEndpoint): Promise<PromAuthMethod> {
-  return invoke<PromAuthMethod>("prometheus_auth_method", { context, endpoint });
+export function prometheusAuthMethod(context: string, endpoint: PromEndpoint): Promise<StoredAuth<PromAuthMethod>> {
+  return invoke("prometheus_auth_method", { context, endpoint });
 }
 
 export function prometheusDisconnect(context: string): Promise<void> {

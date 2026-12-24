@@ -12,6 +12,8 @@ pub mod prometheus_cluster;
 pub mod rollout;
 pub mod secrets;
 #[cfg(test)]
+mod test_cluster;
+#[cfg(test)]
 mod ts_parity;
 mod vault;
 mod web_ui;

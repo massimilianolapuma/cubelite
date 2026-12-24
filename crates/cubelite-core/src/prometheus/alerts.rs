@@ -268,7 +268,7 @@ fn unsupported(e: &PromError) -> bool {
     match e {
         PromError::Http { status, .. } => !matches!(status, 401 | 403),
         PromError::Response(_) => true,
-        PromError::Connect(_) | PromError::Config(_) => false,
+        PromError::Connect(_) | PromError::Config(_) | PromError::TooLarge(_) => false,
     }
 }
 
