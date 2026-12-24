@@ -505,9 +505,9 @@ describe("All namespaces refused at connect (#764)", () => {
     await clusters.cancelSwitch();
   });
 
-  it("a refresh that overtakes the connect's load falls back, and moves watches already started on All", async () => {
+  it("a refresh that overtakes the connect's load falls back, and the connect waits for it to start its watches", async () => {
     // As when the timer fires during a slow first load: the overtaken load
-    // returns first and the connect goes on to start its watches on All.
+    // returns first, and says nothing of the cluster.
     const overtaken = deferred<ScopedList<PodInfo>>();
     const refresh = deferred<ScopedList<PodInfo>>();
     vi.mocked(listPods).mockReturnValueOnce(overtaken.promise).mockReturnValueOnce(refresh.promise);
@@ -515,13 +515,13 @@ describe("All namespaces refused at connect (#764)", () => {
     await vi.waitFor(() => expect(podCalls("scoped")).toHaveLength(1));
     const timer = resources.load();
     overtaken.reject(forbidden("pods"));
-    await switching;
-    expect(vi.mocked(watchResources).mock.calls.at(-1)?.[2]).toBeNull();
-    vi.mocked(watchResources).mockClear();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(app.connecting).toBe("scoped");
+    expect(watchResources).not.toHaveBeenCalled();
     refresh.reject(forbidden("pods"));
-    await timer;
-    expect(app.namespaces).toEqual(["team-a"]);
-    await vi.waitFor(() => expect(vi.mocked(watchResources).mock.calls.map(([, , ns]) => ns)).toEqual([["team-a"], ["team-a"]]));
+    await Promise.all([timer, switching]);
+    expect([app.namespaces, clusters.connectionState]).toEqual([["team-a"], "connected"]);
+    expect(vi.mocked(watchResources).mock.calls.map(([, , ns]) => ns)).toEqual([["team-a"], ["team-a"]]);
   });
 });
 

@@ -221,6 +221,9 @@ class ResourcesStore {
    */
   onAnswer: (() => void) | null = null;
 
+  /** The load started last, done or not: what an overtaken one is to wait for. Null once cleared. */
+  latestLoad: Promise<boolean | null> | null = null;
+
   #loadSeq = 0;
   #extraSeq = 0;
   #overviewSeq = 0;
@@ -268,9 +271,17 @@ class ResourcesStore {
    * Load pods + namespaces + deployments for the active cluster and
    * namespaces. Late resolutions from older ones are dropped.
    * Returns true when the cluster answered (drives connected/unreachable); a
-   * refusal (403) is an answer (#764), told by the list it refused.
+   * refusal (403) is an answer (#764), told by the list it refused. Null when
+   * it was overtaken, by a later load or a change of what is shown: that says
+   * nothing of the cluster (#796).
    */
-  async load(): Promise<boolean> {
+  load(): Promise<boolean | null> {
+    const load = this.#loadMain();
+    this.latestLoad = load;
+    return load;
+  }
+
+  async #loadMain(): Promise<boolean | null> {
     const seq = ++this.#loadSeq;
     const kc = app.kubeconfigPath;
     const cluster = app.activeCluster;
@@ -293,7 +304,7 @@ class ResourcesStore {
       // A switch changes the active cluster before it loads its lists: an
       // answer of the old cluster must not land under the new one's name. Nor
       // one of other namespaces: it would fill what counts the rows.
-      if (!current()) return true;
+      if (!current()) return null;
       const now = {
         pods: kept(this.pods, this.#held.pods, selected, pods),
         deployments: kept(this.deployments, this.#held.deployments, selected, deployments),
@@ -349,7 +360,7 @@ class ResourcesStore {
    * chosen none: show the context's namespace instead (#764), and say so with
    * the first load that succeeds for it (#804).
    */
-  #fallBack(cluster: string, namespace: string): Promise<boolean> {
+  #fallBack(cluster: string, namespace: string): Promise<boolean | null> {
     app.namespaces = [namespace];
     app.fellBackTo = namespace;
     this.#untoldFallback = { on: clusterRef(cluster), namespace };
@@ -400,7 +411,7 @@ class ResourcesStore {
    * left the cluster opens as one with nothing remembered: on all namespaces,
    * with the fallback if it refuses them, unless that one is gone too.
    */
-  #leaveOut(cluster: string, gone: readonly string[]): Promise<boolean> {
+  #leaveOut(cluster: string, gone: readonly string[]): Promise<boolean | null> {
     const opening = app.unsettledRestore?.openingNamespace ?? null;
     app.namespaces = (app.namespaces ?? []).filter((name) => !gone.includes(name));
     if (app.namespaces === null && opening !== null && !gone.includes(opening)) app.openingNamespace = opening;
@@ -426,7 +437,7 @@ class ResourcesStore {
   }
 
   /** Load the selection the app has just changed by itself, and move to it the watches a connect already started. */
-  #reselected(): Promise<boolean> {
+  #reselected(): Promise<boolean | null> {
     const loading = this.load();
     if (this.#watching) void this.startWatching();
     return loading;
@@ -803,6 +814,7 @@ class ResourcesStore {
   /** Invalidate in-flight loads and clear data (call before switching cluster). */
   clear(): void {
     this.#loadSeq++;
+    this.latestLoad = null;
     this.#extraSeq++;
     this.#overviewSeq++;
     this.dismissNamespaceToasts();

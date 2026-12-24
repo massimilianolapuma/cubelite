@@ -1132,7 +1132,8 @@ describe("an answer for a selection or a cluster that is no longer shown is drop
     const load = resources.load();
     otherSelection();
     pods.answer(scoped([pod("a", "default")]));
-    expect(await load).toBe(true);
+    // Not an answer about what is shown.
+    expect(await load).toBeNull();
     expect(resources.pods).toEqual([]);
     expect(resources.mainLoaded).toBe(false);
     expect(resources.loading).toBe(false);

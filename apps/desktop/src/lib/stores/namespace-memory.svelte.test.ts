@@ -603,10 +603,10 @@ describe("a remembered namespace that is gone", () => {
     await vi.waitFor(() => expect(podCalls("scoped")).toHaveLength(2));
     const timer = resources.load();
     overtaken.reject(forbidden("pods"));
-    await switching;
+    await new Promise((resolve) => setTimeout(resolve));
     expect(toasts.items).toEqual([]);
     refresh.reject(forbidden("pods"));
-    await timer;
+    await Promise.all([timer, switching]);
     expect(saved()).toEqual({ scoped: names(["team-a"]) });
     expect(toastTexts()).toEqual([
       "The namespace remembered for scoped no longer exists (old).",
@@ -846,20 +846,13 @@ describe("a remembered namespace that is gone", () => {
   });
 
   it("moves the watches that already started", async () => {
-    // A refresh that overtakes the connect's load, which then starts its watches.
+    // The connect gets no namespace list, and watches what was remembered; a refresh gets it.
     remember({ lab: ["old", "x"] });
-    const overtaken = deferred<ScopedList<PodInfo>>();
-    const refresh = deferred<ScopedList<PodInfo>>();
-    vi.mocked(listPods).mockReturnValueOnce(overtaken.promise).mockReturnValueOnce(refresh.promise);
-    const switching = clusters.switchCluster("lab");
-    await vi.waitFor(() => expect(podCalls("lab")).toHaveLength(1));
-    const timer = resources.load();
-    overtaken.resolve(scoped([]));
-    await switching;
+    vi.mocked(listNamespaces).mockResolvedValueOnce([]);
+    await clusters.switchCluster("lab");
     expect(vi.mocked(watchResources).mock.calls.at(-1)?.[2]).toEqual(["old", "x"]);
     vi.mocked(watchResources).mockClear();
-    refresh.resolve(scoped([]));
-    await timer;
+    await resources.load();
     await vi.waitFor(() => expect(vi.mocked(watchResources).mock.calls.map(([, , ns]) => ns)).toEqual([["x"], ["x"]]));
   });
 

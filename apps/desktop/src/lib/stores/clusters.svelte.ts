@@ -209,6 +209,8 @@ class ClustersStore {
     // drop it at the click, before any await lets its timer fire (#682).
     mutations.cancelDrafts();
     resources.dropUntoldFallback();
+    // The refresh of the cluster left: it would overtake the target's first load.
+    resources.stopAutoRefresh();
     try {
       await resources.stopWatching();
       if (epoch !== this.#switchEpoch) return;
@@ -250,22 +252,15 @@ class ClustersStore {
       if (epoch !== this.#switchEpoch) return;
       // A probe refused with a 403 was answered: the lists say what is allowed (#764).
       if (health && !health.reachable && !isRefusal(health.error ?? "")) {
-        this.connectionState = "unreachable";
-        this.unreachableReason = health.error;
+        this.#unreachable(health.error);
         return;
       }
 
-      const ok = await resources.load();
-      if (epoch !== this.#switchEpoch) return;
-      this.connectionState = ok ? "connected" : "unreachable";
-      this.unreachableReason = ok ? null : resources.error;
-      if (ok) {
-        await resources.startWatching();
-        if (epoch !== this.#switchEpoch) return;
-        resources.applyRefreshInterval();
-        // Once per connect, in the background (#527).
-        void integrations.detect(name);
-      }
+      const ok = await this.#load(epoch);
+      if (ok === null) return;
+      if (!ok) return this.#unreachable(resources.error);
+      // Integrations are looked for once per connect, in the background (#527).
+      await this.#connected(epoch);
     } finally {
       if (epoch === this.#switchEpoch) {
         app.connecting = null;
@@ -684,21 +679,14 @@ class ClustersStore {
         : Promise.resolve();
     // As retry() does, without waiting for the context write.
     const recovery = this.#recovery;
-    const ok = await resources.load();
+    const ok = await this.#load(epoch);
     if (this.#recovery !== recovery) {
       // Its state was "unreachable", and this load's answer has ended it.
       await this.#recovery;
-    } else if (epoch === this.#switchEpoch && app.activeCluster === from) {
-      this.connectionState = ok ? "connected" : "unreachable";
-      this.unreachableReason = ok ? null : resources.error;
-      if (ok) {
-        await resources.startWatching();
-        if (epoch === this.#switchEpoch) {
-          resources.applyRefreshInterval();
-          // What was found on its old server was forgotten.
-          if (origin.moved) void integrations.detect(from);
-        }
-      }
+    } else if (ok !== null && app.activeCluster === from) {
+      // What was found on its old server was forgotten.
+      if (ok) await this.#connected(epoch, origin.moved);
+      else this.#unreachable(resources.error);
     }
     await written;
   }
@@ -749,14 +737,39 @@ class ClustersStore {
     if (app.activeCluster) void dynamic.discover(app.activeCluster, true);
     const epoch = this.#switchEpoch;
     const recovery = this.#recovery;
-    const ok = await resources.load();
+    // A cluster slower than the interval would never get to answer; it starts again below.
+    resources.stopAutoRefresh();
+    const ok = await this.#load(epoch);
     // A switch started meanwhile: the state and the watches are its own.
-    if (epoch !== this.#switchEpoch) return;
+    if (ok === null) return;
     // This load, or another one meanwhile, has ended "unreachable" already.
     if (this.#recovery !== recovery) return void (await this.#recovery);
     if (ok) return this.#connected(epoch);
+    this.#unreachable(resources.error);
+  }
+
+  /** The active cluster did not answer: from here only the timed refresh asks again (#796). */
+  #unreachable(reason: string | null): void {
     this.connectionState = "unreachable";
-    this.unreachableReason = resources.error;
+    this.unreachableReason = reason;
+    resources.applyRefreshInterval();
+  }
+
+  /**
+   * Load the lists and return whether the cluster answered. A load that was
+   * overtaken does not know: the one that overtook it says so, and with none
+   * (other namespaces are shown, and nobody asked for them) another is made.
+   * Null once `epoch` is over: what is on screen is somebody else's then.
+   */
+  async #load(epoch: number): Promise<boolean | null> {
+    let load = resources.load();
+    for (;;) {
+      const answered = await load;
+      if (epoch !== this.#switchEpoch) return null;
+      if (answered !== null) return answered;
+      const later = resources.latestLoad;
+      load = later !== null && later !== load ? later : resources.load();
+    }
   }
 
   /**
@@ -771,14 +784,14 @@ class ClustersStore {
     this.#recovery = this.#connected(this.#switchEpoch);
   }
 
-  /** The active cluster answered a Retry, or by itself: connected, watched and refreshed. */
-  async #connected(epoch: number): Promise<void> {
+  /** The active cluster answered: connected, watched and refreshed; `detect`: its integrations are looked for. */
+  async #connected(epoch: number, detect = true): Promise<void> {
     this.connectionState = "connected";
     this.unreachableReason = null;
     await resources.startWatching();
     if (epoch !== this.#switchEpoch) return;
     resources.applyRefreshInterval();
-    if (app.activeCluster) void integrations.detect(app.activeCluster);
+    if (detect && app.activeCluster) void integrations.detect(app.activeCluster);
   }
 }
 
