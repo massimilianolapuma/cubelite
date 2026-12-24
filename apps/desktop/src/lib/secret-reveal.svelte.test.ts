@@ -25,7 +25,7 @@ const secret = (rv: string | null, keys = ["DB_PASSWORD", "DB_USER"]): SecretInf
   creation_timestamp: null,
 });
 
-const PROD: ClusterRef = { kubeconfig: "/home/u/.kube/config", cluster: "prod" };
+const PROD: ClusterRef = { kubeconfig: "/home/u/.kube/config", cluster: "prod", expected: null };
 
 let read: ReturnType<
   typeof vi.fn<(ns: string, name: string, key: string, on: ClusterRef) => Promise<RevealedSecretValue>>

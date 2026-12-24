@@ -73,6 +73,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   toasts.items = [];
   app.activeCluster = "prod";
+  app.contextsRead([{ name: "prod", cluster_server: "https://prod", namespace: "default", is_active: true }]);
   app.kubeconfigPath = "/k";
   app.preferencesOpen = false;
   app.preferencesSection = null;
@@ -201,7 +202,7 @@ describe("integrations banner model (#527)", () => {
       skipTlsVerify: false,
     });
     expect(elasticTest).toHaveBeenCalledWith("/k", "prod", es, { method: "eck-user" });
-    expect(elasticUseEckCredentials).toHaveBeenCalledWith("/k", "prod", es);
+    expect(elasticUseEckCredentials).toHaveBeenCalledWith("/k", "prod", expect.objectContaining({ cluster_server: "https://prod" }), es);
     expect(elasticSaveAuth).not.toHaveBeenCalled();
 
     const prom = prometheus.endpointFor("prod");

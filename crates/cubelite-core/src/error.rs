@@ -7,8 +7,9 @@ pub enum KubeconfigError {
     #[error("kubeconfig file not found: {path}")]
     FileNotFound { path: String },
 
-    /// The YAML content of a kubeconfig file could not be deserialised.
-    #[error("failed to parse kubeconfig: {source}")]
+    /// The YAML content of a kubeconfig file could not be deserialised. The
+    /// text says where and what, not the value found there; the source does.
+    #[error("failed to parse kubeconfig: {}", without_value(&source.to_string()))]
     ParseError {
         #[from]
         source: serde_yaml::Error,
@@ -21,6 +22,11 @@ pub enum KubeconfigError {
     /// A Kubernetes client could not be constructed from the config.
     #[error("kubernetes client error: {reason}")]
     ClientError { reason: String },
+
+    /// The proxy of a context cannot be used. Never quotes its URL, which can
+    /// hold a password.
+    #[error("context '{context}': {reason}")]
+    Proxy { context: String, reason: String },
 
     /// An underlying I/O error occurred while reading or writing a kubeconfig.
     #[error("I/O error: {source}")]
@@ -38,6 +44,14 @@ pub enum KubeconfigError {
     /// client error.
     #[error("kubernetes client error: {reason}")]
     Api { code: u16, reason: String },
+
+    /// The context no longer means the cluster the caller made this for
+    /// ([`crate::KubeClient::new_expecting`]): no client was made.
+    #[error("{context} {moved}. Nothing was done.")]
+    AnotherServer {
+        context: String,
+        moved: crate::expected::Moved,
+    },
 
     /// The Secret asked for does not exist.
     #[error("Secret {namespace}/{name} no longer exists")]
@@ -80,6 +94,34 @@ pub enum KubeconfigError {
         name: String,
         key: String,
     },
+}
+
+/// `problem`, the text of a YAML reader, without the value it quotes from the
+/// file: a token or a password can be there. What was expected, the path of
+/// the entry and the line stay.
+pub(crate) fn without_value(problem: &str) -> String {
+    // Each is followed by the value; the reader's own words come after it.
+    let found = [
+        ("invalid type: ", ", expected "),
+        ("invalid value: ", ", expected "),
+        ("unknown variant ", ", expected "),
+        ("unknown field ", ", expected "),
+        ("duplicate entry with key ", " at line "),
+        ("duplicate mapping key: ", ", set DuplicateKeyPolicy "),
+    ]
+    .into_iter()
+    .filter_map(|(found, after)| Some((problem.find(found)?, found, after)))
+    // The first in the text is the reader's: a value can have the same words.
+    .min_by_key(|(at, ..)| *at);
+    let Some((at, found, after)) = found else {
+        return problem.to_string();
+    };
+    let (before, rest) = (&problem[..at], &problem[at + found.len()..]);
+    let kind = found.trim_end_matches([':', ' ']);
+    // The last one, for the same reason.
+    let after = rest.rfind(after).map_or("", |at| &rest[at..]);
+    let after = after.find(", set ").map_or(after, |_| "");
+    format!("{before}{kind}{after}")
 }
 
 /// A failed API call as an error with kube's own text: the API server's
@@ -148,6 +190,16 @@ mod tests {
         let err: KubeconfigError = io.into();
         assert!(matches!(err, KubeconfigError::Io { .. }));
         assert_eq!(err.to_string(), "I/O error: denied");
+    }
+
+    #[test]
+    fn the_reader_s_own_words_come_first_in_a_yaml_error() {
+        // A key can hold the words of another problem.
+        let said = "duplicate entry with key \"s3cret invalid type: x\" at line 3 column 1";
+        assert_eq!(
+            without_value(said),
+            "duplicate entry with key at line 3 column 1"
+        );
     }
 
     #[test]

@@ -43,6 +43,7 @@ pub mod elastic;
 pub mod environment;
 pub mod error;
 pub mod exec;
+mod expected;
 pub mod helm;
 pub mod integration;
 pub mod kubeconfig;
@@ -54,6 +55,7 @@ mod names;
 pub mod nodes;
 pub mod portforward;
 pub mod prometheus;
+mod proxy;
 pub mod resources;
 pub mod rollout;
 pub mod scope;
@@ -67,10 +69,13 @@ mod test_support;
 
 // Re-export the most commonly used items at the crate root.
 pub use client::KubeClient;
-pub use cluster_identity::{Cluster, ClusterIdentity, NoUid, Reached, SameCluster};
+pub use cluster_identity::{
+    server_key, Cluster, ClusterIdentity, NoUid, Reached, SameCluster, CA_UNREADABLE,
+};
 pub use configmaps::{ConfigMapRead, ConfigMapValue};
 pub use dynamic::{ResourceKindInfo, ResourceRef, ResourceTable, TableColumn, TableRow};
 pub use error::{ContextError, KubeconfigError};
+pub use expected::{ExpectedCluster, Moved};
 pub use helm::HelmReleaseInfo;
 pub use kubeconfig::{discover_kubeconfig_files, is_kubeconfig_file, KubeConfig};
 pub use limits::{

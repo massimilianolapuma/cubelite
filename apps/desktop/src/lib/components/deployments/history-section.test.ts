@@ -546,7 +546,7 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
       }),
     );
     expect(compare).toHaveBeenLastCalledWith("/k", "default", "api", 7, 5, "prod-aks");
-    expect(rollback).toHaveBeenCalledWith("/k", "default", "api", 5, 3, true, "prod-aks");
+    expect(rollback).toHaveBeenCalledWith("/k", "default", "api", 5, 3, true, "prod-aks", null);
     // The namespace and the cluster stay in view, as in the resources editor's review.
     expect(within(dialog).getByTestId("revision-context")).toHaveTextContent("default · prod-aks");
     const changes = within(dialog).getByRole("list", { name: "Changes" });
@@ -629,7 +629,7 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
     history.mockResolvedValue(eight);
     await fireEvent.click(rollBack(dialog));
     await settle();
-    expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, 3, false, "prod-aks");
+    expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, 3, false, "prod-aks", null);
     expect(screen.queryByRole("dialog", { name: TITLE })).toBeNull();
     expect(toasts.items.map((t) => t.message)).toEqual(["api rolled back to revision 5 (now revision 8)"]);
     await waitFor(() => expect(row(8)).toHaveFocus());
@@ -655,7 +655,7 @@ describe("RevisionModal: the rollback (#663 §3.2, §3.3)", () => {
     const button = rollBack(dialog);
     button.focus();
     await fireEvent.click(button);
-    await waitFor(() => expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, 4, true, "prod-aks"));
+    await waitFor(() => expect(rollback).toHaveBeenLastCalledWith("/k", "default", "api", 5, 4, true, "prod-aks", null));
     const step = screen.getByRole("dialog", { name: TITLE });
     const pinned = within(step).getByRole("region", { name: "Dry run" });
     await waitFor(() =>

@@ -99,8 +99,9 @@
 	const countdown = $derived(
 		access === 'timed' && writableUntil !== null ? remainingText(writableUntil - clock.now) : ''
 	);
+	const kept = $derived(clusterSettings.keptReason(app.activeCluster));
 	const accessWords = $derived(
-		access === 'read_only' ? 'Read-only' : access === 'timed' ? `Writable · ${countdown}` : ''
+		access === 'read_only' ? (kept === null ? 'Read-only' : `Read-only. ${kept}`) : access === 'timed' ? `Writable · ${countdown}` : ''
 	);
 
 	// The name wins (#662): it keeps about 14ch while what sits beside it gives way,
@@ -273,6 +274,12 @@
 						<DropdownMenu.Item class={MENU_ITEM} onSelect={() => void copyServer(server)}>
 							Copy server address
 						</DropdownMenu.Item>
+					{/if}
+					{#if kept !== null}
+						<div class="max-w-72 px-3 pt-1.5 pb-2" data-testid="access-kept">
+							<div class="type-label">Read-only</div>
+							<p class="type-body-sm text-text">{kept}</p>
+						</div>
 					{/if}
 					<DropdownMenu.Item class={MENU_ITEM} onSelect={() => void clusters.retry()}>
 						Reconnect

@@ -408,6 +408,7 @@ describe("review", () => {
       facts().seen,
       true,
       "prod",
+      null,
     );
     expect(resourceEditor.dryRun).toBe("ok");
     expect(resourceEditor.evaluation).toEqual(answer);
@@ -599,7 +600,7 @@ describe("an apply stays on the cluster the editor was opened on (#685)", () => 
     app.activeCluster = "staging";
     request.resolve(undefined);
     expect(await pending).toBe(true);
-    expect(clearResourcesOverride).toHaveBeenCalledWith(KC, "default", "api", "prod");
+    expect(clearResourcesOverride).toHaveBeenCalledWith(KC, "default", "api", "prod", null);
     expect(toasts.items.at(-1)).toMatchObject({ message: "Override mark removed from api on prod", tone: "ok" });
     await settle();
     expect(listDeployments).not.toHaveBeenCalled();
@@ -611,7 +612,7 @@ describe("restore", () => {
     await openApi("restore");
     expect(resourceEditor.mode).toBe("restore");
     expect(resourceEditor.step).toBe("review");
-    expect(applyResources).toHaveBeenCalledWith(KC, "default", "api", RESTORE_PROPOSAL, facts().seen, true, "prod");
+    expect(applyResources).toHaveBeenCalledWith(KC, "default", "api", RESTORE_PROPOSAL, facts().seen, true, "prod", null);
     expect(resourceEditor.dryRun).toBe("ok");
     expect(resourceEditor.evaluation).not.toBeNull();
   });
@@ -638,7 +639,7 @@ describe("keepValues", () => {
   it("removes the mark, toasts and reloads", async () => {
     vi.mocked(listDeployments).mockClear();
     expect(await resourceEditor.keepValues(DEPLOYMENT)).toBe(true);
-    expect(clearResourcesOverride).toHaveBeenCalledWith(KC, "default", "api", "prod");
+    expect(clearResourcesOverride).toHaveBeenCalledWith(KC, "default", "api", "prod", null);
     expect(toasts.items.at(-1)).toMatchObject({ message: "Override mark removed from api", tone: "ok" });
     await settle();
     expect(listDeployments).toHaveBeenCalled();

@@ -32,6 +32,8 @@ async function boot(page: Page, hideAfter = 15, overrides: Partial<typeof FIXTUR
   return keys;
 }
 
+/** What the context means, sent with every read of a value (#808). */
+const ON_PROD = expect.objectContaining({ cluster_server: "https://prod.azmk8s.io:443" });
 const reveals = (page: Page) => page.evaluate(() => window.__secretReveals ?? []);
 const copies = (page: Page) => page.evaluate(() => window.__secretCopies ?? []);
 const exports = (page: Page) => page.evaluate(() => window.__secretExports ?? []);
@@ -52,7 +54,7 @@ test("reveal one key: one read, for that key, and the value hides after the time
   const password = SECRET_VALUES["default/api-credentials/DB_PASSWORD"];
   await expect(keys.getByText(password)).toBeVisible();
   expect(await reveals(page)).toEqual([
-    { kubeconfigPath: expect.any(String), namespace: "default", name: "api-credentials", key: "DB_PASSWORD", context: "prod-aks" },
+    { kubeconfigPath: expect.any(String), namespace: "default", name: "api-credentials", key: "DB_PASSWORD", context: "prod-aks", expected: ON_PROD },
   ]);
   for (const [id, value] of Object.entries(SECRET_VALUES)) {
     if (!id.endsWith("/DB_PASSWORD")) await expect(page.locator("body")).not.toContainText(value);
@@ -149,7 +151,7 @@ test("copy: one call, for that key, with the time from Preferences; no value rea
       name: "api-credentials",
       key: "DB_PASSWORD",
       clearAfterSecs: 15,
-      context: "prod-aks",
+      context: "prod-aks", expected: ON_PROD,
     },
   ]);
   await expect(page.getByTestId("secret-status")).toHaveText(
@@ -201,7 +203,7 @@ test(".env: the confirmation says what is written and what is left out, then the
   await dialog.getByRole("button", { name: "Choose where to save…" }).click();
   await expect(dialog).toHaveCount(0);
   expect(await exports(page)).toEqual([
-    { kubeconfigPath: expect.any(String), namespace: "default", name: "api-credentials", context: "prod-aks" },
+    { kubeconfigPath: expect.any(String), namespace: "default", name: "api-credentials", context: "prod-aks", expected: ON_PROD },
   ]);
   await expect(page.getByText("3 values of api-credentials saved to /home/test/Downloads/api-credentials.env")).toBeVisible();
   await noValueInPage(page);

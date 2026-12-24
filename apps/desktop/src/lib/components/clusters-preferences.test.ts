@@ -77,8 +77,8 @@ beforeEach(() => {
   clusterSettings.reset();
   clusters.contexts = ["aks-prod-01-emm", "minikube", "dol-lab-aks"].map(context);
   clusterSettings.byName = Object.fromEntries(entries.map((e) => [e.name, e]));
-  vi.mocked(fetchClusterSettings).mockImplementation(async (names: string[]) => ({
-    contexts: entries.filter((e) => names.includes(e.name)),
+  vi.mocked(fetchClusterSettings).mockImplementation(async (contexts) => ({
+    contexts: entries.filter((e) => contexts.some((c) => c.name === e.name)),
     variants: clusterSettings.variants,
     recovered: false,
     ...PREFS,
@@ -122,13 +122,13 @@ describe("ClustersPreferences (#662)", () => {
     });
     render(ClustersPreferences);
     await fireEvent.change(selectOf("aks-prod-01-emm"), { target: { value: "test" } });
-    expect(setClusterEnvironment).toHaveBeenCalledWith("aks-prod-01-emm", { source: "manual", value: "test" });
+    expect(setClusterEnvironment).toHaveBeenCalledWith("aks-prod-01-emm", { server: "https://aks-prod-01-emm:6443", ca: null }, { source: "manual", value: "test" });
     await waitFor(() => expect(selectOf("aks-prod-01-emm").value).toBe("test"));
 
     await fireEvent.change(selectOf("minikube"), { target: { value: "none" } });
-    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", { source: "manual", value: null });
+    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", { server: "https://minikube:6443", ca: null }, { source: "manual", value: null });
     await fireEvent.change(selectOf("minikube"), { target: { value: "detected" } });
-    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", { source: "detected" });
+    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", { server: "https://minikube:6443", ca: null }, { source: "detected" });
   });
 
   it("a choice the backend did not save goes back to the stored one", async () => {
@@ -272,6 +272,21 @@ describe("ClustersPreferences access (#662, spec §6.1–6.3)", () => {
 
   afterEach(() => {
     clock.run(false);
+  });
+
+  it("the access of a cluster read-only for the one before it says why (#809)", async () => {
+    vi.mocked(fetchClusterSettings).mockResolvedValue({
+      contexts: [entries[0], { ...entries[1], ...ro, read_only_kept: true }],
+      variants: defaultVariants(),
+      recovered: false,
+      ...PREFS,
+    });
+    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
+    render(ClustersPreferences);
+    const why = "Its cluster changed, and the one before was protected.";
+    expect((await screen.findByText(why)).closest("tr")).toHaveTextContent("minikube");
+    expect(screen.getByRole("button", { name: "Make writable: minikube" })).toHaveAccessibleDescription(why);
+    expect(screen.getByRole("button", { name: "Make writable: aks-prod-01-emm" })).not.toHaveAccessibleDescription();
   });
 
   it("shows each context's access as the chip does, with its button", () => {

@@ -205,7 +205,7 @@ describe("SecretsView (#661)", () => {
     await fireEvent.click(button);
     expect(await within(row("DB_PASSWORD")).findByText(VALUES.DB_PASSWORD)).toBeInTheDocument();
     expect(reveal()).toHaveBeenCalledTimes(1);
-    expect(reveal()).toHaveBeenCalledWith("/home/u/.kube/config", "shop", "api-credentials", "DB_PASSWORD", "prod");
+    expect(reveal()).toHaveBeenCalledWith("/home/u/.kube/config", "shop", "api-credentials", "DB_PASSWORD", "prod", null);
     expect(document.body).not.toHaveTextContent(VALUES.API_KEY);
     expect(document.body).not.toHaveTextContent(VALUES.DB_USER);
     // Same button, new name, focus kept.
@@ -330,7 +330,7 @@ describe("SecretsView (#661)", () => {
       const late = deferred<RevealedSecretValue>();
       reveal().mockReturnValueOnce(late.promise);
       await fireEvent.click(within(row("API_KEY")).getByRole("button", { name: "Reveal API_KEY" }));
-      expect(reveal()).toHaveBeenCalledExactlyOnceWith("/home/u/.kube/config", "shop", "api-credentials", "API_KEY", "prod");
+      expect(reveal()).toHaveBeenCalledExactlyOnceWith("/home/u/.kube/config", "shop", "api-credentials", "API_KEY", "prod", null);
 
       // The window before the lists are emptied: prod is still the active
       // context and its Secret still listed; only the switch running says prod is left.
@@ -364,7 +364,7 @@ describe("SecretsView (#661)", () => {
       const late = deferred<CopyFormat>();
       copy().mockReturnValueOnce(late.promise);
       await fireEvent.click(within(row("API_KEY")).getByRole("button", { name: "Copy API_KEY" }));
-      expect(copy()).toHaveBeenCalledExactlyOnceWith("/home/u/.kube/config", "shop", "api-credentials", "API_KEY", 30, "prod");
+      expect(copy()).toHaveBeenCalledExactlyOnceWith("/home/u/.kube/config", "shop", "api-credentials", "API_KEY", 30, "prod", null);
 
       app.kubeconfigPath = "/home/u/.kube/other";
       await switchTo("staging", [apiCredentials()]);
@@ -478,7 +478,7 @@ describe("SecretsView (#661)", () => {
       button.focus();
       await fireEvent.click(button);
       expect(copy()).toHaveBeenCalledTimes(1);
-      expect(copy()).toHaveBeenCalledWith("/home/u/.kube/config", "shop", "api-credentials", "DB_PASSWORD", 30, "prod");
+      expect(copy()).toHaveBeenCalledWith("/home/u/.kube/config", "shop", "api-credentials", "DB_PASSWORD", 30, "prod", null);
       const copied = await within(row("DB_PASSWORD")).findByRole("button", { name: "Copied DB_PASSWORD" });
       expect(copied).toBe(button);
       expect(document.activeElement).toBe(button);
@@ -498,14 +498,14 @@ describe("SecretsView (#661)", () => {
       settings.secretHideAfter.value = 0;
       await renderView();
       await fireEvent.click(within(row("DB_USER")).getByRole("button", { name: "Copy DB_USER" }));
-      expect(copy()).toHaveBeenCalledWith("/home/u/.kube/config", "shop", "api-credentials", "DB_USER", 0, "prod");
+      expect(copy()).toHaveBeenCalledWith("/home/u/.kube/config", "shop", "api-credentials", "DB_USER", 0, "prod", null);
       await vi.waitFor(() => expect(status()).toHaveTextContent(/^DB_USER copied$/));
     });
 
     it("copies a binary value as base64", async () => {
       await renderView();
       await fireEvent.click(within(row("ca.crt")).getByRole("button", { name: "Copy ca.crt as base64" }));
-      expect(copy()).toHaveBeenCalledWith("/home/u/.kube/config", "shop", "api-credentials", "ca.crt", 30, "prod");
+      expect(copy()).toHaveBeenCalledWith("/home/u/.kube/config", "shop", "api-credentials", "ca.crt", 30, "prod", null);
       expect(await within(row("ca.crt")).findByRole("button", { name: "Copied ca.crt as base64" })).toBeInTheDocument();
     });
 
@@ -580,7 +580,7 @@ describe("SecretsView (#661)", () => {
       await renderView();
       await fireEvent.click(envButton());
       await fireEvent.click(within(dialog()).getByRole("button", { name: "Choose where to save…" }));
-      expect(exportEnv()).toHaveBeenCalledWith("/home/u/.kube/config", "shop", "api-credentials", "prod");
+      expect(exportEnv()).toHaveBeenCalledWith("/home/u/.kube/config", "shop", "api-credentials", "prod", null);
       await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
         ["4 values of api-credentials saved to /home/u/api-credentials.env", "ok"],
@@ -628,7 +628,7 @@ describe("SecretsView (#661)", () => {
 
       it("a save that ends after a switch goes to prod and its toast names prod", async () => {
         const late = await startSave();
-        expect(exportEnv()).toHaveBeenCalledExactlyOnceWith("/home/u/.kube/config", "shop", "api-credentials", "prod");
+        expect(exportEnv()).toHaveBeenCalledExactlyOnceWith("/home/u/.kube/config", "shop", "api-credentials", "prod", null);
 
         await switchTo("staging", [apiCredentials()]);
         // The switch closed the confirmation; the save dialog and the backend run on.
@@ -659,7 +659,7 @@ describe("SecretsView (#661)", () => {
         await renderView();
         await fireEvent.click(envButton());
         await fireEvent.click(within(dialog()).getByRole("button", { name: "Choose where to save…" }));
-        expect(exportEnv()).toHaveBeenCalledExactlyOnceWith("/home/u/.kube/config", "shop", "api-credentials", "prod");
+        expect(exportEnv()).toHaveBeenCalledExactlyOnceWith("/home/u/.kube/config", "shop", "api-credentials", "prod", null);
 
         await switchTo("staging", [apiCredentials()]);
         fail({ kind: "forbidden", message: "secrets is forbidden" });
@@ -707,7 +707,7 @@ describe("SecretsView (#661)", () => {
         expect(save()).not.toHaveAttribute("aria-disabled");
         await fireEvent.click(save());
         expect(exportEnv()).toHaveBeenCalledTimes(2);
-        expect(exportEnv()).toHaveBeenLastCalledWith("/home/u/.kube/config", "shop", "api-credentials", "staging");
+        expect(exportEnv()).toHaveBeenLastCalledWith("/home/u/.kube/config", "shop", "api-credentials", "staging", null);
         expect(save()).toHaveAttribute("aria-busy", "true");
 
         onProd.resolve(saved);

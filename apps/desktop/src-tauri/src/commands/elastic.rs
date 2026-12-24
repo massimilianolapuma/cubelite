@@ -17,10 +17,11 @@ use cubelite_core::elastic::{
 use cubelite_core::elastic::cluster_filter::{self, ClusterFilter};
 use cubelite_core::integration;
 use cubelite_core::prometheus::Workload;
-use cubelite_core::{Cluster, ClusterIdentity, KubeClient, NoUid, SameCluster};
+use cubelite_core::{Cluster, ClusterIdentity, ExpectedCluster, KubeClient, NoUid, SameCluster};
 
 use super::vault::{self, StoredMethod};
 use super::web_ui::{http_base, open_in_browser};
+use super::write_guard::WriteError;
 use tauri::State;
 
 use super::cache::{ConnCache, ConnKey, Opened, ServiceForwards};
@@ -405,29 +406,32 @@ async fn auth_method(key: &ConnKey, endpoint: EsEndpoint) -> Result<StoredMethod
 
 /// Uses ECK's `elastic` user for this in-cluster endpoint: checks it can be
 /// read now, then stores only the choice (`eck-user`). The password is read
-/// from the cluster at each connection, never stored, so rotations work.
+/// from the cluster at each connection, never stored, so rotations work. Bound
+/// to the cluster the user saw, as every command that reads a Secret (#808).
 #[tauri::command]
 pub async fn elastic_use_eck_credentials(
     state: State<'_, ElasticState>,
     kubeconfig_path: String,
     context: String,
+    expected: ExpectedCluster,
     endpoint: EsEndpoint,
-) -> Result<String, String> {
+) -> Result<String, WriteError> {
     let EsTarget::InCluster {
         namespace, service, ..
     } = &endpoint.target
     else {
-        return Err("ECK credentials apply to in-cluster endpoints only".to_string());
+        return Err(WriteError::Text(
+            "ECK credentials apply to in-cluster endpoints only".to_string(),
+        ));
     };
-    transport::eck_credentials(
-        kube(&kubeconfig_path, &context).await?.client(),
-        namespace,
-        service,
-    )
-    .await
-    .map_err(text)?;
+    let client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected).await?;
+    transport::eck_credentials(client.client(), namespace, service)
+        .await
+        .map_err(|e| WriteError::Text(text(e)))?;
     let c = context.clone();
-    keychain(move || store_auth(&c, &endpoint, None, &EsAuth::EckUser)).await?;
+    keychain(move || store_auth(&c, &endpoint, None, &EsAuth::EckUser))
+        .await
+        .map_err(WriteError::Text)?;
     state.forget(&context, false).await;
     Ok(method(&EsAuth::EckUser).to_string())
 }

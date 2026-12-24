@@ -23,6 +23,7 @@ const ERROR_KINDS: readonly SecretErrorKind[] = [
   "not_a_value",
   "binary",
   "too_large",
+  "another_server",
   "other",
 ];
 

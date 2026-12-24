@@ -19,14 +19,16 @@ use std::time::Duration;
 use tokio::sync::OnceCell;
 
 use crate::{
-    cluster_identity::{Cluster, Reached},
-    error::{api_error, KubeconfigError},
+    cluster_identity::{Cluster, Connection, Reached},
+    error::{api_error, without_value, KubeconfigError},
+    expected::ExpectedCluster,
     helm::{latest_releases, HelmReleaseInfo},
     kubeconfig::{split_kubeconfig_spec, supplying_file},
     metrics::{
         parse_cpu_millis, parse_memory_bytes, pod_metrics_from_item, NodeCapacityInfo,
         PodMetricsInfo,
     },
+    proxy::Proxy,
     resources::{
         ConfigMapInfo, CronJobInfo, DeploymentInfo, EventInfo, IngressInfo, JobInfo, NamespaceInfo,
         NodeInfo, PodInfo, PvcInfo, SecretInfo, ServiceInfo, StatefulSetInfo, WorkloadRef,
@@ -80,9 +82,18 @@ impl KubeClient {
         &self.reached
     }
 
-    fn from_config(config: Config) -> Result<Self, KubeconfigError> {
-        let reached = Reached::of(&config);
-        let inner = Client::try_from(config).map_err(|e| KubeconfigError::ClientError {
+    fn from_loaded(loaded: Loaded) -> Result<Self, KubeconfigError> {
+        let reached = Reached::of(&loaded);
+        let Loaded {
+            context,
+            config,
+            proxy,
+        } = loaded;
+        let inner = match proxy {
+            Some(proxy) => proxy.client(config, &context),
+            None => Client::try_from(config),
+        }
+        .map_err(|e| KubeconfigError::ClientError {
             reason: e.to_string(),
         })?;
         Ok(Self {
@@ -116,7 +127,31 @@ impl KubeClient {
     /// Returns [`KubeconfigError`] when no file can be read or parsed, or
     /// when the client cannot be initialised from the resulting config.
     pub async fn new(kubeconfig: &str, context: Option<&str>) -> Result<Self, KubeconfigError> {
-        Self::build(kubeconfig, context, None).await
+        Self::from_loaded(load_config(kubeconfig, context).await?)
+    }
+
+    /// Like [`KubeClient::new`], for `context` as long as it means what
+    /// `expected` says: made for every change of a cluster (#808). Both the
+    /// comparison and the client come from one read of the files, so no edit
+    /// comes between them, and the client keeps its server from then on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KubeconfigError::AnotherServer`] when the context means
+    /// something else by now, and otherwise as [`KubeClient::new`].
+    pub async fn new_expecting(
+        kubeconfig: &str,
+        context: &str,
+        expected: &ExpectedCluster,
+    ) -> Result<Self, KubeconfigError> {
+        let (kubeconfig, now) = read_merged(kubeconfig, Some(context)).await?;
+        if let Some(moved) = expected.moved(&now) {
+            return Err(KubeconfigError::AnotherServer {
+                context: context.to_string(),
+                moved,
+            });
+        }
+        Self::from_loaded(resolve(kubeconfig, Some(context)).await?)
     }
 
     /// Like [`KubeClient::new`] but with short connect/read timeouts —
@@ -130,22 +165,10 @@ impl KubeClient {
         kubeconfig: &str,
         context: Option<&str>,
     ) -> Result<Self, KubeconfigError> {
-        Self::build(kubeconfig, context, Some((3, 5))).await
-    }
-
-    async fn build(
-        kubeconfig: &str,
-        context: Option<&str>,
-        timeouts_secs: Option<(u64, u64)>,
-    ) -> Result<Self, KubeconfigError> {
-        let mut config = load_config(kubeconfig, context).await?;
-
-        if let Some((connect, read)) = timeouts_secs {
-            config.connect_timeout = Some(Duration::from_secs(connect));
-            config.read_timeout = Some(Duration::from_secs(read));
-        }
-
-        Self::from_config(config)
+        let mut loaded = load_config(kubeconfig, context).await?;
+        loaded.config.connect_timeout = Some(Duration::from_secs(3));
+        loaded.config.read_timeout = Some(Duration::from_secs(5));
+        Self::from_loaded(loaded)
     }
 
     /// Kubernetes server version (`gitVersion` from `/version`).
@@ -788,30 +811,106 @@ impl KubeClient {
     }
 }
 
+/// What a context resolves to.
+pub(crate) struct Loaded {
+    /// Its name.
+    pub(crate) context: String,
+    /// Its configuration, which says nothing of a proxy.
+    pub(crate) config: Config,
+    /// The proxy its API server is reached through.
+    pub(crate) proxy: Option<Proxy>,
+}
+
+/// Read by kube in place of a `proxy-url`, and never used: with none it takes
+/// `HTTPS_PROXY`, whatever `NO_PROXY` says, and it shows in its errors the
+/// password a URL holds.
+const NOT_FOR_KUBE: &str = "http://proxy.invalid";
+
+/// Puts [`NOT_FOR_KUBE`] in the cluster of `context`; the `proxy-url` it had.
+fn take_proxy_url(kubeconfig: &mut Kubeconfig, context: &str) -> Option<String> {
+    let named = kubeconfig.contexts.iter().find(|c| c.name == context)?;
+    let cluster = &named.context.as_ref()?.cluster;
+    let cluster = kubeconfig
+        .clusters
+        .iter_mut()
+        .find(|c| c.name == *cluster)?;
+    cluster
+        .cluster
+        .as_mut()?
+        .proxy_url
+        .replace(NOT_FOR_KUBE.to_string())
+        .filter(|url| !url.is_empty())
+}
+
 /// The configuration `context` resolves to, as [`KubeClient::new`] says.
 pub(crate) async fn load_config(
     kubeconfig: &str,
     context: Option<&str>,
-) -> Result<Config, KubeconfigError> {
+) -> Result<Loaded, KubeconfigError> {
+    let (kubeconfig, _) = read_merged(kubeconfig, context).await?;
+    resolve(kubeconfig, context).await
+}
+
+/// The files of `kubeconfig` read once: merged for `context`, and what they
+/// say `context` means.
+async fn read_merged(
+    kubeconfig: &str,
+    context: Option<&str>,
+) -> Result<(Kubeconfig, ExpectedCluster), KubeconfigError> {
     let paths = split_kubeconfig_spec(kubeconfig);
     let target = context.map(str::to_string);
-    let kubeconfig =
-        tokio::task::spawn_blocking(move || merged_kubeconfig(&paths, target.as_deref()))
-            .await
-            .map_err(|e| KubeconfigError::ClientError {
-                reason: e.to_string(),
-            })??;
+    tokio::task::spawn_blocking(move || merged_with_meaning(&paths, target.as_deref()))
+        .await
+        .map_err(|e| KubeconfigError::ClientError {
+            reason: e.to_string(),
+        })?
+}
 
+/// The configuration of `context` in a merged kubeconfig.
+async fn resolve(
+    mut kubeconfig: Kubeconfig,
+    context: Option<&str>,
+) -> Result<Loaded, KubeconfigError> {
     let options = KubeConfigOptions {
         context: context.map(str::to_string),
         ..Default::default()
     };
+    let context = context
+        .map(str::to_string)
+        .or_else(|| kubeconfig.current_context.clone())
+        .unwrap_or_default();
+    let proxy_url = take_proxy_url(&mut kubeconfig, &context);
 
-    Config::from_custom_kubeconfig(kubeconfig, &options)
+    let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
         .map_err(|e| KubeconfigError::MergeError {
             reason: e.to_string(),
-        })
+        })?;
+    config.proxy_url = None;
+    let proxy = match &proxy_url {
+        Some(url) => Proxy::parse(url)
+            .map(Some)
+            .map_err(|problem| format!("its proxy-url cannot be used: {problem}")),
+        None => Proxy::of_environment(&config.cluster_url, |name| std::env::var(name).ok()),
+    }
+    .map_err(|reason| KubeconfigError::Proxy {
+        context: context.clone(),
+        reason,
+    })?;
+    // A credential plugin that asks for the cluster is told its proxy-url.
+    if let Some(cluster) = config
+        .auth_info
+        .exec
+        .as_mut()
+        .and_then(|exec| exec.cluster.as_mut())
+    {
+        cluster.proxy_url = proxy_url;
+    }
+    Ok(Loaded {
+        context,
+        config,
+        proxy,
+    })
 }
 
 /// Fetch one namespaced object and serialize it as cleaned YAML.
@@ -991,10 +1090,26 @@ pub fn merged_kubeconfig(
     paths: &[PathBuf],
     context: Option<&str>,
 ) -> Result<Kubeconfig, KubeconfigError> {
+    merged_with_meaning(paths, context).map(|(merged, _)| merged)
+}
+
+/// [`merged_kubeconfig`], and what `context` means in it: nothing when no file
+/// defines it.
+fn merged_with_meaning(
+    paths: &[PathBuf],
+    context: Option<&str>,
+) -> Result<(Kubeconfig, ExpectedCluster), KubeconfigError> {
     let mut files = Vec::new();
+    let mut read = Vec::new();
     for path in paths.iter().filter(|p| p.exists()) {
-        let mut file = Kubeconfig::read_from(path).map_err(|e| KubeconfigError::MergeError {
-            reason: format!("{}: {e}", path.display()),
+        let mut file = Kubeconfig::read_from(path).map_err(|e| {
+            // The first line has the place and the problem; the others quote
+            // the file, where a token or a password can be.
+            let problem = without_value(&e.to_string());
+            let problem = problem.lines().next().unwrap_or_default();
+            KubeconfigError::MergeError {
+                reason: format!("{}: {problem}", path.display()),
+            }
         })?;
         // kubectl treats `current-context: ""` as unset, so a later file's
         // value still applies (#552); kube-rs `merge` keeps the first `Some`.
@@ -1002,6 +1117,7 @@ pub fn merged_kubeconfig(
             file.current_context = None;
         }
         files.push(file);
+        read.push(path.display().to_string());
     }
     let mut merged: Option<Kubeconfig> = None;
     for next in files.iter().cloned() {
@@ -1026,40 +1142,66 @@ pub fn merged_kubeconfig(
     let target = context
         .map(str::to_string)
         .or_else(|| merged.current_context.clone());
-    if let Some(target) = target {
-        prefer_context_file_entries(&mut merged, &files, &target);
-    }
-    Ok(merged)
+    let meaning = target.map_or_else(ExpectedCluster::default, |target| {
+        prefer_context_file_entries(&mut merged, &files, &read, &target)
+    });
+    Ok((merged, meaning))
 }
 
 /// Give the cluster and user that `context` references in `merged` the content
 /// they have in the file [`supplying_file`] names, the one the context list
-/// reports. Anything else is left as merged.
-fn prefer_context_file_entries(merged: &mut Kubeconfig, files: &[Kubeconfig], context: &str) {
+/// reports. Anything else is left as merged. Answers what `context` means, as
+/// the list says it (`names`: how it names each of `files`).
+fn prefer_context_file_entries(
+    merged: &mut Kubeconfig,
+    files: &[Kubeconfig],
+    names: &[String],
+    context: &str,
+) -> ExpectedCluster {
+    let mut meaning = ExpectedCluster::default();
+    // Of a context with no cluster and no user, until they are found.
+    let mut entries = (None, None);
     let Some((own, details)) = files.iter().enumerate().find_map(|(i, file)| {
         file.contexts
             .iter()
             .find(|c| c.name == context)
             .map(|c| (i, c.context.as_ref()))
     }) else {
-        return;
+        return meaning;
+    };
+    meaning.source = names.get(own).cloned();
+    let known = |mut meaning: ExpectedCluster, (cluster, user)| {
+        let connection = Connection::of(cluster, user);
+        meaning.cluster_ca = connection.ca;
+        meaning.connection_mark = connection.mark;
+        meaning
     };
     let Some(details) = details else {
-        return;
+        return known(meaning, entries);
     };
     let cluster = &details.cluster;
     let supplier = supplying_file(files, own, |f| {
         f.clusters.iter().any(|c| &c.name == cluster)
     });
-    if let Some(file) = supplier.and_then(|i| files.get(i)) {
+    if let Some((i, file)) = supplier.and_then(|i| Some((i, files.get(i)?))) {
         replace_named(&mut merged.clusters, &file.clusters, cluster, |c| &c.name);
+        meaning.cluster_source = names.get(i).cloned();
+        entries.0 = (file.clusters.iter())
+            .find(|c| &c.name == cluster)
+            .and_then(|c| c.cluster.as_ref());
+        meaning.cluster_server = entries.0.and_then(|c| c.server.clone());
     }
     if let Some(user) = details.user.as_deref() {
         let supplier = supplying_file(files, own, |f| f.auth_infos.iter().any(|u| u.name == user));
-        if let Some(file) = supplier.and_then(|i| files.get(i)) {
+        if let Some((i, file)) = supplier.and_then(|i| Some((i, files.get(i)?))) {
             replace_named(&mut merged.auth_infos, &file.auth_infos, user, |u| &u.name);
+            meaning.user_source = names.get(i).cloned();
+            entries.1 = (file.auth_infos.iter())
+                .find(|u| u.name == user)
+                .and_then(|u| u.auth_info.as_ref());
         }
     }
+    known(meaning, entries)
 }
 
 /// Overwrite the entry called `name` in `merged` with the one in `own`, when
@@ -1209,6 +1351,281 @@ users:
         assert_eq!(token, "new-token");
     }
 
+    /// What the context list says `context` means: what the app shows.
+    fn shown(paths: &[PathBuf], context: &str) -> ExpectedCluster {
+        let list = crate::KubeConfig::load_from_paths(paths).expect("load");
+        let info = list.get_context(context).expect("context");
+        ExpectedCluster {
+            cluster_server: info.cluster_server,
+            source: info.source,
+            cluster_source: info.cluster_source,
+            user_source: info.user_source,
+            cluster_ca: info.cluster_ca,
+            connection_mark: info.connection_mark,
+        }
+    }
+
+    fn one_file(server: &str) -> String {
+        format!(
+            "contexts: [{{name: dev, context: {{cluster: c, user: u}}}}]\n\
+             clusters: [{{name: c, cluster: {{server: '{server}'}}}}]\n\
+             users: [{{name: u, user: {{token: t}}}}]\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn a_client_is_made_only_for_the_cluster_expected() {
+        use crate::Moved::{Files, Gone, Server};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |name: &str, yaml: &str| write_kubeconfig(dir.path(), name, yaml);
+        let main = write("b.yaml", &one_file("https://api.example"));
+        // Read before the edits, a file that comes to be earlier in the list.
+        let extra = dir.path().join("a.yaml");
+        let spec = std::env::join_paths([&extra, &main]).expect("spec");
+        let spec = spec.to_string_lossy().into_owned();
+        let expected = shown(&[extra.clone(), main.clone()], "dev");
+        let made = || async {
+            match KubeClient::new_expecting(&spec, "dev", &expected).await {
+                Ok(client) => {
+                    let _ = client.reached();
+                    None
+                }
+                Err(KubeconfigError::AnotherServer { context, moved }) => {
+                    assert_eq!(context, "dev");
+                    Some(moved)
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        assert_eq!(made().await, None);
+        write("b.yaml", &one_file("https://API.example:443/"));
+        assert_eq!(made().await, None, "the same server, spelled otherwise");
+        for other in ["https://other.example", "https://api.example:6443"] {
+            write("b.yaml", &one_file(other));
+            assert_eq!(made().await, Some(Server), "{other}");
+        }
+        write("b.yaml", &one_file("https://api.example"));
+        write("a.yaml", &one_file("https://api.example"));
+        assert_eq!(made().await, Some(Files), "the context of another file");
+        write("a.yaml", "users: []\n");
+        assert_eq!(made().await, None, "a file that adds nothing");
+        write("b.yaml", "contexts: []\n");
+        assert_eq!(made().await, Some(Gone));
+    }
+
+    // Two self-signed certificates (no private key was kept).
+    const CA_A: &str = "-----BEGIN CERTIFICATE-----
+MIICCTCCAa4CCQCNaKaLGcYcADAKBggqhkjOPQQDAjARMQ8wDQYDVQQDDAZ0ZXN0
+LWEwIBcNMjYxMjIzMjAwMDU4WhgPMjEyNjExMjkyMDAwNThaMBExDzANBgNVBAMM
+BnRlc3QtYTCCAUswggEDBgcqhkjOPQIBMIH3AgEBMCwGByqGSM49AQECIQD/////
+AAAAAQAAAAAAAAAAAAAAAP///////////////zBbBCD/////AAAAAQAAAAAAAAAA
+AAAAAP///////////////AQgWsY12Ko6k+ez671VdpiGvGUdBrDMU7D2O848PifS
+YEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+kARBBGsX0fLhLEJH+Lzm5WOkQPJ3A32B
+LeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfUCIQD/
+////AAAAAP//////////vOb6racXnoTzucrC/GMlUQIBAQNCAAS/pWdcSKaXQ14c
+feKC82EgmyD/UP5rpA2pH/6ICGen4Er5P04MG5GCt7bm7pNjCr9ekR4koDHZ32z+
+NA/N3wV1MAoGCCqGSM49BAMCA0kAMEYCIQDrS5futqzDRgqv+UWSOi5brspuKlga
+NviDxfkmUxwQXwIhAKJnmn82NVEUWcSwdMFNoz3DsIfCr5vZnKtUXUrbZkRv
+-----END CERTIFICATE-----
+";
+    const CA_B: &str = "-----BEGIN CERTIFICATE-----
+MIICCTCCAa4CCQD/K3FQVUvqNDAKBggqhkjOPQQDAjARMQ8wDQYDVQQDDAZ0ZXN0
+LWIwIBcNMjYxMjIzMjAwMDU4WhgPMjEyNjExMjkyMDAwNThaMBExDzANBgNVBAMM
+BnRlc3QtYjCCAUswggEDBgcqhkjOPQIBMIH3AgEBMCwGByqGSM49AQECIQD/////
+AAAAAQAAAAAAAAAAAAAAAP///////////////zBbBCD/////AAAAAQAAAAAAAAAA
+AAAAAP///////////////AQgWsY12Ko6k+ez671VdpiGvGUdBrDMU7D2O848PifS
+YEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+kARBBGsX0fLhLEJH+Lzm5WOkQPJ3A32B
+LeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfUCIQD/
+////AAAAAP//////////vOb6racXnoTzucrC/GMlUQIBAQNCAARSa9gAtcvt1sX/
+Ghvgub81v7hfKGsRuKXVramdHqBpzFT34svoIoXC5ZZljospvnB0YKmHZw6quJs/
+vx0jSKBrMAoGCCqGSM49BAMCA0kAMEYCIQDTp8+hpIAotBCpqebBGxUFS+H7gKst
+CjnUjabmjgRKcgIhALdZ06Hhf3NOlS1IOdiv5qwnS64RSrHDbThDzwsDA5C5
+-----END CERTIFICATE-----
+";
+
+    /// One context at one address, which many clusters can share.
+    fn entry(cluster: &str, user: &str) -> String {
+        format!(
+            "contexts: [{{name: dev, context: {{cluster: c, user: u}}}}]\n\
+             clusters: [{{name: c, cluster: {{server: 'https://127.0.0.1:6443'{cluster}}}}}]\n\
+             users: [{{name: u, user: {{{user}}}}}]\n"
+        )
+    }
+
+    /// How the context of `now` moved from what it was in `before`.
+    async fn moved_from(before: &str, now: &str) -> Option<crate::Moved> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (name, ca) in [("ca-a", CA_A), ("ca-b", CA_B)] {
+            std::fs::write(dir.path().join(name), ca).expect("ca");
+        }
+        let path = write_kubeconfig(dir.path(), "config", before);
+        let expected = shown(std::slice::from_ref(&path), "dev");
+        write_kubeconfig(dir.path(), "config", now);
+        let paths = path.to_string_lossy();
+        let read = read_merged(&paths, Some("dev")).await.expect("read").1;
+        let made = KubeClient::new_expecting(&paths, "dev", &expected).await;
+        let refused = matches!(made, Err(KubeconfigError::AnotherServer { .. }));
+        let moved = expected.moved(&read);
+        assert_eq!(refused, moved.is_some());
+        moved
+    }
+
+    const EXEC: &str = "exec: {apiVersion: client.authentication.k8s.io/v1, command: aws, \
+         interactiveMode: Never, args: [get-token, --cluster, a], \
+         env: [{name: AWS_PROFILE, value: one}, {name: X, value: y}]}";
+
+    #[tokio::test]
+    async fn another_cluster_at_the_same_address_is_another_server() {
+        let ca = |name: &str| format!(", certificate-authority: {name}");
+        let user = "token: t";
+        let one = entry(&ca("ca-a"), user);
+        for (what, other) in [
+            ("another CA", ca("ca-b")),
+            ("no CA", String::new()),
+            ("not verified", ", insecure-skip-tls-verify: true".into()),
+        ] {
+            let other = entry(&other, user);
+            for (one, other) in [(&one, &other), (&other, &one)] {
+                let moved = moved_from(one, other).await;
+                assert_eq!(moved, Some(crate::Moved::Server), "{what}");
+            }
+        }
+        use base64::Engine;
+        let inline = base64::engine::general_purpose::STANDARD.encode(CA_A);
+        let inline = entry(&format!(", certificate-authority-data: {inline}"), user);
+        assert_eq!(moved_from(&one, &inline).await, None, "the same CA, inline");
+    }
+
+    #[tokio::test]
+    async fn a_ca_that_cannot_be_read_is_refused_as_such() {
+        const SAID: &str = "dev has a certificate authority that cannot be read, in its file or in the kubeconfig. Nothing was done.";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = dir.path().join("ca");
+        let config = entry(", certificate-authority: ca", "token: t");
+        let path = write_kubeconfig(dir.path(), "config", &config);
+        let paths = path.to_string_lossy();
+        std::fs::write(&ca, CA_A).expect("ca");
+        let before = shown(std::slice::from_ref(&path), "dev");
+        let unreadable = [None, Some("not a certificate"), Some("")];
+        for content in unreadable {
+            match content {
+                Some(content) => std::fs::write(&ca, content).expect("ca"),
+                None => std::fs::remove_file(&ca).expect("gone"),
+            }
+            let now = shown(std::slice::from_ref(&path), "dev");
+            assert_eq!(now.cluster_ca.as_deref(), Some("unreadable"));
+            // Also when that is all the caller ever saw.
+            for expected in [&before, &now] {
+                let made = KubeClient::new_expecting(&paths, "dev", expected).await;
+                assert_eq!(made.err().expect("refused").to_string(), SAID);
+            }
+        }
+        std::fs::write(&ca, CA_A).expect("ca");
+        assert!(KubeClient::new_expecting(&paths, "dev", &before)
+            .await
+            .is_ok());
+
+        // Nothing is checked against it: not read, so not missed.
+        let config = entry(
+            ", certificate-authority: no, insecure-skip-tls-verify: true",
+            "token: t",
+        );
+        write_kubeconfig(dir.path(), "config", &config);
+        assert_eq!(shown(std::slice::from_ref(&path), "dev").cluster_ca, None);
+    }
+
+    #[tokio::test]
+    async fn another_way_to_the_same_address_is_not_the_one_expected() {
+        let ca = ", certificate-authority: ca-a";
+        let one = entry(ca, EXEC);
+        for (what, one, other) in [
+            (
+                "name",
+                &one,
+                entry(&format!("{ca}, tls-server-name: b"), EXEC),
+            ),
+            (
+                "proxy",
+                &one,
+                entry(&format!("{ca}, proxy-url: 'http://p:1'"), EXEC),
+            ),
+            ("command", &one, entry(ca, &EXEC.replace("aws", "gke"))),
+            (
+                "arguments",
+                &one,
+                entry(ca, &EXEC.replace("--cluster, a", "--cluster, b")),
+            ),
+            ("environment", &one, entry(ca, &EXEC.replace("one", "two"))),
+            ("no exec", &one, entry(ca, "token: t")),
+            (
+                "not verified any more",
+                &entry("", EXEC),
+                entry(", insecure-skip-tls-verify: true", EXEC),
+            ),
+        ] {
+            let moved = moved_from(one, &other).await;
+            assert_eq!(moved, Some(crate::Moved::Way), "{what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn new_credentials_move_nothing() {
+        let ca = ", certificate-authority: ca-a, proxy-url: 'http://u:one@p:1'";
+        let cert = |of: &str| format!("client-certificate-data: {of}, client-key-data: {of}");
+        let one = entry(ca, "token: one, username: u, password: one");
+        for other in [
+            entry(ca, "token: two, username: u, password: one"),
+            entry(ca, "token: one, username: v, password: two"),
+            entry(ca, &cert("b25l")),
+            entry(&ca.replace("one", "two"), "token: one"),
+        ] {
+            assert_eq!(moved_from(&one, &other).await, None);
+        }
+        // One beside the kubeconfig, which the list and the client both find.
+        let beside = entry("", &EXEC.replace("aws", "./aws"));
+        assert_eq!(moved_from(&beside, &beside).await, None, "its own plugin");
+        let env = "[{name: AWS_PROFILE, value: one}, {name: X, value: y}]";
+        let turned = "[{name: X, value: y}, {name: AWS_PROFILE, value: one}]";
+        let other = entry("", &EXEC.replace(env, turned));
+        assert_ne!(other, entry("", EXEC));
+        assert_eq!(moved_from(&entry("", EXEC), &other).await, None, "order");
+    }
+
+    #[test]
+    fn a_context_whose_connection_is_not_known_is_not_the_one_expected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_kubeconfig(dir.path(), "config", &entry("", "token: t"));
+        let (_, now) = merged_with_meaning(&[path], Some("dev")).expect("merge");
+        let mut unknown = now.clone();
+        unknown.connection_mark = None;
+        assert_eq!(unknown.moved(&unknown), Some(crate::Moved::Way));
+        assert_eq!(now.moved(&now), None);
+    }
+
+    #[test]
+    fn a_context_that_moved_says_how_and_that_nothing_was_done() {
+        let said = |moved| {
+            let context = "dev".to_string();
+            KubeconfigError::AnotherServer { context, moved }.to_string()
+        };
+        assert_eq!(
+            said(crate::Moved::Server),
+            "dev now means another server in the kubeconfig. Nothing was done."
+        );
+        assert_eq!(
+            said(crate::Moved::Way),
+            "dev now connects in another way in the kubeconfig. Nothing was done."
+        );
+        assert_eq!(
+            said(crate::Moved::Files),
+            "dev now comes from other kubeconfig files. Nothing was done."
+        );
+        assert_eq!(
+            said(crate::Moved::Gone),
+            "dev is no longer in the kubeconfig. Nothing was done."
+        );
+    }
+
     #[tokio::test]
     async fn context_file_listed_first_is_unchanged() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1218,6 +1635,34 @@ users:
         let (url, token) = resolved(&[own, stale], Some("aks-prod")).await;
         assert_eq!(url, "https://new.example:6443/");
         assert_eq!(token, "new-token");
+    }
+
+    #[tokio::test]
+    async fn a_credential_plugin_is_told_the_proxy_url_of_its_cluster() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (line, told) in [
+            ("", None),
+            (", proxy-url: ''", None),
+            (", proxy-url: 'socks5h://p:1'", Some("socks5h://p:1")),
+        ] {
+            let yaml = format!(
+                "contexts: [{{name: c, context: {{cluster: c, user: u}}}}]\n\
+                 current-context: c\n\
+                 clusters: [{{name: c, cluster: {{server: 'https://127.0.0.1:1'{line}}}}}]\n\
+                 users: [{{name: u, user: {{exec: {{command: x, provideClusterInfo: true, \
+                 interactiveMode: Never}}}}}}]\n"
+            );
+            let path = write_kubeconfig(dir.path(), "config", &yaml);
+            let loaded = load_config(&path.to_string_lossy(), None)
+                .await
+                .expect("config");
+            let exec = loaded.config.auth_info.exec.expect("exec");
+            let cluster = exec.cluster.expect("cluster");
+            assert_eq!(cluster.proxy_url.as_deref(), told, "{line}");
+            assert_eq!(loaded.config.proxy_url, None);
+            assert_eq!(loaded.proxy.is_some(), told.is_some());
+            assert_eq!(loaded.context, "c");
+        }
     }
 
     #[test]

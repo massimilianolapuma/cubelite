@@ -57,7 +57,7 @@ test("the palette names it as not opened", async ({ page }) => {
 
 test("opened by the same name on another server: not probed", async ({ page }) => {
   await boot(page, { "cubelite.openedContexts": [
-      { name: "staging", server: "https://the-old-one:6443", source: "/home/test/.kube/team.yaml", clusterSource: "/home/test/.kube/team.yaml", userSource: "/home/test/.kube/team.yaml" },
+      { name: "staging", server: "https://the-old-one:6443", ca: null, source: "/home/test/.kube/team.yaml", clusterSource: "/home/test/.kube/team.yaml", userSource: "/home/test/.kube/team.yaml" },
     ] });
   await expect(page.getByRole("button", { name: "staging, not checked until you open it" })).toBeVisible();
   await expect.poll(() => probed(page)).toEqual(["prod-aks"]);

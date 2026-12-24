@@ -7,6 +7,9 @@
 //! the system's save dialog, opened here, and writes the Secret as a `.env`
 //! file; it takes no path, so the webview cannot aim the write.
 //!
+//! All three read the cluster the user looks at, or refuse: a context the
+//! kubeconfig makes another server gives no value (#808).
+//!
 //! All three serve the main window only and answer errors as an object the
 //! view switches on ([`SecretCommandError`]). No value goes into an error, a
 //! log line or a `Debug` output.
@@ -17,7 +20,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use cubelite_core::{
-    KubeClient, KubeconfigError, LeftOutKey, NotOffered, RevealedSecret, SecretValue,
+    ExpectedCluster, KubeClient, KubeconfigError, LeftOutKey, NotOffered, RevealedSecret,
+    SecretValue,
 };
 use serde::Serialize;
 use tauri_plugin_dialog::DialogExt;
@@ -40,6 +44,8 @@ pub enum SecretErrorKind {
     Binary,
     /// The text is over 64 KiB.
     TooLarge,
+    /// The context means another cluster than the one on screen by now (#808).
+    AnotherServer,
     /// Anything else.
     Other,
 }
@@ -72,6 +78,7 @@ impl From<KubeconfigError> for SecretCommandError {
                 NotOffered::Binary => SecretErrorKind::Binary,
                 NotOffered::TooLarge => SecretErrorKind::TooLarge,
             },
+            KubeconfigError::AnotherServer { .. } => SecretErrorKind::AnotherServer,
             _ => SecretErrorKind::Other,
         };
         // The sentence alone, without the error-kind prefix (as the other
@@ -142,16 +149,17 @@ fn shown(
 /// Read the value of `key` in Secret `namespace/name` and answer it as text,
 /// with the resource version of the Secret it was read from.
 #[tauri::command]
-pub async fn reveal_secret_value(
-    webview_window: tauri::WebviewWindow,
+pub async fn reveal_secret_value<R: tauri::Runtime>(
+    webview_window: tauri::WebviewWindow<R>,
     kubeconfig_path: String,
     namespace: String,
     name: String,
     key: String,
-    context: Option<String>,
+    context: String,
+    expected: ExpectedCluster,
 ) -> Result<RevealedValue, SecretCommandError> {
     main_window_only(webview_window.label())?;
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref()).await?;
+    let client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected).await?;
     let revealed = client.secret_value(&namespace, &name, &key).await?;
     shown(revealed, &namespace, &name, &key)
 }
@@ -188,21 +196,22 @@ fn clear_after(secs: Option<u64>) -> Option<Duration> {
 /// ([`crate::clipboard::SUPERSEDED`]).
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn copy_secret_value(
-    webview_window: tauri::WebviewWindow,
+pub async fn copy_secret_value<R: tauri::Runtime>(
+    webview_window: tauri::WebviewWindow<R>,
     clipboard: tauri::State<'_, ClipboardState>,
     kubeconfig_path: String,
     namespace: String,
     name: String,
     key: String,
     clear_after_secs: Option<u64>,
-    context: Option<String>,
+    context: String,
+    expected: ExpectedCluster,
 ) -> Result<CopyFormat, SecretCommandError> {
     main_window_only(webview_window.label())?;
     // Its place among the copies, before the read: a later copy whose read
     // answers first is not overwritten by this one.
     let ticket = clipboard.ticket();
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref()).await?;
+    let client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected).await?;
     let revealed = client.secret_value(&namespace, &name, &key).await?;
     let (text, format) = clipboard_text(revealed.value);
     clipboard
@@ -312,8 +321,8 @@ fn create_temp(path: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
 
 /// The path the user chooses in the system's save dialog, a child of
 /// `window`; `None` when the dialog is cancelled.
-async fn choose_path(
-    window: &tauri::WebviewWindow,
+async fn choose_path<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
     name: &str,
 ) -> Result<Option<PathBuf>, SecretCommandError> {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -338,15 +347,16 @@ async fn choose_path(
 /// and write it there as a `.env` file (spec §5.4). Takes no path: the
 /// webview cannot aim the write. Cancelling the dialog writes nothing.
 #[tauri::command]
-pub async fn export_secret_env(
-    webview_window: tauri::WebviewWindow,
+pub async fn export_secret_env<R: tauri::Runtime>(
+    webview_window: tauri::WebviewWindow<R>,
     kubeconfig_path: String,
     namespace: String,
     name: String,
-    context: Option<String>,
+    context: String,
+    expected: ExpectedCluster,
 ) -> Result<EnvExport, SecretCommandError> {
     main_window_only(webview_window.label())?;
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref()).await?;
+    let client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected).await?;
     let Some(path) = choose_path(&webview_window, &name).await? else {
         return Ok(EnvExport {
             saved: false,
@@ -513,6 +523,14 @@ mod tests {
                 },
                 SecretErrorKind::TooLarge,
                 "K of Secret shop/api: a value over 64 KiB is not shown",
+            ),
+            (
+                KubeconfigError::AnotherServer {
+                    context: "prod".into(),
+                    moved: cubelite_core::Moved::Server,
+                },
+                SecretErrorKind::AnotherServer,
+                "prod now means another server in the kubeconfig. Nothing was done.",
             ),
             (
                 KubeconfigError::ClientError {
@@ -704,6 +722,7 @@ mod tests {
             (SecretErrorKind::NotAValue, "not_a_value"),
             (SecretErrorKind::Binary, "binary"),
             (SecretErrorKind::TooLarge, "too_large"),
+            (SecretErrorKind::AnotherServer, "another_server"),
             (SecretErrorKind::Other, "other"),
         ] {
             assert_eq!(serde_json::to_value(kind).expect("json"), text);

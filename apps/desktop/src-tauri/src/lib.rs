@@ -348,7 +348,7 @@ mod exit_tests {
 
     use super::{before_exit, ClipboardState, ClusterAccessState};
     use crate::clipboard::Board;
-    use crate::commands::cluster_access::FILE_NAME;
+    use crate::commands::cluster_access::{ClusterKey, FILE_NAME};
 
     /// The clipboard, never opened.
     struct NoBoard;
@@ -377,7 +377,9 @@ mod exit_tests {
         let lock = dir.path().join(format!("{FILE_NAME}.lock"));
         let held = std::fs::File::create(lock).expect("lock");
         held.lock().expect("held by another instance");
-        let view = state.make_read_only("minikube").expect("in memory");
+        let view = state
+            .make_read_only(&ClusterKey::new("minikube", Some("https://a:6443"), None))
+            .expect("in memory");
         assert!(view.contexts[0].not_saved_yet);
         assert!(!path.exists());
         let app = mock_builder()

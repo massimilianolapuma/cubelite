@@ -281,6 +281,7 @@ class RolloutHistoryStore {
         generation,
         false,
         ref.cluster,
+        ref.expected,
       );
       this.rollingBack = false;
       toasts.push(rollbackToast(subject.name, target.opened, elsewhere(ref), outcome.new_revision), "ok");
@@ -381,7 +382,7 @@ class RolloutHistoryStore {
     this.#reviewGeneration = generation;
     const [compared, checked] = await Promise.allSettled([
       compareRevisions(ref.kubeconfig, subject.namespace, subject.name, current, revision, ref.cluster),
-      rollbackDeployment(ref.kubeconfig, subject.namespace, subject.name, revision, generation, true, ref.cluster),
+      rollbackDeployment(ref.kubeconfig, subject.namespace, subject.name, revision, generation, true, ref.cluster, ref.expected),
     ]);
     if (token !== this.#reviewSeq) return "dropped";
     if (!this.#inPlace(ref)) {

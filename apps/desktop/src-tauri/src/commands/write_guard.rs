@@ -14,18 +14,30 @@
 //! but the few its page uses ([`POPOUT_COMMANDS`]), and a window with any other
 //! label but the main one is refused all of them.
 //!
+//! A context's name does not say which cluster it is: the kubeconfig may have
+//! been edited since the user looked at it. So a write also carries `expected`,
+//! the server and the files the webview read the context from, and is refused
+//! without it; the command makes its client with
+//! [`cubelite_core::KubeClient::new_expecting`], which compares it with what the
+//! files say on the very read the client is made from (#808). So does a read
+//! that gives a Secret's value out ([`Kind::SecretRead`]). An `exec_send` goes
+//! down the connection its session was started on, which was checked then.
+//! `every_command_bound_to_a_server_refuses_another_one` runs them all: a new
+//! one that forgets the comparison fails there.
+//!
 //! A command missing from [`COMMANDS`] is refused as a write with no context,
 //! and a test fails while one is registered without being classified.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
-use serde::Serialize;
+use cubelite_core::{ExpectedCluster, KubeconfigError, Moved, CA_UNREADABLE};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::ipc::{Invoke, InvokeBody};
 use tauri::{Manager, Runtime};
 
-use super::cluster_access::ClusterAccessState;
+use super::cluster_access::{ClusterAccessState, ClusterKey};
 use super::{is_log_popout, is_main_window};
 
 /// What a command does to the cluster.
@@ -33,8 +45,13 @@ use super::{is_log_popout, is_main_window};
 pub enum Kind {
     /// Changes nothing in the cluster: always runs.
     Read,
-    /// Changes the cluster named by its `context` argument.
+    /// Changes the cluster named by its `context` argument, as long as that is
+    /// the one its `expected` argument says.
     Write,
+    /// Changes nothing, so a read-only cluster allows it, but gives a Secret's
+    /// value out: it must come from the cluster the user looks at. Names its
+    /// cluster as a write does.
+    SecretRead,
     /// Writes to the shell session named by its `sessionId` argument, so to
     /// the cluster that session was started on.
     WriteBySession,
@@ -67,7 +84,7 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("elastic_close_cursor", Kind::Read),
     ("elastic_save_auth", Kind::Read),
     ("elastic_auth_method", Kind::Read),
-    ("elastic_use_eck_credentials", Kind::Read),
+    ("elastic_use_eck_credentials", Kind::SecretRead),
     ("elastic_disconnect", Kind::Read),
     ("kibana_discover_url", Kind::Read),
     ("open_kibana_discover", Kind::Read),
@@ -83,9 +100,9 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("read_configmap_value", Kind::Read),
     ("copy_configmap_value", Kind::Read),
     ("list_secrets", Kind::Read),
-    ("reveal_secret_value", Kind::Read),
-    ("copy_secret_value", Kind::Read),
-    ("export_secret_env", Kind::Read),
+    ("reveal_secret_value", Kind::SecretRead),
+    ("copy_secret_value", Kind::SecretRead),
+    ("export_secret_env", Kind::SecretRead),
     ("list_events", Kind::Read),
     ("list_helm_releases", Kind::Read),
     ("list_pod_metrics", Kind::Read),
@@ -192,22 +209,22 @@ pub fn kind_of(command: &str) -> Option<Kind> {
         .map(|(_, kind)| *kind)
 }
 
-/// The context of each live shell session, by session id. Kept apart from
+/// The cluster of each live shell session, by session id. Kept apart from
 /// `ExecState` (behind a tokio mutex) so the synchronous guard can read it.
 #[derive(Default)]
-pub struct ExecContexts(Mutex<HashMap<String, String>>);
+pub struct ExecContexts(Mutex<HashMap<String, ClusterKey>>);
 
 impl ExecContexts {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, String>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, ClusterKey>> {
         // A panic while holding the lock leaves plain data behind: keep it.
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Record the context session `id` was started on.
-    pub fn insert(&self, id: String, context: String) {
-        self.lock().insert(id, context);
+    /// Record the cluster session `id` was started on.
+    pub fn insert(&self, id: String, cluster: ClusterKey) {
+        self.lock().insert(id, cluster);
     }
 
     /// Forget session `id`.
@@ -215,8 +232,8 @@ impl ExecContexts {
         self.lock().remove(id);
     }
 
-    /// The context session `id` was started on, while it lives.
-    pub fn get(&self, id: &str) -> Option<String> {
+    /// The cluster session `id` was started on, while it lives.
+    pub fn get(&self, id: &str) -> Option<ClusterKey> {
         self.lock().get(id).cloned()
     }
 }
@@ -230,6 +247,12 @@ pub enum Refusal {
     ReadOnly { context: String, message: String },
     /// The write named no context (or not as a string).
     NoContext { message: String },
+    /// The command did not say which server it is meant for.
+    NoServer { message: String },
+    /// The context means another cluster than the one the command is meant
+    /// for: the kubeconfig was edited. Not decided here but by the command,
+    /// when it makes its client.
+    AnotherServer { message: String },
     /// The window that asked may not call this command.
     WrongWindow { message: String },
 }
@@ -248,11 +271,76 @@ impl Refusal {
         }
     }
 
+    fn no_server() -> Self {
+        Refusal::NoServer {
+            message: "The server this is meant for was not named. Nothing was done.".to_string(),
+        }
+    }
+
+    /// The CA could not be read when the webview read the kubeconfig. Told as
+    /// the command would tell it, so the webview reads it again: no watch tells
+    /// that a CA's file is there by now.
+    fn ca_unreadable(context: &str) -> Self {
+        let error = KubeconfigError::AnotherServer {
+            context: context.to_string(),
+            moved: Moved::CaUnreadable,
+        };
+        Refusal::AnotherServer {
+            message: error.to_string(),
+        }
+    }
+
+    /// `error` as the refusal it is, when the context no longer means what the
+    /// command expected; else `error` back.
+    pub(crate) fn another_server(error: KubeconfigError) -> Result<Self, KubeconfigError> {
+        match error {
+            KubeconfigError::AnotherServer { .. } => Ok(Refusal::AnotherServer {
+                message: error.to_string(),
+            }),
+            other => Err(other),
+        }
+    }
+
     fn wrong_window() -> Self {
         Refusal::WrongWindow {
             message: "This window cannot do that. Do it in the main window.".to_string(),
         }
     }
+}
+
+/// The error of a command that changes a cluster: text to show, or the
+/// refusal the webview acts on.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum WriteError {
+    /// The context means another cluster by now.
+    Refused(Refusal),
+    /// Anything else, in words.
+    Text(String),
+}
+
+impl WriteError {
+    /// `error`, told by `text` unless it is a refusal.
+    pub(crate) fn of(error: KubeconfigError, text: impl Fn(KubeconfigError) -> String) -> Self {
+        match Refusal::another_server(error) {
+            Ok(refusal) => WriteError::Refused(refusal),
+            Err(error) => WriteError::Text(text(error)),
+        }
+    }
+}
+
+impl From<KubeconfigError> for WriteError {
+    fn from(error: KubeconfigError) -> Self {
+        Self::of(error, |e| e.to_string())
+    }
+}
+
+/// The cluster `args` say the command is meant for: with a server, or none.
+fn expected_cluster(args: Option<&Value>) -> Option<ExpectedCluster> {
+    let expected = args?.get("expected")?;
+    ExpectedCluster::deserialize(expected)
+        .ok()
+        .filter(|e| e.cluster_server.as_deref().is_some_and(|s| !s.is_empty()))
 }
 
 /// The string argument `key` of an invoke, if there is one.
@@ -261,8 +349,9 @@ fn string_arg<'a>(args: Option<&'a Value>, key: &str) -> Option<&'a str> {
 }
 
 /// Whether `command`, invoked with `args` (`None`: a body that is not JSON),
-/// may run. A write needs a string `context` that is writable now; an
-/// `exec_send` follows its session's context, and passes for a session that
+/// may run. A write needs a string `context` that is writable now and an
+/// `expected` server, a [`Kind::SecretRead`] the same but writable; an
+/// `exec_send` follows its session's cluster, and passes for a session that
 /// is not live (the command then answers that it has ended). A command not
 /// in [`COMMANDS`] is refused as a write with no context, whatever it names.
 pub fn check(
@@ -271,25 +360,33 @@ pub fn check(
     access: &ClusterAccessState,
     exec: &ExecContexts,
 ) -> Result<(), Refusal> {
-    let context = match kind_of(command) {
+    let cluster = match kind_of(command) {
         // Not classified: refused whatever it names, so it fails closed.
         None => return Err(Refusal::no_context()),
         Some(Kind::Read) => return Ok(()),
-        Some(Kind::Write) => string_arg(args, "context")
-            .ok_or_else(Refusal::no_context)?
-            .to_string(),
+        Some(kind @ (Kind::Write | Kind::SecretRead)) => {
+            let context = string_arg(args, "context").ok_or_else(Refusal::no_context)?;
+            let expected = expected_cluster(args).ok_or_else(Refusal::no_server)?;
+            if expected.cluster_ca.as_deref() == Some(CA_UNREADABLE) {
+                return Err(Refusal::ca_unreadable(context));
+            }
+            if kind == Kind::SecretRead {
+                return Ok(());
+            }
+            ClusterKey::expected(context, &expected)
+        }
         Some(Kind::WriteBySession) => {
             let id = string_arg(args, "sessionId").ok_or_else(Refusal::no_context)?;
             match exec.get(id) {
-                Some(context) => context,
+                Some(cluster) => cluster,
                 None => return Ok(()),
             }
         }
     };
-    if access.write_allowed(&context) {
+    if access.write_allowed(&cluster) {
         Ok(())
     } else {
-        Err(Refusal::read_only(&context))
+        Err(Refusal::read_only(&cluster.name))
     }
 }
 
@@ -368,6 +465,13 @@ mod tests {
         "start_exec",
     ];
 
+    const SECRET_READS: [&str; 4] = [
+        "elastic_use_eck_credentials",
+        "reveal_secret_value",
+        "copy_secret_value",
+        "export_secret_env",
+    ];
+
     struct Fixture {
         _dir: tempfile::TempDir,
         path: PathBuf,
@@ -404,6 +508,27 @@ mod tests {
         }
     }
 
+    /// What the webview says `minikube`, or any other context, means.
+    fn server() -> Value {
+        json!({
+            "cluster_server": "https://api.example",
+            "source": "/k/config",
+            "cluster_source": "/k/config",
+            "user_source": "/k/config"
+        })
+    }
+
+    /// `context` there.
+    fn on(context: &str) -> ClusterKey {
+        ClusterKey::new(context, Some("https://api.example"), None)
+    }
+
+    fn no_server() -> Refusal {
+        Refusal::NoServer {
+            message: "The server this is meant for was not named. Nothing was done.".to_string(),
+        }
+    }
+
     fn no_context() -> Refusal {
         Refusal::NoContext {
             message: "No cluster was named for this change.".to_string(),
@@ -415,7 +540,10 @@ mod tests {
         let f = fixture();
         for command in WRITES {
             let refused = f
-                .check(command, Some(&json!({ "context": PROD })))
+                .check(
+                    command,
+                    Some(&json!({ "context": PROD, "expected": server() })),
+                )
                 .expect_err(command);
             assert_eq!(refused, read_only(PROD), "{command}");
             assert_eq!(
@@ -439,7 +567,10 @@ mod tests {
         let f = fixture();
         for command in WRITES {
             assert_eq!(
-                f.check(command, Some(&json!({ "context": "minikube" }))),
+                f.check(
+                    command,
+                    Some(&json!({ "context": "minikube", "expected": server() }))
+                ),
                 Ok(()),
                 "{command}"
             );
@@ -454,7 +585,6 @@ mod tests {
             "start_port_forward",
             "kibana_port_forward",
             "grafana_port_forward",
-            "reveal_secret_value",
             "stop_exec",
             "set_context",
             "make_cluster_writable",
@@ -508,10 +638,86 @@ mod tests {
     }
 
     #[test]
+    fn a_ca_that_cannot_be_read_is_what_the_refusal_says() {
+        let f = fixture();
+        let expected =
+            json!({ "cluster_server": "https://api.example", "cluster_ca": "unreadable" });
+        for command in WRITES.into_iter().chain(SECRET_READS) {
+            // As one for another server: the app then reads the kubeconfig again.
+            assert_eq!(
+                f.check(command, Some(&json!({ "context": "minikube", "expected": expected }))),
+                Err(Refusal::AnotherServer {
+                    message: "minikube has a certificate authority that cannot be read, in its file or in the kubeconfig. Nothing was done.".to_string()
+                }),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_does_not_say_its_server_is_refused() {
+        let f = fixture();
+        for command in WRITES.into_iter().chain(SECRET_READS) {
+            for expected in [
+                json!(null),
+                json!({}),
+                json!("https://api.example"),
+                json!({ "cluster_server": null, "source": "/k/config" }),
+                json!({ "cluster_server": "" }),
+                json!({ "cluster_server": 5 }),
+            ] {
+                assert_eq!(
+                    f.check(
+                        command,
+                        Some(&json!({ "context": "minikube", "expected": expected }))
+                    ),
+                    Err(no_server()),
+                    "{command}: {expected}"
+                );
+            }
+            assert_eq!(
+                f.check(command, Some(&json!({ "context": "minikube" }))),
+                Err(no_server()),
+                "{command}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(no_server()).expect("json"),
+            json!({
+                "kind": "no_server",
+                "message": "The server this is meant for was not named. Nothing was done."
+            })
+        );
+    }
+
+    #[test]
+    fn a_secret_s_value_is_read_on_a_read_only_cluster_that_is_named() {
+        let f = fixture();
+        for command in SECRET_READS {
+            let named = json!({ "context": PROD, "expected": server() });
+            assert_eq!(f.check(command, Some(&named)), Ok(()), "{command}");
+            assert_eq!(
+                f.check(command, Some(&json!({ "expected": server() }))),
+                Err(no_context()),
+                "{command}"
+            );
+        }
+        let reads: Vec<&str> = COMMANDS
+            .iter()
+            .filter(|(_, kind)| *kind == Kind::SecretRead)
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(reads, SECRET_READS);
+    }
+
+    #[test]
     fn unseen_context_goes_through_first_sight() {
         let f = fixture();
         assert_eq!(
-            f.check("delete_pod", Some(&json!({ "context": "aks-prod-02" }))),
+            f.check(
+                "delete_pod",
+                Some(&json!({ "context": "aks-prod-02", "expected": server() }))
+            ),
             Err(read_only("aks-prod-02"))
         );
         let on_disk: Value =
@@ -526,9 +732,9 @@ mod tests {
     fn timed_unlock_allows_until_its_end() {
         let f = fixture();
         let t = f.clock.now();
-        let args = json!({ "context": PROD });
+        let args = json!({ "context": PROD, "expected": server() });
         f.access
-            .make_writable(PROD, UnlockFor::Minutes(5))
+            .make_writable(&on(PROD), UnlockFor::Minutes(5))
             .expect("unlock");
         f.clock.set(t + Duration::from_secs(5 * 60 - 1));
         assert_eq!(f.check("scale_deployment", Some(&args)), Ok(()));
@@ -542,10 +748,10 @@ mod tests {
     #[test]
     fn exec_send_follows_its_session() {
         let f = fixture();
-        f.exec.insert("s1".to_string(), "minikube".to_string());
+        f.exec.insert("s1".to_string(), on("minikube"));
         let send = json!({ "sessionId": "s1", "data": "ls\n" });
         assert_eq!(f.check("exec_send", Some(&send)), Ok(()));
-        f.access.make_read_only("minikube").expect("lock");
+        f.access.make_read_only(&on("minikube")).expect("lock");
         assert_eq!(
             f.check("exec_send", Some(&send)),
             Err(read_only("minikube"))
@@ -557,10 +763,48 @@ mod tests {
     }
 
     #[test]
+    fn a_write_follows_the_access_of_the_server_it_names_not_of_the_name() {
+        let f = fixture();
+        f.access
+            .make_writable(&on(PROD), UnlockFor::Always)
+            .expect("by hand");
+        f.access.make_read_only(&on("minikube")).expect("by hand");
+        let write = |context: &str, url: &str| {
+            f.check(
+                "delete_pod",
+                Some(&json!({ "context": context, "expected": { "cluster_server": url } })),
+            )
+        };
+        assert_eq!(write(PROD, "https://API.example:443/"), Ok(()));
+        assert_eq!(write(PROD, "https://other.example"), Err(read_only(PROD)));
+        assert_eq!(
+            write("minikube", "https://api.example"),
+            Err(read_only("minikube"))
+        );
+        // It may be the same cluster at a new address.
+        let elsewhere = write("minikube", "https://other.example");
+        assert_eq!(elsewhere, Err(read_only("minikube")));
+        assert_eq!(write("lab", "https://other.example"), Ok(()));
+        // The same address with another CA is another cluster.
+        let expected = json!({ "cluster_server": "https://api.example", "cluster_ca": "b" });
+        let other_ca = json!({ "context": PROD, "expected": expected });
+        assert_eq!(f.check("delete_pod", Some(&other_ca)), Err(read_only(PROD)));
+        // An open shell types on the server it was started on.
+        let send = json!({ "sessionId": "s1", "data": "ls\n" });
+        f.exec.insert("s1".to_string(), on("minikube"));
+        assert_eq!(
+            f.check("exec_send", Some(&send)),
+            Err(read_only("minikube"))
+        );
+        // What is not the URL of a server has no access to follow.
+        assert_eq!(write("minikube", "not a url"), Err(read_only("minikube")));
+    }
+
+    #[test]
     fn exec_send_unknown_session_passes() {
         // Review Focus 5: the command answers "The shell session has ended."
         let f = fixture();
-        f.access.make_read_only("minikube").expect("lock");
+        f.access.make_read_only(&on("minikube")).expect("lock");
         assert_eq!(
             f.check(
                 "exec_send",
@@ -587,8 +831,8 @@ mod tests {
     fn exec_contexts_insert_get_remove() {
         let exec = ExecContexts::default();
         assert_eq!(exec.get("s1"), None);
-        exec.insert("s1".to_string(), "minikube".to_string());
-        assert_eq!(exec.get("s1").as_deref(), Some("minikube"));
+        exec.insert("s1".to_string(), on("minikube"));
+        assert_eq!(exec.get("s1"), Some(on("minikube")));
         exec.remove("s1");
         assert_eq!(exec.get("s1"), None);
     }
@@ -598,11 +842,16 @@ mod tests {
         // Review Focus 2. `minikube` is read-only by hand: defaults would
         // make it writable, so only memory kept can refuse it.
         let f = fixture();
-        f.access.make_read_only("minikube").expect("lock by hand");
+        f.access
+            .make_read_only(&on("minikube"))
+            .expect("lock by hand");
         let refused = |why: &str| {
             for context in [PROD, "minikube"] {
                 assert_eq!(
-                    f.check("restart_deployment", Some(&json!({ "context": context }))),
+                    f.check(
+                        "restart_deployment",
+                        Some(&json!({ "context": context, "expected": server() }))
+                    ),
                     Err(read_only(context)),
                     "{context}, {why}"
                 );
@@ -622,7 +871,10 @@ mod tests {
     fn unclassified_command_fails_closed() {
         let f = fixture();
         assert_eq!(
-            f.check("no_such_command", Some(&json!({ "context": "minikube" }))),
+            f.check(
+                "no_such_command",
+                Some(&json!({ "context": "minikube", "expected": server() }))
+            ),
             Err(no_context())
         );
     }
@@ -779,7 +1031,8 @@ mod invoke_tests {
         assert_eq!(
             call(
                 "scale_deployment",
-                json!({ "context": "aks-prod-01-emm" }).into()
+                json!({ "context": "aks-prod-01-emm", "expected": { "cluster_server": "https://a" } })
+                    .into()
             ),
             Err(json!({
                 "kind": "read_only",
@@ -788,7 +1041,11 @@ mod invoke_tests {
             }))
         );
         assert_eq!(
-            call("scale_deployment", json!({ "context": "minikube" }).into()),
+            call(
+                "scale_deployment",
+                json!({ "context": "minikube", "expected": { "cluster_server": "https://a" } })
+                    .into()
+            ),
             Ok(json!("scaled minikube"))
         );
         assert_eq!(
@@ -871,5 +1128,205 @@ mod invoke_tests {
             "a write, on a writable cluster"
         );
         assert_eq!(call("other", "stop_logs"), refused, "an unknown window");
+    }
+}
+
+/// Every command that is bound to a server, run for real against a context
+/// that has come to mean another one (#808).
+#[cfg(test)]
+mod another_server_tests {
+    use super::*;
+    use crate::commands;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use crate::commands::cluster_access::FILE_NAME;
+    use crate::commands::elastic::ElasticState;
+    use crate::commands::kubernetes::ExecState;
+    use crate::commands::nodes::DrainState;
+    use crate::commands::test_cluster::{expected_in, ApiServer};
+    use serde_json::json;
+    use tauri::ipc::CallbackFn;
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+    use tauri::webview::InvokeRequest;
+    use tauri::WebviewWindowBuilder;
+
+    /// What each command takes besides the kubeconfig, the context and
+    /// `expected`. A command that is not here has no test: add it.
+    /// `call` is another one each time: the first drain may still run.
+    fn arguments(command: &str, call: usize) -> Value {
+        let object = json!({ "namespace": "logging", "name": format!("web-{call}") });
+        let own = match command {
+            "scale_deployment" => json!({ "replicas": 0 }),
+            "restart_deployment" | "delete_pod" | "clear_resources_override" => json!({}),
+            "export_secret_env" => json!({}),
+            "elastic_use_eck_credentials" => json!({ "endpoint": {
+                "target": { "kind": "in-cluster", "namespace": "logging", "service": "es-es-http",
+                            "port": 9200, "https": true },
+                "indexPattern": "logs-*",
+            } }),
+            "reveal_secret_value" => json!({ "key": "password" }),
+            "copy_secret_value" => json!({ "key": "password", "clearAfterSecs": 0 }),
+            "apply_resource_yaml" => json!({
+                "resourceType": "deployment",
+                "yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web-N}\n"
+                    .replace('N', &call.to_string()),
+            }),
+            "apply_resources" => json!({
+                "proposal": { "kind": "adjust", "containers": [] },
+                "seen": { "generation": 1, "resources": {}, "override_annotation": null },
+                "dryRun": true,
+            }),
+            "rollback_deployment" => json!({ "revision": 1, "generation": 1, "dryRun": true }),
+            "set_node_schedulable" => json!({ "schedulable": false }),
+            "start_drain" => json!({ "drainId": format!("d{call}"), "pods": [] }),
+            "start_exec" => {
+                json!({ "sessionId": format!("s{call}"), "pod": "web-0", "container": null })
+            }
+            _ => panic!("{command} is bound to a server: add its arguments here"),
+        };
+        let mut all = object;
+        let more = own.as_object().expect("object").clone();
+        all.as_object_mut().expect("object").extend(more);
+        all
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_command_bound_to_a_server_refuses_another_one() {
+        let (seen, now) = (ApiServer::start().await, ApiServer::start().await);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kubeconfig = dir.path().join("config");
+        let points_to = |server: &ApiServer| {
+            let url = &server.url;
+            let text = format!(
+                "contexts: [{{name: dev, context: {{cluster: c, user: u}}}}]\n\
+                 clusters: [{{name: c, cluster: {{server: '{url}'}}}}]\n\
+                 users: [{{name: u, user: {{token: t}}}}]\n"
+            );
+            std::fs::write(&kubeconfig, text).expect("kubeconfig");
+        };
+        let (access, _) = ClusterAccessState::load(dir.path().join(FILE_NAME));
+        let app = mock_builder()
+            .manage(access)
+            .manage(ExecContexts::default())
+            .manage(ExecState::default())
+            .manage(DrainState::default())
+            .manage(ElasticState::default())
+            .manage(crate::clipboard::ClipboardState::default())
+            .invoke_handler(guarded(tauri::generate_handler![
+                commands::elastic::elastic_use_eck_credentials,
+                commands::kubernetes::apply_resource_yaml,
+                commands::kubernetes::delete_pod,
+                commands::kubernetes::restart_deployment,
+                commands::kubernetes::scale_deployment,
+                commands::kubernetes::start_exec,
+                commands::limits::apply_resources,
+                commands::limits::clear_resources_override,
+                commands::nodes::set_node_schedulable,
+                commands::nodes::start_drain,
+                commands::rollout::rollback_deployment,
+                commands::secrets::copy_secret_value,
+                commands::secrets::export_secret_env,
+                commands::secrets::reveal_secret_value,
+            ]))
+            .build(mock_context(noop_assets()))
+            .expect("app");
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("webview");
+        points_to(&seen);
+        let expected = expected_in(&kubeconfig, "dev");
+        let calls = AtomicUsize::new(0);
+        let call = |command: &str| {
+            let mut body = arguments(command, calls.fetch_add(1, Ordering::SeqCst));
+            body["kubeconfigPath"] = json!(kubeconfig.to_str().expect("utf-8"));
+            body["context"] = json!("dev");
+            body["expected"] = serde_json::to_value(&expected).expect("json");
+            let request = InvokeRequest {
+                cmd: command.to_string(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "tauri://localhost".parse().expect("url"),
+                body: body.into(),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            };
+            tokio::task::block_in_place(|| get_ipc_response(&webview, request))
+        };
+        let refusal = json!({
+            "kind": "another_server",
+            "message": "dev now means another server in the kubeconfig. Nothing was done."
+        });
+        let bound = |kind| matches!(kind, Kind::Write | Kind::SecretRead);
+        for (command, _) in COMMANDS.iter().filter(|(_, kind)| bound(*kind)) {
+            // The one the user looked at: asked.
+            points_to(&seen);
+            // The system's save dialog comes before its first request.
+            if *command != "export_secret_env" {
+                if let Err(error) = call(command) {
+                    assert_ne!(error["kind"], refusal["kind"], "{command}: {error}");
+                }
+                let asked = async {
+                    while seen.requests().is_empty() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(20), asked)
+                    .await
+                    .unwrap_or_else(|_| panic!("{command} asked its server for nothing"));
+            }
+            // The kubeconfig is edited, and the webview has not heard of it.
+            points_to(&now);
+            assert_eq!(call(command).err(), Some(refusal.clone()), "{command}");
+            assert_eq!(now.requests(), Vec::<String>::new(), "{command}");
+        }
+    }
+
+    /// #808: what is typed in a shell goes to the server it was started on, so
+    /// that server's access counts, whatever the name means by then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shell_follows_the_access_of_the_server_it_was_started_on() {
+        let server = ApiServer::start().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kubeconfig = dir.path().join("config");
+        let text = format!(
+            "contexts: [{{name: dev, context: {{cluster: c, user: u}}}}]\n\
+             clusters: [{{name: c, cluster: {{server: '{}'}}}}]\n\
+             users: [{{name: u, user: {{token: t}}}}]\n",
+            server.url
+        );
+        std::fs::write(&kubeconfig, text).expect("kubeconfig");
+        let app = mock_builder()
+            .manage(ExecContexts::default())
+            .manage(ExecState::default())
+            .build(mock_context(noop_assets()))
+            .expect("app");
+        let expected = expected_in(&kubeconfig, "dev");
+        commands::kubernetes::start_exec(
+            app.handle().clone(),
+            kubeconfig.to_string_lossy().into_owned(),
+            "s1".to_string(),
+            "logging".to_string(),
+            "web-0".to_string(),
+            None,
+            "dev".to_string(),
+            expected.clone(),
+        )
+        .await
+        .expect("a shell");
+
+        let exec = app.state::<ExecContexts>();
+        let send = json!({ "sessionId": "s1", "data": "ls\n" });
+        let access = ClusterAccessState::in_memory();
+        let elsewhere = ClusterKey::new("dev", Some("https://other.example"), None);
+        access.settings(std::slice::from_ref(&elsewhere));
+        let send = || check("exec_send", Some(&send), &access, &exec);
+        assert_eq!(send(), Ok(()));
+        access.make_read_only(&elsewhere).expect("by hand");
+        assert_eq!(send(), Ok(()), "not where the shell is");
+        access
+            .make_read_only(&ClusterKey::expected("dev", &expected))
+            .expect("by hand");
+        assert_eq!(send(), Err(Refusal::read_only("dev")));
     }
 }

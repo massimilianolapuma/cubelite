@@ -313,6 +313,7 @@
 		const storedMethod = auth.stored ?? 'unknown';
 		const unasked = auth.unasked(isRebound(saved, endpoint));
 		const before = saved && scope.forBackend(v, saved);
+		const expected = app.expectedOf(ctx);
 		void run('save', async () => {
 			// "No authentication" on a new endpoint: what the keychain has for another one would be in its
 			// way. When that cannot be read nothing is removed.
@@ -332,7 +333,7 @@
 				save: (e, a) => elasticSaveAuth(app.kubeconfigPath, ctx, e, a),
 				special: async (e, moved) => {
 					if (sentAuth.method !== 'eck-user' || (storedMethod === 'eck-user' && !moved)) return false;
-					await elasticUseEckCredentials(app.kubeconfigPath, ctx, e);
+					await elasticUseEckCredentials(app.kubeconfigPath, ctx, expected, e);
 					return true;
 				}
 			});
@@ -376,8 +377,9 @@
 		const endpoint = draft();
 		const ctx = context;
 		if (!ctx || !endpoint) return;
+		const expected = app.expectedOf(ctx);
 		void run('eck', async () => {
-			auth.setStored(await elasticUseEckCredentials(app.kubeconfigPath, ctx, endpoint));
+			auth.setStored(await elasticUseEckCredentials(app.kubeconfigPath, ctx, expected, endpoint));
 			result = {
 				ok: true,
 				text: 'ECK elastic user found (read from the cluster on each connection). Save to use this endpoint.'
