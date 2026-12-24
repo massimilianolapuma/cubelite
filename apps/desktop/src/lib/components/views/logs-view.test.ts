@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
+import { tick } from "svelte";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
 
 vi.mock("#lib/tauri.ts", () => ({
@@ -266,6 +267,7 @@ describe("LogsView, the StatefulSets and Jobs to pick (#798)", () => {
 
   beforeEach(() => {
     resources.clear();
+    app.connecting = null;
     app.namespaces = ["a"];
     asked = [];
     vi.mocked(listStatefulSets).mockImplementation((_kc, ns, cluster) => {
@@ -294,6 +296,28 @@ describe("LogsView, the StatefulSets and Jobs to pick (#798)", () => {
     expect(await screen.findByRole("option", { name: option })).toBeInTheDocument();
     expect(await screen.findByRole("option", { name: "Job backup" })).toBeInTheDocument();
     expect(listJobs).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("a switch cancelled before it left the cluster: they are there again (loaded before it: %s)", async (loaded) => {
+    render(LogsView);
+    await waitFor(() => expect(asked).toHaveLength(1));
+    if (loaded) {
+      asked[0].answer();
+      await screen.findByRole("option", { name: "Job backup" });
+    }
+    // As the clusters store does: the lists are cleared while the switch runs, and again by its Cancel.
+    app.connecting = "staging";
+    await tick();
+    resources.clear();
+    await tick();
+    // Nothing is asked for a cluster being left.
+    expect(asked).toHaveLength(1);
+    app.connecting = null;
+    resources.clear();
+    await waitFor(() => expect(askedFor()).toEqual(["prod/a", "prod/a"]));
+    asked[1].answer();
+    expect(await screen.findByRole("option", { name: "StatefulSet db-prod" })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: "Job backup" })).toBeInTheDocument();
   });
 
   it("the view closes while they load: it asks for nothing more", async () => {

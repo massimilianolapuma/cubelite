@@ -48,16 +48,14 @@
 		return () => clearTimeout(debounceTimer);
 	});
 
+	let retries = $state(0);
 	// Workloads to narrow to (#529): StatefulSets and Jobs are loaded on
 	// demand, once per selection; DaemonSets (listed nowhere else) each time.
-	let daemonsets = $state<WorkloadRef[]>([]);
-	let daemonsetsMissing = $state.raw<readonly NamespaceFailure[]>([]);
-	let daemonsetsFor = '';
-	let retries = $state(0);
 	$effect(() => {
-		const cluster = app.activeCluster;
+		void [app.kubeconfigPath, contextKey(app.activeCluster), retries];
 		const key = app.namespaceKey;
-		const namespaces = untrack(() => app.namespaces);
+		// A switch clears the lists: they are asked for once it lands, or is cancelled (#798).
+		if (app.connecting !== null) return;
 		let current = true;
 		void untrack(async () => {
 			for (const kind of ['statefulsets', 'jobs'] as const) {
@@ -67,6 +65,15 @@
 				if (resources.loadedKinds[kind] !== key) await resources.loadKind(kind);
 			}
 		});
+		return () => (current = false);
+	});
+	let daemonsets = $state<WorkloadRef[]>([]);
+	let daemonsetsMissing = $state.raw<readonly NamespaceFailure[]>([]);
+	let daemonsetsFor = '';
+	$effect(() => {
+		const cluster = app.activeCluster;
+		const key = app.namespaceKey;
+		const namespaces = untrack(() => app.namespaces);
 		void retries;
 		// Asked again for the same: what is there stays until the answer.
 		const shownFor = JSON.stringify([app.kubeconfigPath, contextKey(cluster), key]);
@@ -75,8 +82,8 @@
 			daemonsets = [];
 			daemonsetsMissing = [];
 		}
-		const stop = () => (current = false);
-		if (!cluster) return stop;
+		if (!cluster) return;
+		let current = true;
 		listDaemonSets(app.kubeconfigPath, namespaces, cluster).then(
 			(list) => {
 				if (!current) return;
@@ -85,7 +92,7 @@
 			},
 			() => {} // RBAC or an old cluster: no DaemonSets to pick.
 		);
-		return stop;
+		return () => (current = false);
 	});
 	// The namespaces of a set whose pods or DaemonSets are not here (#704). The
 	// pods' words cover both; one namespace, or all, has the pods' own state.
