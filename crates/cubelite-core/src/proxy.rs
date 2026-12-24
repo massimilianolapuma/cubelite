@@ -207,6 +207,7 @@ async fn socks5(
     auth: Option<&(String, String)>,
 ) -> Result<(), BoxError> {
     const NOT_SOCKS: &str = "the proxy did not answer as a SOCKS5 proxy does";
+    const CLOSED: &str = "the proxy closed the connection";
     let host = server.host().unwrap_or_default();
     let port = server.port_u16().unwrap_or(443);
 
@@ -218,7 +219,7 @@ async fn socks5(
     };
     socket.write_all(ways).await?;
     let mut answer = [0; 2];
-    socket.read_exact(&mut answer).await?;
+    read(socket, &mut answer, CLOSED).await?;
     match (answer, auth) {
         ([5, 0], _) => {}
         ([5, 2], Some((user, password))) => {
@@ -229,7 +230,9 @@ async fn socks5(
                 request.extend_from_slice(text.as_bytes());
             }
             socket.write_all(&request).await?;
-            socket.read_exact(&mut answer).await?;
+            // One that refuses them may just hang up (RFC 1929).
+            let closed = "the proxy closed the connection after the user and password";
+            read(socket, &mut answer, closed).await?;
             if answer[1] != 0 {
                 return Err("the proxy refused the user and password".into());
             }
@@ -257,21 +260,26 @@ async fn socks5(
     }
     request.extend_from_slice(&port.to_be_bytes());
     socket.write_all(&request).await?;
-    let mut answer = [0; 4];
-    socket.read_exact(&mut answer).await?;
+    // The status first: what comes after a refusal can be missing.
+    read(socket, &mut answer, CLOSED).await?;
     if answer[0] != 5 {
         return Err(NOT_SOCKS.into());
     }
     let problem = match answer[1] {
         0 => {
             // The address it connected from is of no use, but must be read.
-            let length = match answer[3] {
+            read(socket, &mut answer, CLOSED).await?;
+            let length = match answer[1] {
                 1 => 4,
-                3 => usize::from(socket.read_u8().await?),
+                3 => {
+                    let mut length = [0];
+                    read(socket, &mut length, CLOSED).await?;
+                    usize::from(length[0])
+                }
                 4 => 16,
                 _ => return Err(NOT_SOCKS.into()),
             };
-            socket.read_exact(&mut vec![0; length + 2]).await?;
+            read(socket, &mut vec![0; length + 2], CLOSED).await?;
             return Ok(());
         }
         2 => "not allowed by its rules",
@@ -283,6 +291,19 @@ async fn socks5(
         _ => "general failure",
     };
     Err(format!("the proxy could not connect to {host}:{port}: {problem}").into())
+}
+
+/// Fills `buffer`; `closed` when the proxy hangs up before that.
+async fn read(
+    socket: &mut TcpStream,
+    buffer: &mut [u8],
+    closed: &'static str,
+) -> Result<(), BoxError> {
+    match socket.read_exact(buffer).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Err(closed.into()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// `server` with its port written: hyper-util's tunnel takes 443 for any
@@ -446,6 +467,55 @@ fn goes_straight(host: &str, port: u16, no_proxy: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `socks5` says to a proxy that sends `answers` one after another,
+    /// each after it has heard something, and hangs up.
+    async fn answered(auth: bool, answers: &'static [&'static [u8]]) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let proxy = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut heard = [0; 512];
+            for answer in answers {
+                assert!(socket.read(&mut heard).await.unwrap() > 0);
+                socket.write_all(answer).await.unwrap();
+            }
+            // Hears what comes next, if anything does, and hangs up.
+            let next = socket.read(&mut heard);
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(100), next).await;
+        });
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        let auth = auth.then(|| ("me".to_string(), "pw".to_string()));
+        let server = "https://api.example:6443".parse().unwrap();
+        let said = super::socks5(&mut socket, &server, auth.as_ref()).await;
+        // The proxy hears that the client is gone, and ends.
+        drop(socket);
+        proxy.await.unwrap();
+        said.map_or_else(|e| e.to_string(), |()| "connected".to_string())
+    }
+
+    #[tokio::test]
+    async fn a_socks5_proxy_that_hangs_up_is_told_in_words() {
+        let closed = "the proxy closed the connection";
+        assert_eq!(answered(false, &[]).await, closed);
+        assert_eq!(answered(false, &[&[5, 0]]).await, closed);
+        assert_eq!(
+            answered(false, &[&[5, 0], &[5, 0, 0, 1, 127]]).await,
+            closed
+        );
+        assert_eq!(
+            answered(true, &[&[5, 2]]).await,
+            format!("{closed} after the user and password")
+        );
+        // A refusal cut short still says why.
+        assert_eq!(
+            answered(false, &[&[5, 0], &[5, 5]]).await,
+            "the proxy could not connect to api.example:6443: connection refused"
+        );
+        let whole: &[&[u8]] = &[&[5, 0], &[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]];
+        assert_eq!(answered(false, whole).await, "connected");
+    }
 
     fn read(server: &str, vars: &[(&str, &str)]) -> Result<Option<String>, String> {
         let server = server.parse().expect("uri");

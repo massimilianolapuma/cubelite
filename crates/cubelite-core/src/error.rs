@@ -93,24 +93,27 @@ pub enum KubeconfigError {
 /// the entry and the line stay.
 pub(crate) fn without_value(problem: &str) -> String {
     // Each is followed by the value; the reader's own words come after it.
-    for (found, after) in [
+    let found = [
         ("invalid type: ", ", expected "),
         ("invalid value: ", ", expected "),
         ("unknown variant ", ", expected "),
         ("unknown field ", ", expected "),
         ("duplicate entry with key ", " at line "),
         ("duplicate mapping key: ", ", set DuplicateKeyPolicy "),
-    ] {
-        let Some((before, rest)) = problem.split_once(found) else {
-            continue;
-        };
-        let kind = found.trim_end_matches([':', ' ']);
-        // The last one: the value can have the same words.
-        let after = rest.rfind(after).map_or("", |at| &rest[at..]);
-        let after = after.find(", set ").map_or(after, |_| "");
-        return format!("{before}{kind}{after}");
-    }
-    problem.to_string()
+    ]
+    .into_iter()
+    .filter_map(|(found, after)| Some((problem.find(found)?, found, after)))
+    // The first in the text is the reader's: a value can have the same words.
+    .min_by_key(|(at, ..)| *at);
+    let Some((at, found, after)) = found else {
+        return problem.to_string();
+    };
+    let (before, rest) = (&problem[..at], &problem[at + found.len()..]);
+    let kind = found.trim_end_matches([':', ' ']);
+    // The last one, for the same reason.
+    let after = rest.rfind(after).map_or("", |at| &rest[at..]);
+    let after = after.find(", set ").map_or(after, |_| "");
+    format!("{before}{kind}{after}")
 }
 
 /// A failed API call as an error with kube's own text: the API server's
@@ -179,6 +182,16 @@ mod tests {
         let err: KubeconfigError = io.into();
         assert!(matches!(err, KubeconfigError::Io { .. }));
         assert_eq!(err.to_string(), "I/O error: denied");
+    }
+
+    #[test]
+    fn the_reader_s_own_words_come_first_in_a_yaml_error() {
+        // A key can hold the words of another problem.
+        let said = "duplicate entry with key \"s3cret invalid type: x\" at line 3 column 1";
+        assert_eq!(
+            without_value(said),
+            "duplicate entry with key at line 3 column 1"
+        );
     }
 
     #[test]
