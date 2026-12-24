@@ -20,7 +20,7 @@ use tokio::sync::OnceCell;
 
 use crate::{
     cluster_identity::{Cluster, Connection, Reached},
-    error::{api_error, KubeconfigError},
+    error::{api_error, without_value, KubeconfigError},
     expected::ExpectedCluster,
     helm::{latest_releases, HelmReleaseInfo},
     kubeconfig::{split_kubeconfig_spec, supplying_file},
@@ -28,6 +28,7 @@ use crate::{
         parse_cpu_millis, parse_memory_bytes, pod_metrics_from_item, NodeCapacityInfo,
         PodMetricsInfo,
     },
+    proxy::Proxy,
     resources::{
         ConfigMapInfo, CronJobInfo, DeploymentInfo, EventInfo, IngressInfo, JobInfo, NamespaceInfo,
         NodeInfo, PodInfo, PvcInfo, SecretInfo, ServiceInfo, StatefulSetInfo, WorkloadRef,
@@ -81,9 +82,18 @@ impl KubeClient {
         &self.reached
     }
 
-    fn from_config(config: Config) -> Result<Self, KubeconfigError> {
-        let reached = Reached::of(&config);
-        let inner = Client::try_from(config).map_err(|e| KubeconfigError::ClientError {
+    fn from_loaded(loaded: Loaded) -> Result<Self, KubeconfigError> {
+        let reached = Reached::of(&loaded);
+        let Loaded {
+            context,
+            config,
+            proxy,
+        } = loaded;
+        let inner = match proxy {
+            Some(proxy) => proxy.client(config, &context),
+            None => Client::try_from(config),
+        }
+        .map_err(|e| KubeconfigError::ClientError {
             reason: e.to_string(),
         })?;
         Ok(Self {
@@ -117,7 +127,7 @@ impl KubeClient {
     /// Returns [`KubeconfigError`] when no file can be read or parsed, or
     /// when the client cannot be initialised from the resulting config.
     pub async fn new(kubeconfig: &str, context: Option<&str>) -> Result<Self, KubeconfigError> {
-        Self::from_config(load_config(kubeconfig, context).await?)
+        Self::from_loaded(load_config(kubeconfig, context).await?)
     }
 
     /// Like [`KubeClient::new`], for `context` as long as it means what
@@ -141,7 +151,7 @@ impl KubeClient {
                 moved,
             });
         }
-        Self::from_config(resolve(kubeconfig, Some(context)).await?)
+        Self::from_loaded(resolve(kubeconfig, Some(context)).await?)
     }
 
     /// Like [`KubeClient::new`] but with short connect/read timeouts —
@@ -155,10 +165,10 @@ impl KubeClient {
         kubeconfig: &str,
         context: Option<&str>,
     ) -> Result<Self, KubeconfigError> {
-        let mut config = load_config(kubeconfig, context).await?;
-        config.connect_timeout = Some(Duration::from_secs(3));
-        config.read_timeout = Some(Duration::from_secs(5));
-        Self::from_config(config)
+        let mut loaded = load_config(kubeconfig, context).await?;
+        loaded.config.connect_timeout = Some(Duration::from_secs(3));
+        loaded.config.read_timeout = Some(Duration::from_secs(5));
+        Self::from_loaded(loaded)
     }
 
     /// Kubernetes server version (`gitVersion` from `/version`).
@@ -801,11 +811,42 @@ impl KubeClient {
     }
 }
 
+/// What a context resolves to.
+pub(crate) struct Loaded {
+    /// Its name.
+    pub(crate) context: String,
+    /// Its configuration, which says nothing of a proxy.
+    pub(crate) config: Config,
+    /// The proxy its API server is reached through.
+    pub(crate) proxy: Option<Proxy>,
+}
+
+/// Read by kube in place of a `proxy-url`, and never used: with none it takes
+/// `HTTPS_PROXY`, whatever `NO_PROXY` says, and it shows in its errors the
+/// password a URL holds.
+const NOT_FOR_KUBE: &str = "http://proxy.invalid";
+
+/// Puts [`NOT_FOR_KUBE`] in the cluster of `context`; the `proxy-url` it had.
+fn take_proxy_url(kubeconfig: &mut Kubeconfig, context: &str) -> Option<String> {
+    let named = kubeconfig.contexts.iter().find(|c| c.name == context)?;
+    let cluster = &named.context.as_ref()?.cluster;
+    let cluster = kubeconfig
+        .clusters
+        .iter_mut()
+        .find(|c| c.name == *cluster)?;
+    cluster
+        .cluster
+        .as_mut()?
+        .proxy_url
+        .replace(NOT_FOR_KUBE.to_string())
+        .filter(|url| !url.is_empty())
+}
+
 /// The configuration `context` resolves to, as [`KubeClient::new`] says.
 pub(crate) async fn load_config(
     kubeconfig: &str,
     context: Option<&str>,
-) -> Result<Config, KubeconfigError> {
+) -> Result<Loaded, KubeconfigError> {
     let (kubeconfig, _) = read_merged(kubeconfig, context).await?;
     resolve(kubeconfig, context).await
 }
@@ -826,17 +867,50 @@ async fn read_merged(
 }
 
 /// The configuration of `context` in a merged kubeconfig.
-async fn resolve(kubeconfig: Kubeconfig, context: Option<&str>) -> Result<Config, KubeconfigError> {
+async fn resolve(
+    mut kubeconfig: Kubeconfig,
+    context: Option<&str>,
+) -> Result<Loaded, KubeconfigError> {
     let options = KubeConfigOptions {
         context: context.map(str::to_string),
         ..Default::default()
     };
+    let context = context
+        .map(str::to_string)
+        .or_else(|| kubeconfig.current_context.clone())
+        .unwrap_or_default();
+    let proxy_url = take_proxy_url(&mut kubeconfig, &context);
 
-    Config::from_custom_kubeconfig(kubeconfig, &options)
+    let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
         .map_err(|e| KubeconfigError::MergeError {
             reason: e.to_string(),
-        })
+        })?;
+    config.proxy_url = None;
+    let proxy = match &proxy_url {
+        Some(url) => Proxy::parse(url)
+            .map(Some)
+            .map_err(|problem| format!("its proxy-url cannot be used: {problem}")),
+        None => Proxy::of_environment(&config.cluster_url, |name| std::env::var(name).ok()),
+    }
+    .map_err(|reason| KubeconfigError::Proxy {
+        context: context.clone(),
+        reason,
+    })?;
+    // A credential plugin that asks for the cluster is told its proxy-url.
+    if let Some(cluster) = config
+        .auth_info
+        .exec
+        .as_mut()
+        .and_then(|exec| exec.cluster.as_mut())
+    {
+        cluster.proxy_url = proxy_url;
+    }
+    Ok(Loaded {
+        context,
+        config,
+        proxy,
+    })
 }
 
 /// Fetch one namespaced object and serialize it as cleaned YAML.
@@ -1028,8 +1102,14 @@ fn merged_with_meaning(
     let mut files = Vec::new();
     let mut read = Vec::new();
     for path in paths.iter().filter(|p| p.exists()) {
-        let mut file = Kubeconfig::read_from(path).map_err(|e| KubeconfigError::MergeError {
-            reason: format!("{}: {e}", path.display()),
+        let mut file = Kubeconfig::read_from(path).map_err(|e| {
+            // The first line has the place and the problem; the others quote
+            // the file, where a token or a password can be.
+            let problem = without_value(&e.to_string());
+            let problem = problem.lines().next().unwrap_or_default();
+            KubeconfigError::MergeError {
+                reason: format!("{}: {problem}", path.display()),
+            }
         })?;
         // kubectl treats `current-context: ""` as unset, so a later file's
         // value still applies (#552); kube-rs `merge` keeps the first `Some`.
@@ -1555,6 +1635,34 @@ CjnUjabmjgRKcgIhALdZ06Hhf3NOlS1IOdiv5qwnS64RSrHDbThDzwsDA5C5
         let (url, token) = resolved(&[own, stale], Some("aks-prod")).await;
         assert_eq!(url, "https://new.example:6443/");
         assert_eq!(token, "new-token");
+    }
+
+    #[tokio::test]
+    async fn a_credential_plugin_is_told_the_proxy_url_of_its_cluster() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (line, told) in [
+            ("", None),
+            (", proxy-url: ''", None),
+            (", proxy-url: 'socks5h://p:1'", Some("socks5h://p:1")),
+        ] {
+            let yaml = format!(
+                "contexts: [{{name: c, context: {{cluster: c, user: u}}}}]\n\
+                 current-context: c\n\
+                 clusters: [{{name: c, cluster: {{server: 'https://127.0.0.1:1'{line}}}}}]\n\
+                 users: [{{name: u, user: {{exec: {{command: x, provideClusterInfo: true, \
+                 interactiveMode: Never}}}}}}]\n"
+            );
+            let path = write_kubeconfig(dir.path(), "config", &yaml);
+            let loaded = load_config(&path.to_string_lossy(), None)
+                .await
+                .expect("config");
+            let exec = loaded.config.auth_info.exec.expect("exec");
+            let cluster = exec.cluster.expect("cluster");
+            assert_eq!(cluster.proxy_url.as_deref(), told, "{line}");
+            assert_eq!(loaded.config.proxy_url, None);
+            assert_eq!(loaded.proxy.is_some(), told.is_some());
+            assert_eq!(loaded.context, "c");
+        }
     }
 
     #[test]

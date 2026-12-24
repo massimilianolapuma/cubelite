@@ -11,8 +11,10 @@ use sha2::{Digest, Sha256};
 
 use std::sync::LazyLock;
 
+use crate::client::Loaded;
 use crate::error::{api_error, KubeconfigError};
 use crate::integration::REQUEST_TIMEOUT;
+use crate::proxy::Proxy;
 
 /// The namespace whose UID names a cluster: every cluster has it, made once
 /// with the cluster and never again.
@@ -26,8 +28,8 @@ const KUBE_SYSTEM: &str = "kube-system";
 /// tied to this (`Serialize`: it is kept beside them in the OS keychain).
 /// Never shown: its `Debug` has no value.
 ///
-/// The proxy is no part of it: kube also takes one from `HTTPS_PROXY`, which
-/// depends on how the app was started, not on the cluster.
+/// The proxy is no part of it but of [`Reached`]: it can come from
+/// `HTTPS_PROXY`, which depends on how the app was started, not on the cluster.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterIdentity {
     /// The server's URL in one spelling ([`normalized`]).
@@ -102,11 +104,15 @@ pub struct Reached {
     /// The exec plugin of the user: behind one gateway address, its
     /// arguments can be all that names the cluster.
     exec: Option<serde_json::Value>,
+    /// Behind another proxy the same address can be another cluster. Kept in
+    /// memory only: it can hold a password.
+    proxy: Option<Proxy>,
 }
 
 impl Reached {
-    pub(crate) fn of(config: &Config) -> Self {
+    pub(crate) fn of(Loaded { config, proxy, .. }: &Loaded) -> Self {
         Self {
+            proxy: proxy.clone(),
             identity: ClusterIdentity::of(config),
             exec: config
                 .auth_info
@@ -124,8 +130,8 @@ impl Reached {
     ///
     /// Returns [`KubeconfigError`] when the kubeconfig cannot be loaded.
     pub async fn now(kubeconfig: &str, context: Option<&str>) -> Result<Self, KubeconfigError> {
-        let config = crate::client::load_config(kubeconfig, context).await?;
-        Ok(Self::of(&config))
+        let loaded = crate::client::load_config(kubeconfig, context).await?;
+        Ok(Self::of(&loaded))
     }
 
     /// Whether another cluster can come to answer in the same way while the
@@ -158,6 +164,7 @@ impl Reached {
                 uid: None,
             },
             exec: None,
+            proxy: None,
         }
     }
 }

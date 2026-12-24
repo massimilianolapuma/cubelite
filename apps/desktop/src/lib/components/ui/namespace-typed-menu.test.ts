@@ -97,6 +97,21 @@ describe("the namespace menu without the namespace list", () => {
     await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
   });
 
+  it("a choice that finds an unreachable cluster answering again connects it, and watches it once (#796)", async () => {
+    clusters.connectionState = "unreachable";
+    clusters.unreachableReason = "connection timed out";
+    const input = await open();
+    await fireEvent.input(input, { target: { value: "team-c" } });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(clusters.connectionState).toBe("connected"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(vi.mocked(watchResources).mock.calls.map(([, kind, ns]) => [kind, ns])).toEqual([
+      ["pod", ["team-c"]],
+      ["deployment", ["team-c"]],
+    ]);
+  });
+
   it.each<[string, (input: HTMLElement) => unknown]>([
     ["Space", (input) => fireEvent.keyDown(input, { key: " " })],
     ["a click", () => fireEvent.click(screen.getByText("team-c"))],

@@ -662,7 +662,11 @@ pub fn discover_kubeconfig_files(dir: &Path, excluding: &Path) -> Vec<PathBuf> {
                 .is_some_and(|name| !name.starts_with('.'))
         })
         // `metadata` follows symlinks, so a symlink to a directory is skipped too.
-        .filter(|path| std::fs::metadata(path).map(|m| m.is_file()).unwrap_or(false))
+        .filter(|path| {
+            std::fs::metadata(path)
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+        })
         .filter(|path| is_kubeconfig_file(path))
         .collect();
     found.sort();

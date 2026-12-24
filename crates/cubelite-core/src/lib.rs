@@ -55,6 +55,7 @@ mod names;
 pub mod nodes;
 pub mod portforward;
 pub mod prometheus;
+mod proxy;
 pub mod resources;
 pub mod rollout;
 pub mod scope;

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
+import { tick } from "svelte";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
 
 vi.mock("#lib/tauri.ts", () => ({
@@ -19,6 +20,8 @@ vi.mock("#lib/tauri.ts", () => ({
   listConfigMaps: vi.fn(async () => ({ items: [], failed: [] })),
   listSecrets: vi.fn(async () => ({ items: [], failed: [] })),
   listHelmReleases: vi.fn(async () => ({ items: [], failed: [] })),
+  listStatefulSets: vi.fn(async () => ({ items: [], failed: [] })),
+  listJobs: vi.fn(async () => ({ items: [], failed: [] })),
   streamLogs: vi.fn(async () => "1"),
   listDaemonSets: vi.fn(async () => ({ items: [], failed: [] })),
   stopLogs: vi.fn(async () => undefined),
@@ -45,7 +48,19 @@ import { app } from "#lib/stores/app.svelte.ts";
 import { logs } from "#lib/stores/logs.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
 import { scoped } from "#lib/stores/scoped-mock.ts";
-import { listDaemonSets, listDeployments, listNamespaces, listPods, type LogLine, type WorkloadRef } from "#lib/tauri.ts";
+import {
+  listDaemonSets,
+  listDeployments,
+  listJobs,
+  listNamespaces,
+  listPods,
+  listStatefulSets,
+  type JobInfo,
+  type LogLine,
+  type ScopedList,
+  type StatefulSetInfo,
+  type WorkloadRef,
+} from "#lib/tauri.ts";
 
 function line(overrides: Partial<LogLine> = {}): LogLine {
   return {
@@ -241,6 +256,77 @@ describe("LogsView, namespaces that did not answer (#704)", () => {
     render(LogsView);
     await new Promise((r) => setTimeout(r));
     expect(line()).toBeNull();
+  });
+});
+
+describe("LogsView, the StatefulSets and Jobs to pick (#798)", () => {
+  type Asked = { namespace: string | undefined; cluster: string | undefined; answer: () => void };
+  /** The StatefulSets requests, in order: each answers when told to, with the "db" of what it was for. */
+  let asked: Asked[];
+  const askedFor = () => asked.map(({ namespace, cluster }) => `${cluster}/${namespace}`);
+
+  beforeEach(() => {
+    resources.clear();
+    app.connecting = null;
+    app.namespaces = ["a"];
+    asked = [];
+    vi.mocked(listStatefulSets).mockImplementation((_kc, ns, cluster) => {
+      const namespace = ns?.[0];
+      return new Promise<ScopedList<StatefulSetInfo>>((resolve) => {
+        const rows = [{ name: `db-${cluster}`, namespace } as StatefulSetInfo];
+        asked.push({ namespace, cluster, answer: () => resolve(scoped(rows)) });
+      });
+    });
+    vi.mocked(listJobs).mockImplementation(async (_kc, ns) => scoped([{ name: "backup", namespace: ns?.[0] } as JobInfo]));
+  });
+
+  it.each<[string, () => void, string, string]>([
+    ["the namespace changes", () => (app.namespaces = ["b"]), "prod/b", "StatefulSet db-prod"],
+    // As a switch does: the lists are cleared, then the other cluster is the active one.
+    ["the cluster changes", () => (resources.clear(), (app.activeCluster = "staging")), "staging/a", "StatefulSet db-staging"],
+  ])("%s while the StatefulSets load: the new ones are there, and the Jobs after them", async (_what, change, second, option) => {
+    render(LogsView);
+    await waitFor(() => expect(askedFor()).toEqual(["prod/a"]));
+    change();
+    await waitFor(() => expect(askedFor()).toEqual(["prod/a", second]));
+    asked[0].answer();
+    await new Promise((r) => setTimeout(r));
+    expect(listJobs).not.toHaveBeenCalled();
+    asked[1].answer();
+    expect(await screen.findByRole("option", { name: option })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: "Job backup" })).toBeInTheDocument();
+    expect(listJobs).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("a switch cancelled before it left the cluster: they are there again (loaded before it: %s)", async (loaded) => {
+    render(LogsView);
+    await waitFor(() => expect(asked).toHaveLength(1));
+    if (loaded) {
+      asked[0].answer();
+      await screen.findByRole("option", { name: "Job backup" });
+    }
+    // As the clusters store does: the lists are cleared while the switch runs, and again by its Cancel.
+    app.connecting = "staging";
+    await tick();
+    resources.clear();
+    await tick();
+    // Nothing is asked for a cluster being left.
+    expect(asked).toHaveLength(1);
+    app.connecting = null;
+    resources.clear();
+    await waitFor(() => expect(askedFor()).toEqual(["prod/a", "prod/a"]));
+    asked[1].answer();
+    expect(await screen.findByRole("option", { name: "StatefulSet db-prod" })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: "Job backup" })).toBeInTheDocument();
+  });
+
+  it("the view closes while they load: it asks for nothing more", async () => {
+    const { unmount } = render(LogsView);
+    await waitFor(() => expect(asked).toHaveLength(1));
+    unmount();
+    asked[0].answer();
+    await new Promise((r) => setTimeout(r));
+    expect(listJobs).not.toHaveBeenCalled();
   });
 });
 
