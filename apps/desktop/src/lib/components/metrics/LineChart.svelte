@@ -155,7 +155,7 @@
 		     Hovering adds each line's value to its legend entry, so the chart keeps its height. -->
 		<div class="mt-1 flex min-h-4 flex-wrap items-center gap-x-3 gap-y-0.5">
 			{#each lines as line (line.label + (line.dashed ? '-ref' : ''))}
-				{@const at = hover?.values.find((v) => v.line === line)}
+				{const at = $derived(hover?.values.find((v) => v.line === line))}
 				<span class="type-micro flex items-center gap-1 {at ? 'font-mono text-text' : 'text-text-muted'}">
 					{@render swatch(line)}
 					{line.label || title}{#if at}&nbsp;{at.value === null ? EMPTY : formatValue(at.value, unit)}{/if}

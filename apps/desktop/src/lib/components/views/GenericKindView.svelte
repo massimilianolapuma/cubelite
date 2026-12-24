@@ -149,7 +149,7 @@
 
 	<GroupedRows list={view} {rows} {accessors} nouns={meta.nouns} {filter} groupable={namespaced}>
 		{#snippet row(r, inGroup)}
-			{@const active = selected?.name === r.name && selected?.namespace === r.namespace}
+			{const active = $derived(selected?.name === r.name && selected?.namespace === r.namespace)}
 			<button
 				type="button"
 				class={LIST_ROW_ACTION}
@@ -167,7 +167,7 @@
 					{:else if column.kind === 'age'}
 						<span class="type-data-sm truncate text-text-muted">{formatAge(r.creation_timestamp)}</span>
 					{:else}
-						{@const text = cellText(r.cells[column.index], column.date)}
+						{const text = $derived(cellText(r.cells[column.index], column.date))}
 						<span class="flex min-w-0 items-center self-stretch {sticky(i)}">
 							<span class="type-data-sm truncate text-text-muted" title={text}>{text}</span>
 						</span>

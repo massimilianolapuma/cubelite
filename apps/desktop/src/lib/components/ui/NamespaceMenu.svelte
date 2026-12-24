@@ -433,7 +433,7 @@
 			class="min-h-9 w-0 min-w-full overflow-y-auto overscroll-contain {rows.length === 0 ? 'hidden' : ''}"
 		>
 			{#each rows as row, i (row.key)}
-				{@const on = isOn(row)}
+				{const on = $derived(isOn(row))}
 				{#if separated(row, rows[i - 1])}
 					<!-- A border: forced colours drop a background. -->
 					<div class="mx-3 my-1.5 border-t border-outline" role="presentation"></div>

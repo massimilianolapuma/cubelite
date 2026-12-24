@@ -301,9 +301,9 @@
 					</div>
 				{:else if plan !== null}
 					{#each groups as group (group.group)}
-						{@const open = expanded[group.group] ?? false}
-						{@const shown = group.evicted ? (open ? group.pods : group.pods.slice(0, GROUP_ROWS)) : open ? group.pods : []}
-						{@const more = group.pods.length - shown.length}
+						{const open = $derived(expanded[group.group] ?? false)}
+						{const shown = $derived(group.evicted ? (open ? group.pods : group.pods.slice(0, GROUP_ROWS)) : open ? group.pods : [])}
+						{const more = $derived(group.pods.length - shown.length)}
 						<section aria-labelledby="{ids}-{group.group}" data-group={group.group}>
 							<h3 id="{ids}-{group.group}" class="{PANEL_SECTION} flex items-baseline justify-between gap-4">
 								<span>{group.title}</span>
@@ -314,8 +314,8 @@
 							{#if shown.length > 0}
 								<ul class="{PANEL_CARD} flex flex-col px-3 py-1.5" aria-labelledby="{ids}-{group.group}">
 									{#each shown as pod (pod.uid)}
-										{@const detail = podDetail(pod)}
-										{@const mark = emptyDirMark(pod)}
+										{const detail = $derived(podDetail(pod))}
+										{const mark = $derived(emptyDirMark(pod))}
 										<li class="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_minmax(0,1.2fr)] items-baseline gap-x-4 py-1">
 											{@render podName(pod.namespace, pod.name)}
 											<span class="type-body-sm flex min-w-0 flex-col text-text-muted">
@@ -363,7 +363,7 @@
 							{:else}
 								<ul class="flex flex-col gap-2">
 									{#each plan.budgets as b (`${b.namespace}/${b.name}`)}
-										{@const wait = budgetWait(b)}
+										{const wait = $derived(budgetWait(b))}
 										<li class="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-x-4" data-budget={b.name}>
 											<span class="type-data-sm min-w-0 text-text-muted [overflow-wrap:anywhere]">{b.namespace}</span>
 											<span class="flex min-w-0 flex-col gap-1">

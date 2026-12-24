@@ -49,7 +49,7 @@
 	{/snippet}
 
 	{#snippet cells(item)}
-		{@const text = nodeStatusText(item)}
+		{const text = $derived(nodeStatusText(item))}
 		<!-- The whole text on hover: "Ready, SchedulingDisabled" may not fit a narrow column. -->
 		<span class="flex min-w-0 items-center" title={text}>
 			<StatusBadge state={toneGlyph(nodeStatusTone(item))} label={text} />

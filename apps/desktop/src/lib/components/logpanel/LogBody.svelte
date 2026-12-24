@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { get } from 'svelte/store';
 	import { untrack } from 'svelte';
-	import { createVirtualizer, type SvelteVirtualizer } from '@tanstack/svelte-virtual';
+	import type { Attachment } from 'svelte/attachments';
+	import { createVirtualizer } from '@tanstack/svelte-virtual';
 	import LogLineRow from './LogLineRow.svelte';
 	import HistoryStrip from './HistoryStrip.svelte';
 	import { logPanel } from '#lib/stores/logPanel.svelte.ts';
@@ -134,15 +135,15 @@
 		if (!session.following) session.toggleFollow();
 	}
 
-	/** Svelte action wiring measureElement for variable row heights (wrap on). */
-	function measure(node: HTMLDivElement, v: SvelteVirtualizer<HTMLDivElement, HTMLDivElement>) {
-		v.measureElement(node);
-		return {
-			update(next: SvelteVirtualizer<HTMLDivElement, HTMLDivElement>) {
-				next.measureElement(node);
-			}
-		};
-	}
+	/**
+	 * Measures a row's height (it varies: wrap on, an expanded row), again each time
+	 * the virtualizer changes. Only that runs it again, not what the measuring reads.
+	 * Nothing to clean up: the virtualizer drops the rows that left the page.
+	 */
+	const measure: Attachment<HTMLDivElement> = (node) => {
+		const v = $virtualizer;
+		untrack(() => v.measureElement(node));
+	};
 </script>
 
 <!-- Lines in the log type on surface-sunken, inset in the card (Tonal §8.5), never
@@ -212,10 +213,10 @@
 		>
 			<div style="height: {$virtualizer.getTotalSize()}px; position: relative;">
 				{#each $virtualizer.getVirtualItems() as item (item.key)}
-					{@const line = lines[item.index]}
+					{const line = $derived(lines[item.index])}
 					<div
 						data-index={item.index}
-						use:measure={$virtualizer}
+						{@attach measure}
 						style="position: absolute; top: 0; left: 0; width: 100%; transform: translateY({item.start}px);"
 					>
 						<LogLineRow

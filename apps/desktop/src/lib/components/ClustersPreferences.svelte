@@ -233,9 +233,9 @@
 		</thead>
 		<tbody>
 			{#each clusters.contexts as ctx (ctx.name)}
-				{@const access = clusterSettings.accessOf(ctx.name)}
-				{@const until = clusterSettings.writableUntil(ctx.name)}
-				{@const offer = offersLock(ctx.name)}
+				{const access = $derived(clusterSettings.accessOf(ctx.name))}
+				{const until = $derived(clusterSettings.writableUntil(ctx.name))}
+				{const offer = $derived(offersLock(ctx.name))}
 				<tr class="border-outline {offer ? '' : 'border-b last:border-b-0'}">
 					<td class="type-data-sm max-w-0 truncate py-2 pr-4 text-text" title={ctx.name}>{ctx.name}</td>
 					<td class="w-1 py-2 whitespace-nowrap">
@@ -376,7 +376,7 @@
 	{#if namesOpen}
 		<div id="prefs-environment-names" class="mt-3 flex flex-col gap-3">
 			{#each ENVIRONMENTS as env (env)}
-				{@const note = notes[env]}
+				{const note = $derived(notes[env])}
 				<div class="grid grid-cols-[7rem_1fr] items-start gap-x-3">
 					<label for="prefs-variants-{env}" class="type-body-sm pt-2 text-text">{ENVIRONMENT_LABEL[env]}</label>
 					<div class="min-w-0">

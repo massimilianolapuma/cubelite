@@ -94,7 +94,7 @@
 <!-- Without the inventory's entry the node's cordon is not known: no actions then. -->
 {#snippet actions()}
 	{#if info}
-		{@const node = info}
+		{const node = $derived(info)}
 		<!-- Says once why the write actions below are off, and the way out. -->
 		{#if app.activeCluster}
 			<ReadOnlyNotice name={app.activeCluster} />
@@ -165,7 +165,7 @@
 				<ul class="flex flex-col gap-2" aria-labelledby="node-taints">
 					<!-- Keyed by position: one key may carry two effects. -->
 					{#each info.taints as taint, i (i)}
-						{@const text = taintText(taint)}
+						{const text = $derived(taintText(taint))}
 						<li class="flex items-baseline gap-4">
 							<!-- A long key breaks after its prefix's slash, never inside a word when it can help it. -->
 							<span class="type-data min-w-0 flex-1 [overflow-wrap:anywhere] text-text" title={text}

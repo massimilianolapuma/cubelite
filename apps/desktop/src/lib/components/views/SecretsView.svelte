@@ -237,7 +237,7 @@
 <p class="sr-only" role="status" aria-live="polite" data-testid="secret-status">{announcement}</p>
 
 {#if exporting}
-	{@const secret = exporting}
+	{const secret = $derived(exporting)}
 	<SecretEnvDialog
 		name={secret.name}
 		keys={secret.keys}

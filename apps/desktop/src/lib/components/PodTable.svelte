@@ -136,7 +136,7 @@
 	{/snippet}
 
 	{#snippet cells(pod)}
-		{@const usage = resources.metricsFor(pod.namespace, pod.name)}
+		{const usage = $derived(resources.metricsFor(pod.namespace, pod.name))}
 		<span class="flex min-w-0 items-center gap-1.5">
 			{#if mutations.isDeleting(pod.namespace, pod.name)}
 				<LoaderCircle size={10} class="shrink-0 animate-spin text-text-subtle" aria-hidden="true" />

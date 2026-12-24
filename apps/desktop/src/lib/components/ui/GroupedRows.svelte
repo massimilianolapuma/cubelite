@@ -62,7 +62,7 @@
 
 {#if groups}
 	{#each groups as group (group.namespace)}
-		{@const expanded = !isCollapsed(collapse, group.namespace)}
+		{const expanded = $derived(!isCollapsed(collapse, group.namespace))}
 		<NamespaceGroupHeader {group} {expanded} {nouns} onToggle={(all) => toggle(group.namespace, all)} />
 		{#if expanded}
 			{#each group.rows as r (keyOf(r))}

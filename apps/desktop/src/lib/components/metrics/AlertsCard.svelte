@@ -96,10 +96,10 @@
 		{:else}
 			<div class="flex flex-col gap-0.5" id="overview-alerts-list">
 				{#each shown as alert, i (i)}
-					{@const target = alertTarget(alert, resources.pods, nodes)}
-					{@const subject = alertSubject(alert)}
-					{@const muted = isInformational(alert)}
-					{@const tone = muted ? 'neutral' : alertTone(alert.severity)}
+					{const target = $derived(alertTarget(alert, resources.pods, nodes))}
+					{const subject = $derived(alertSubject(alert))}
+					{const muted = $derived(isInformational(alert))}
+					{const tone = $derived(muted ? 'neutral' : alertTone(alert.severity))}
 					<!-- Severity is a shape and a word: square critical, triangle warning, dashed ring otherwise. -->
 					<div class="flex flex-col rounded-md px-2 py-1.5 hover:bg-surface-container-top" data-testid="alert-row" data-tone={tone}>
 						<div class="flex items-center gap-2">
@@ -123,7 +123,7 @@
 							<span class="ml-auto"></span>
 							<span class="type-body-sm shrink-0 text-text-muted">{firingSince(alert.activeAt)}</span>
 							{#if canOpenGrafana(endpoint)}
-								{@const ep = endpoint}
+								{const ep = $derived(endpoint)}
 								<button
 									type="button"
 									class="focus-ring forced-edge rounded-xs text-text-muted hover:text-text"

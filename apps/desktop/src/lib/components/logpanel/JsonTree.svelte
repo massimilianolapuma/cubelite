@@ -130,7 +130,7 @@
             {@render label(key)}
             <span class="text-text-muted" data-json="empty">{Array.isArray(child) ? "[]" : "{}"}</span>
           {:else if isComposite(child)}
-            {@const open = isOpen(key)}
+            {const open = $derived(isOpen(key))}
             <button
               type="button"
               class="focus-ring-inset inline-flex items-center rounded-xs text-text-muted"

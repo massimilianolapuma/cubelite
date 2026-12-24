@@ -144,7 +144,7 @@
 			{@attach watch}
 		>
 			{#each logPanel.sessions as session (session.key)}
-				{@const active = session.key === logPanel.activeKey}
+				{const active = $derived(session.key === logPanel.activeKey)}
 				<div
 					data-log-tab
 					data-active={active}

@@ -61,7 +61,7 @@
 			<span class="ml-auto"></span>
 			<SegmentedControl segments={METRICS_RANGES} bind:value={range} label="Metrics range" />
 			{#if grafana && result}
-				{@const all = result}
+				{const all = $derived(result)}
 				<Button variant="text" size="inline" onclick={() => grafana(NODE_PANELS.flatMap((p) => panelQueries(all, p)))}>
 					{#snippet icon()}<ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />{/snippet}
 					Grafana

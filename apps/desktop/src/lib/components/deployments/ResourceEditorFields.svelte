@@ -119,10 +119,10 @@
 		{#each ROWS as row (row.resource)}
 			<span class="type-label text-text-muted">{row.label}</span>
 			{#each COLUMNS as column (column)}
-				{@const key = `${row.resource}.${column}` as FieldKey}
-				{@const changed = isChanged(row.resource, column)}
-				{@const invalid = blocked.some((b) => b.key === key)}
-				{@const before = clusterText(row.resource, column)}
+				{const key = $derived(`${row.resource}.${column}` as FieldKey)}
+				{const changed = $derived(isChanged(row.resource, column))}
+				{const invalid = $derived(blocked.some((b) => b.key === key))}
+				{const before = $derived(clusterText(row.resource, column))}
 				<div class="flex min-w-0 items-center gap-1.5" data-field={key} data-changed={changed}>
 					<input
 						type="text"

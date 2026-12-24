@@ -35,7 +35,7 @@
 	{/snippet}
 
 	{#snippet cells(item)}
-		{@const tone = replicaTone(item.replicas, item.ready_replicas)}
+		{const tone = $derived(replicaTone(item.replicas, item.ready_replicas))}
 		<span class="type-data-sm text-text-muted">{item.ready_replicas}/{item.replicas}</span>
 		<span class="flex min-w-0 items-center">
 			<StatusBadge state={toneGlyph(tone)} label={tone === 'ok' ? 'Available' : 'Progressing'} />
