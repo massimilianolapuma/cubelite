@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import AuthFields from '#lib/components/integrations/AuthFields.svelte';
 	import ClusterLabelField from '#lib/components/integrations/ClusterLabelField.svelte';
 	import DetectedServices from '#lib/components/integrations/DetectedServices.svelte';
@@ -15,6 +15,7 @@
 		SecretFields,
 		TargetForm,
 		describeTarget,
+		isRebound,
 		saveCredentials,
 		serviceRef,
 		urlProblem,
@@ -23,6 +24,7 @@
 	import { EndpointScope } from '#lib/integration-scope.svelte.ts';
 	import { SUGGESTED_TEXT } from '#lib/integration-suggest.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { contextKey } from '#lib/stores/cluster-ref.ts';
 	import { clusters } from '#lib/stores/clusters.svelte.ts';
 	import { integrations } from '#lib/stores/integrations.svelte.ts';
 	import { prometheus } from '#lib/stores/prometheus.svelte.ts';
@@ -76,9 +78,10 @@
 
 	// Another context starts on its own endpoint, not an Override in progress.
 	$effect(() => {
-		void context;
+		void contextKey(context);
 		scope.overriding = false;
 		scope.pending = null;
+		detected = null;
 	});
 
 	/** The form as loaded: what "unsaved edits" compare against (#528). */
@@ -88,9 +91,12 @@
 	/** The form as loaded before a carry: what Override's unsaved edits compare against. */
 	let baseline: string | null = null;
 
-	function snapshot(): string {
+	/** Edited while its save was under way: what was saved must not be loaded over that. */
+	let editedInSave = false;
+
+	/** What the form holds, as text; `typed` are the credentials. */
+	function snapshot(typed = [auth.username, auth.password, auth.secret]): string {
 		const { mode, namespace, service, port, https, url, skipTlsVerify } = form;
-		const typed = [auth.username, auth.password, auth.secret];
 		return JSON.stringify([mode, namespace, service, port, https, url, skipTlsVerify, cluster, grafanaUrl, grafanaDatasource, grafanaService, typed]);
 	}
 	const dirty = $derived(snapshot() !== loaded);
@@ -109,6 +115,10 @@
 		const e = saved;
 		const v = view;
 		const ctx = context;
+		if (editedInSave) {
+			if (e) untrack(() => void refreshStoredMethod(scope.forBackend(v, e)));
+			return;
+		}
 		loadForm(e, v, ctx);
 		untrack(() => (loaded = baseline ?? snapshot()));
 		baseline = null;
@@ -131,6 +141,8 @@
 		}
 		if (e) {
 			loadFields(e);
+			// Not "No authentication" until the keychain has answered.
+			auth.method = '';
 			void refreshStoredMethod(scope.forBackend(v, e));
 			return;
 		}
@@ -173,12 +185,8 @@
 	async function refreshStoredMethod(e: PromEndpoint) {
 		const ctx = context;
 		if (!ctx) return;
-		try {
-			const method = await prometheusAuthMethod(ctx, e);
-			if (ctx === app.activeCluster) auth.setStored(method);
-		} catch {
-			if (ctx === app.activeCluster) auth.stored = null;
-		}
+		// Untracked: this also runs in the effect that loads the form.
+		await auth.load(() => prometheusAuthMethod(ctx, e));
 	}
 
 	const grafanaError = $derived(form.mode === 'off' ? null : urlProblem(grafanaUrl));
@@ -222,10 +230,12 @@
 	 * endpoints always use the cluster credentials. */
 	function typedAuth(): PromAuth | null {
 		if (view === 'inherited') return null;
-		if (form.mode === 'in-cluster') return auth.stored === 'none' ? null : NONE;
+		if (form.mode === 'in-cluster') return auth.removes(isRebound(saved, draft())) || (auth.stored && auth.stored !== 'none') ? NONE : null;
 		switch (auth.method) {
+			case '':
+				return null;
 			case 'none':
-				return auth.stored === 'none' ? null : NONE;
+				return auth.removes(isRebound(saved, draft())) ? NONE : null;
 			case 'basic':
 				return auth.username && auth.password
 					? { method: 'basic', username: auth.username, password: auth.password }
@@ -253,7 +263,10 @@
 		const ctx = context;
 		if (!ctx) return;
 		void run('detect', async () => {
-			detected = await prometheusDetect(app.kubeconfigPath, ctx);
+			const on = contextKey(ctx);
+			const list = await prometheusDetect(app.kubeconfigPath, ctx);
+			// Services of another cluster by now: not to be picked for this one.
+			if (on === contextKey(app.activeCluster)) detected = list;
 		});
 	}
 
@@ -285,12 +298,30 @@
 		}
 		const v = view;
 		const endpoint = draft();
+		// What is saved is the form as it is now; what is typed until it is done is not.
+		const sent = snapshot();
+		const sentAuth = auth.typed();
+		const cleared = snapshot(['', '', '']);
+		const typed = typedAuth();
+		// Nothing to enter again for a service inside the cluster.
+		const storedMethod = form.mode === 'in-cluster' ? null : (auth.stored ?? 'unknown');
+		const unasked = auth.unasked(isRebound(saved, endpoint));
+		const before = saved && scope.forBackend(v, saved);
 		void run('save', async () => {
+			// "No authentication" on a new endpoint: what the keychain has for another one would be in its
+			// way. When that cannot be read nothing is removed.
+			const inTheWay =
+				unasked && endpoint
+					? await prometheusAuthMethod(ctx, scope.forBackend(v, endpoint)).then(
+							(stored) => stored.otherEndpoint,
+							() => false
+						)
+					: false;
 			const refused = await saveCredentials({
-				saved: saved && scope.forBackend(v, saved),
+				saved: before,
 				endpoint: endpoint && scope.forBackend(v, endpoint),
-				typed: typedAuth(),
-				storedMethod: auth.stored,
+				typed: typed ?? (inTheWay ? NONE : null),
+				storedMethod,
 				none: NONE,
 				save: (e, a) => prometheusSaveAuth(ctx, e, a)
 			});
@@ -298,7 +329,13 @@
 				result = refused;
 				return;
 			}
-			auth.clearSecrets();
+			// Another context's form is there now: none of it was saved.
+			const shown = ctx === context && v === view;
+			if (shown) {
+				editedInSave = snapshot() !== sent || auth.method !== sentAuth.method;
+				auth.saved(sentAuth);
+				loaded = cleared;
+			}
 			let notice: FormResult | null = null;
 			if (v === 'default') {
 				prometheus.setDefault(endpoint);
@@ -310,11 +347,12 @@
 				if (!endpoint) integrations.dismissKind(ctx, 'prometheus');
 				toasts.push(endpoint ? `Prometheus saved for ${ctx}` : `Prometheus off for ${ctx}`, 'ok');
 			}
+			// The saved endpoint is loaded again here, which reads the stored method: not waited for.
+			await tick();
+			editedInSave = false;
+			if (notice && shown) result = notice;
 			// A changed endpoint or Grafana service must not keep old forwards.
 			await prometheusDisconnect(ctx);
-			if (endpoint) await refreshStoredMethod(scope.forBackend(v, endpoint));
-			loaded = snapshot();
-			if (notice) result = notice;
 		});
 	}
 
@@ -423,7 +461,7 @@
 					{#if form.mode === 'in-cluster'}
 						<p class="type-body-sm text-text-muted">Reached through the API server with your cluster credentials.</p>
 					{:else}
-						<AuthFields fields={auth} options={authOptions} {secretMethods}>
+						<AuthFields fields={auth} options={authOptions} {secretMethods} result={result?.text}>
 							{#snippet extra()}
 								{#if auth.method === 'azure-cli'}
 									<p class="type-body-sm {azureError ? 'text-error' : 'text-text-muted'}">

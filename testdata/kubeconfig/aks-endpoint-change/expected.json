@@ -8,6 +8,9 @@
       "server": "https://team-a-aks-dns-4f2c9e1b.hcp.westeurope.example.com:443",
       "user": "clusterUser_rg-team-a_team-a-aks",
       "namespace": "default",
+      "file": "01-config.yaml",
+      "cluster_file": "01-config.yaml",
+      "user_file": "01-config.yaml",
       "auth": {
         "kind": "exec",
         "command": "kubelogin",

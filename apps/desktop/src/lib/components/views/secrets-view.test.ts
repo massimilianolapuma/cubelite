@@ -299,6 +299,17 @@ describe("SecretsView (#661)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("a kubeconfig file changed so that the context is another server drops shown values and closes the .env confirmation", async () => {
+    await renderView();
+    await fireEvent.click(within(row("DB_USER")).getByRole("button", { name: "Reveal DB_USER" }));
+    await within(row("DB_USER")).findByText(VALUES.DB_USER);
+    await fireEvent.click(screen.getByRole("button", { name: "Download api-credentials as .env" }));
+
+    app.repointed(["prod"]);
+    await vi.waitFor(() => expect(document.body).not.toHaveTextContent(VALUES.DB_USER));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("leaving the view drops the value, and an answer after it is thrown away", async () => {
     const view = await renderView();
     const late = deferred<RevealedSecretValue>();

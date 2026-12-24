@@ -287,6 +287,18 @@ describe("ConfigMapsView (#668)", () => {
     expect(show("LOG_LEVEL")).toBeInTheDocument();
   });
 
+  it("a kubeconfig file changed so that the context is another server drops shown values, with the same list", async () => {
+    await renderView();
+    await fireEvent.click(show("LOG_LEVEL"));
+    await within(row("LOG_LEVEL")).findByText(VALUES.LOG_LEVEL);
+
+    serve([appConfig()]);
+    app.repointed(["prod"]);
+    await vi.waitFor(() => expect(document.body).not.toHaveTextContent(VALUES.LOG_LEVEL));
+    await screen.findByRole("group", { name: "Keys of app-config" });
+    expect(show("LOG_LEVEL")).toBeInTheDocument();
+  });
+
   it("leaving the view drops the value, and an answer after it is thrown away", async () => {
     const view = await renderView();
     await fireEvent.click(show("LOG_LEVEL"));

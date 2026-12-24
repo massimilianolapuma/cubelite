@@ -248,3 +248,30 @@ describe("a YAML apply that runs through a switch", () => {
     expect(toasts.items).toHaveLength(0);
   });
 });
+
+describe("a kubeconfig reload that makes the context another server", () => {
+  it("closes the Delete pod dialog, and deletes nothing", async () => {
+    render(PodsView);
+    await fireEvent.click(within(panel()).getByRole("button", { name: "Delete" }));
+    expect(deleteDialog()).toBeInTheDocument();
+    app.repointed(["prod"]);
+    flushSync();
+    expect(deleteDialog()).toBeNull();
+    expect(deletePod).not.toHaveBeenCalled();
+  });
+
+  it("a delete already confirmed says it went to the previous server, and leaves the new one's panel open", async () => {
+    const request = deferred();
+    vi.mocked(deletePod).mockReturnValueOnce(request.promise);
+    render(PodsView);
+    await fireEvent.click(within(panel()).getByRole("button", { name: "Delete" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete Pod" }));
+    app.repointed(["prod"]);
+    app.resetForClusterSwitch(null, { keepView: true, memoryFollows: false });
+    app.selectedPod = pod();
+    request.resolve();
+    await settle();
+    expect(toasts.items.map((t) => t.message)).toEqual(["Pod api-0 deleted on the previous server of prod"]);
+    expect(app.selectedPod).not.toBeNull();
+  });
+});

@@ -16,11 +16,13 @@ use kube::{
 };
 use std::path::PathBuf;
 use std::time::Duration;
+use tokio::sync::OnceCell;
 
 use crate::{
+    cluster_identity::{Cluster, Reached},
     error::{api_error, KubeconfigError},
-    helm::{latest_releases, parse_release_secret, HelmReleaseInfo},
-    kubeconfig::split_kubeconfig_spec,
+    helm::{latest_releases, HelmReleaseInfo},
+    kubeconfig::{split_kubeconfig_spec, supplying_file},
     metrics::{
         parse_cpu_millis, parse_memory_bytes, pod_metrics_from_item, NodeCapacityInfo,
         PodMetricsInfo,
@@ -44,6 +46,10 @@ use crate::{
 /// to obtain the underlying [`Client`] for use with [`crate::ResourceWatcher`].
 pub struct KubeClient {
     inner: Client,
+    /// What the kubeconfig says of the way to the cluster.
+    reached: Reached,
+    /// The cluster, once asked.
+    cluster: OnceCell<Cluster>,
 }
 
 impl KubeClient {
@@ -55,10 +61,45 @@ impl KubeClient {
         self.inner.clone()
     }
 
+    /// The cluster this client talks to, as found at the first call: that
+    /// one sends a request, and what it found is kept, a failure too.
+    pub async fn cluster(&self) -> &Cluster {
+        self.cluster.get_or_init(|| self.ask_cluster()).await
+    }
+
+    /// The cluster this client talks to now: always sends the request. A
+    /// long-lived client finds out this way that another cluster took the
+    /// address ([`Reached::can_change_hands`]).
+    pub async fn ask_cluster(&self) -> Cluster {
+        self.reached.identity().clone().ask(self.client()).await
+    }
+
+    /// What the kubeconfig said of the way to the cluster when this client
+    /// was made.
+    pub fn reached(&self) -> &Reached {
+        &self.reached
+    }
+
+    fn from_config(config: Config) -> Result<Self, KubeconfigError> {
+        let reached = Reached::of(&config);
+        let inner = Client::try_from(config).map_err(|e| KubeconfigError::ClientError {
+            reason: e.to_string(),
+        })?;
+        Ok(Self {
+            inner,
+            reached,
+            cluster: OnceCell::new(),
+        })
+    }
+
     /// Wrap an existing [`Client`] (a mock apiserver in tests).
     #[cfg(test)]
     pub(crate) fn from_client(client: Client) -> Self {
-        Self { inner: client }
+        Self {
+            inner: client,
+            reached: Reached::mock("https://mock", true),
+            cluster: OnceCell::new(),
+        }
     }
 
     /// Build a [`KubeClient`] from `kubeconfig`: a single file path or a
@@ -97,36 +138,14 @@ impl KubeClient {
         context: Option<&str>,
         timeouts_secs: Option<(u64, u64)>,
     ) -> Result<Self, KubeconfigError> {
-        let paths = split_kubeconfig_spec(kubeconfig);
-        let target = context.map(str::to_string);
-        let kubeconfig =
-            tokio::task::spawn_blocking(move || merged_kubeconfig(&paths, target.as_deref()))
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })??;
-
-        let options = KubeConfigOptions {
-            context: context.map(str::to_string),
-            ..Default::default()
-        };
-
-        let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
-            .await
-            .map_err(|e| KubeconfigError::MergeError {
-                reason: e.to_string(),
-            })?;
+        let mut config = load_config(kubeconfig, context).await?;
 
         if let Some((connect, read)) = timeouts_secs {
             config.connect_timeout = Some(Duration::from_secs(connect));
             config.read_timeout = Some(Duration::from_secs(read));
         }
 
-        let inner = Client::try_from(config).map_err(|e| KubeconfigError::ClientError {
-            reason: e.to_string(),
-        })?;
-
-        Ok(Self { inner })
+        Self::from_config(config)
     }
 
     /// Kubernetes server version (`gitVersion` from `/version`).
@@ -360,13 +379,9 @@ impl KubeClient {
         };
         let params = ListParams::default().labels("owner=helm");
         let list = api.list(&params).await.map_err(api_error)?;
-        let releases = list
-            .items
-            .iter()
-            .filter(|s| s.type_.as_deref() == Some("helm.sh/release.v1"))
-            .filter_map(parse_release_secret)
-            .collect();
-        Ok(latest_releases(releases))
+        Ok(latest_releases(list.items.iter().filter(|s| {
+            s.type_.as_deref() == Some("helm.sh/release.v1")
+        })))
     }
 
     /// Fetch pod CPU/memory usage from metrics-server.
@@ -773,6 +788,32 @@ impl KubeClient {
     }
 }
 
+/// The configuration `context` resolves to, as [`KubeClient::new`] says.
+pub(crate) async fn load_config(
+    kubeconfig: &str,
+    context: Option<&str>,
+) -> Result<Config, KubeconfigError> {
+    let paths = split_kubeconfig_spec(kubeconfig);
+    let target = context.map(str::to_string);
+    let kubeconfig =
+        tokio::task::spawn_blocking(move || merged_kubeconfig(&paths, target.as_deref()))
+            .await
+            .map_err(|e| KubeconfigError::ClientError {
+                reason: e.to_string(),
+            })??;
+
+    let options = KubeConfigOptions {
+        context: context.map(str::to_string),
+        ..Default::default()
+    };
+
+    Config::from_custom_kubeconfig(kubeconfig, &options)
+        .await
+        .map_err(|e| KubeconfigError::MergeError {
+            reason: e.to_string(),
+        })
+}
+
 /// Fetch one namespaced object and serialize it as cleaned YAML.
 async fn fetch_yaml<K>(
     client: Client,
@@ -991,26 +1032,33 @@ pub fn merged_kubeconfig(
     Ok(merged)
 }
 
-/// Replace the content of the cluster and user that `context` references in
-/// `merged` with the entries of the first file in `files` that defines
-/// `context`, when that file defines them. Anything else is left as merged.
+/// Give the cluster and user that `context` references in `merged` the content
+/// they have in the file [`supplying_file`] names, the one the context list
+/// reports. Anything else is left as merged.
 fn prefer_context_file_entries(merged: &mut Kubeconfig, files: &[Kubeconfig], context: &str) {
-    let Some((own, details)) = files.iter().find_map(|file| {
+    let Some((own, details)) = files.iter().enumerate().find_map(|(i, file)| {
         file.contexts
             .iter()
             .find(|c| c.name == context)
-            .map(|c| (file, c.context.as_ref()))
+            .map(|c| (i, c.context.as_ref()))
     }) else {
         return;
     };
     let Some(details) = details else {
         return;
     };
-    replace_named(&mut merged.clusters, &own.clusters, &details.cluster, |c| {
-        &c.name
+    let cluster = &details.cluster;
+    let supplier = supplying_file(files, own, |f| {
+        f.clusters.iter().any(|c| &c.name == cluster)
     });
+    if let Some(file) = supplier.and_then(|i| files.get(i)) {
+        replace_named(&mut merged.clusters, &file.clusters, cluster, |c| &c.name);
+    }
     if let Some(user) = details.user.as_deref() {
-        replace_named(&mut merged.auth_infos, &own.auth_infos, user, |u| &u.name);
+        let supplier = supplying_file(files, own, |f| f.auth_infos.iter().any(|u| u.name == user));
+        if let Some(file) = supplier.and_then(|i| files.get(i)) {
+            replace_named(&mut merged.auth_infos, &file.auth_infos, user, |u| &u.name);
+        }
     }
 }
 

@@ -35,6 +35,7 @@
 //! ```
 
 pub mod client;
+mod cluster_identity;
 pub mod configmaps;
 pub mod context;
 pub mod dynamic;
@@ -46,6 +47,7 @@ pub mod helm;
 pub mod integration;
 pub mod kubeconfig;
 pub mod limits;
+mod lines;
 pub mod logs;
 pub mod metrics;
 mod names;
@@ -65,6 +67,7 @@ mod test_support;
 
 // Re-export the most commonly used items at the crate root.
 pub use client::KubeClient;
+pub use cluster_identity::{Cluster, ClusterIdentity, NoUid, Reached, SameCluster};
 pub use configmaps::{ConfigMapRead, ConfigMapValue};
 pub use dynamic::{ResourceKindInfo, ResourceRef, ResourceTable, TableColumn, TableRow};
 pub use error::{ContextError, KubeconfigError};

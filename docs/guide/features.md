@@ -17,7 +17,7 @@
 
 ## Cluster views
 
-- **All Clusters dashboard** — cross-cluster health: online / offline / RBAC-limited per context.
+- **All Clusters dashboard** — cross-cluster health: online / offline / RBAC-limited for the active context and those you have opened; one never opened is not contacted, and says so.
 - **Resource lists** — Pods, Namespaces, Deployments, Services, Secrets, ConfigMaps, Ingresses, Nodes, Jobs, StatefulSets, CronJobs, PVCs, Helm releases (deduplicated to the latest revision).
 - **Live pod updates** — Kubernetes watch stream (`?watch=true`) with debounced reloads.
 - **RBAC-restricted clusters** — a role that covers only some namespaces is enough. When you may not list pods in every namespace, CubeLite opens on the context's own; when you may not list namespaces, you type the one you want in the namespace menu.

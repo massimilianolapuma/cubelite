@@ -284,6 +284,12 @@ export type ContextInfo = {
   is_active: boolean;
   /** Kubeconfig file that defines this context (first file wins). */
   source?: string | null;
+  /**
+   * The files that supply its cluster (server, CA) and its user (exec plugin,
+   * token): `source`, else the first that defines the name; null when none does.
+   */
+  cluster_source?: string | null;
+  user_source?: string | null;
 };
 
 /** One file of the resolved kubeconfig list, in merge order. */
@@ -309,6 +315,11 @@ export type KubeconfigSources = {
   spec: string;
   sources: KubeconfigSource[];
   origin: KubeconfigOrigin;
+  /**
+   * ~/.kube/config for the default resolution, whether it exists or not: the
+   * one file of that list the user chose. Null for a list the user wrote.
+   */
+  primary?: string | null;
 };
 
 /** Why no kubeconfig loaded: no listed file exists, or one cannot be read as a kubeconfig. */
@@ -689,6 +700,8 @@ export type HelmReleaseInfo = {
   chart: string | null;
   app_version: string | null;
   updated: string | null;
+  /** The release's data is over the size limit: its chart was not read. */
+  too_large: boolean;
 };
 
 export type PodMetricsInfo = {
@@ -795,6 +808,10 @@ export type LogLine = {
   time: string | null;
   level: LogLevel;
   message: string;
+  /** Which part of a line over 256 KiB this is, from 1; absent on a whole line. */
+  part?: number;
+  /** The line goes on in the next part. */
+  continues?: boolean;
   /** Frontend-only: source container, tagged by ContainerStream. Absent on aggregated-view lines. */
   container?: string;
   /** Frontend-only: the stored Elasticsearch `_source` (history lines, #501); JSON/ECS modes render it. */
@@ -1889,14 +1906,39 @@ export function elasticCloseCursor(
   return invoke("elastic_close_cursor", { kubeconfigPath, context, endpoint, cursor });
 }
 
-/** Stores `auth` in the OS keychain, bound to `endpoint`'s origin and TLS setting. */
-export function elasticSaveAuth(context: string, endpoint: EsEndpoint, auth: EsAuth): Promise<void> {
-  return invoke("elastic_save_auth", { context, endpoint, auth });
+/**
+ * Stores `auth` in the OS keychain, bound to `endpoint`'s origin and TLS
+ * setting and, for a service in the cluster, to the cluster `context` means now.
+ */
+export function elasticSaveAuth(
+  kubeconfigPath: string,
+  context: string,
+  endpoint: EsEndpoint,
+  auth: EsAuth,
+): Promise<void> {
+  return invoke("elastic_save_auth", { kubeconfigPath, context, endpoint, auth });
 }
 
-/** Stored method for this endpoint; `none` when the stored credentials belong to another one. */
-export function elasticAuthMethod(context: string, endpoint: EsEndpoint): Promise<EsAuthMethod> {
-  return invoke<EsAuthMethod>("elastic_auth_method", { context, endpoint });
+/** What the keychain has for an endpoint, without the secret. */
+export interface StoredAuth<M extends string> {
+  method: M;
+  /** Why it cannot be used here, and what to do. */
+  problem: string | null;
+  /** What is stored belongs to another endpoint: `method` is "none", and saving "none" removes it. */
+  otherEndpoint: boolean;
+}
+
+/**
+ * Stored method for this endpoint; `none` when the stored credentials belong
+ * to another one, which `otherEndpoint` says. `problem` is a text for the user when they cannot be used on
+ * the cluster `context` means now.
+ */
+export function elasticAuthMethod(
+  kubeconfigPath: string,
+  context: string,
+  endpoint: EsEndpoint,
+): Promise<StoredAuth<EsAuthMethod>> {
+  return invoke("elastic_auth_method", { kubeconfigPath, context, endpoint });
 }
 
 /** Stores ECK's `elastic` user for this in-cluster endpoint; returns the stored method. */
@@ -2121,8 +2163,8 @@ export function prometheusSaveAuth(context: string, endpoint: PromEndpoint, auth
 }
 
 /** The stored method for this endpoint (never the secret). */
-export function prometheusAuthMethod(context: string, endpoint: PromEndpoint): Promise<PromAuthMethod> {
-  return invoke<PromAuthMethod>("prometheus_auth_method", { context, endpoint });
+export function prometheusAuthMethod(context: string, endpoint: PromEndpoint): Promise<StoredAuth<PromAuthMethod>> {
+  return invoke("prometheus_auth_method", { context, endpoint });
 }
 
 export function prometheusDisconnect(context: string): Promise<void> {

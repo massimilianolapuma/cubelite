@@ -19,6 +19,8 @@ vi.mock("#lib/tauri.ts", () => ({
   watchKubeconfig: vi.fn(async () => "kw1"),
   unwatchKubeconfig: vi.fn(async () => undefined),
   integrationsDetect: vi.fn(async () => null),
+  elasticDisconnect: vi.fn(async () => undefined),
+  prometheusDisconnect: vi.fn(async () => undefined),
   discoverResourceKinds: vi.fn(async () => []),
   listResourceTable: vi.fn(async () => ({ columns: [], failed: [], items: [] })),
 }));
@@ -113,10 +115,14 @@ describe("identityFor (#609)", () => {
   });
 });
 
-describe("refresh", () => {
+describe("the contexts of a load", () => {
+  beforeEach(() => {
+    vi.mocked(kubeconfigSources).mockResolvedValue({ spec: "/home/u/.kube/config", sources: [], origin: "default", primary: "/home/u/.kube/config" });
+  });
+
   it("loads contexts and persists identity colors", async () => {
     vi.mocked(listContexts).mockResolvedValue(contexts);
-    await clusters.refresh();
+    await clusters.reloadKubeconfig("startup");
     expect(clusters.contexts).toHaveLength(2);
     expect(clusters.identityFor("prod")).toBe("blue");
     expect(clusters.identityFor("staging")).toBe("magenta");
@@ -126,26 +132,26 @@ describe("refresh", () => {
   it("moves a saved retired color to its successor and saves the result", async () => {
     settings.identityColors.value = { prod: "amber", staging: "pink" };
     vi.mocked(listContexts).mockResolvedValue(contexts);
-    await clusters.refresh();
+    await clusters.reloadKubeconfig("startup");
     expect(settings.identityColors.value).toEqual({ prod: "indigo", staging: "magenta" });
   });
 
   it("records the error when discovery fails", async () => {
     vi.mocked(listContexts).mockRejectedValue(new Error("no kubeconfig"));
-    await clusters.refresh();
+    await clusters.reloadKubeconfig("startup");
     expect(clusters.error).toBe("no kubeconfig");
     // The files kubeconfig_sources resolved could not be read (#740).
     expect(clusters.errorKind).toBe("unreadable");
     expect(clusterSettings.load).not.toHaveBeenCalled();
     vi.mocked(listContexts).mockResolvedValue(contexts);
-    await clusters.refresh();
+    await clusters.reloadKubeconfig("startup");
     expect(clusters.error).toBeNull();
     expect(clusters.errorKind).toBeNull();
   });
 
   it("loads the environment of every context, in rail order (#662)", async () => {
     vi.mocked(listContexts).mockResolvedValue(contexts);
-    await clusters.refresh();
+    await clusters.reloadKubeconfig("startup");
     expect(clusterSettings.load).toHaveBeenCalledWith(["prod", "staging"]);
   });
 });
@@ -233,12 +239,14 @@ describe("switchCluster", () => {
   });
 
   it("keeps the previous active cluster when set_context fails", async () => {
+    clusters.contexts = contexts;
     vi.mocked(setContext).mockRejectedValue(new Error("context not found"));
 
     await clusters.switchCluster("staging");
 
     expect(app.activeCluster).toBe("prod");
-    expect(listPods).not.toHaveBeenCalled();
+    // Only the lists of the cluster it stays on.
+    expect(vi.mocked(listPods).mock.calls.map(([, , context]) => context)).not.toContain("staging");
     expect(app.connecting).toBeNull();
   });
 
@@ -781,7 +789,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     vi.mocked(kubeconfigSources).mockResolvedValue({
       spec: kc,
       sources: [{ path: kc, exists: true, contexts: 0, shadowed: [] }],
-      origin: "default",
+      origin: "default", primary: "/home/u/.kube/config"
     });
     const probe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
@@ -809,7 +817,7 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     vi.mocked(kubeconfigSources).mockResolvedValue({
       spec: kc,
       sources: [{ path: kc, exists: true, contexts: 0, shadowed: [] }],
-      origin: "default",
+      origin: "default", primary: "/home/u/.kube/config"
     });
     const probe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
@@ -1042,7 +1050,7 @@ describe("a scale held in the debounce on a cluster switch (#682)", () => {
     vi.mocked(kubeconfigSources).mockResolvedValue({
       spec: "/home/u/.kube/config",
       sources: [{ path: "/home/u/.kube/config", exists: true, contexts: 0, shadowed: [] }],
-      origin: "default",
+      origin: "default", primary: "/home/u/.kube/config"
     });
     vi.mocked(listContexts).mockResolvedValue([]);
     mutations.nudgeScale("default", "api", 2, 1);
@@ -1076,10 +1084,10 @@ describe("reloadKubeconfig", () => {
     vi.mocked(kubeconfigSources).mockResolvedValue({
       spec: "/home/u/.kube/config",
       sources: [{ path: "/home/u/.kube/config", exists: true, contexts: 1, shadowed: [] }],
-      origin: "default",
+      origin: "default", primary: "/home/u/.kube/config"
     });
     vi.mocked(listContexts).mockResolvedValue([
-      { name: "prod", cluster_server: null, namespace: "default", is_active: true },
+      { name: "prod", cluster_server: null, namespace: "default", is_active: true, source: "/home/u/.kube/config" },
     ]);
   });
 

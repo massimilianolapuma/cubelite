@@ -1,5 +1,5 @@
 import type { LogLevel, LogLine } from "#lib/tauri.ts";
-import { compactValue, displayText, jsonText, mapLevel, parseJsonLine, type JsonObject, type JsonValue } from "#lib/log-json.ts";
+import { compactValue, displayText, jsonText, mapLevel, MAX_JSON_DEPTH, parseJsonLine, restOfTail, TAIL_FIELDS, type JsonObject, type JsonValue, type RestOfTail } from "#lib/log-json.ts";
 
 /** Log view modes of the log panel and the aggregated Logs view (#492). */
 export type LogViewMode = "raw" | "json" | "ecs";
@@ -80,10 +80,18 @@ function isPlainObject(v: JsonValue): v is JsonObject {
   return typeof v === "object" && v !== null && !Array.isArray(v) && typeof v !== "bigint";
 }
 
+/** Longest path whose fields get names of their own. */
+const MAX_PATH = 1024;
+
+/** Most characters of paths one line repeats in the names of its fields. */
+const MAX_REPEATED = 1024 * 1024;
+
 /**
  * Flattens nested objects to dotted keys. When a literal dotted key and a
  * nested path collide, the nested value wins and the literal one moves to
- * `<key>_`.
+ * `<key>_`. Every field of an object repeats the object's path: past
+ * {@link MAX_PATH}, or once all the names together repeat too much, the object
+ * stays as the value.
  */
 export function flatten(object: JsonObject): Map<string, JsonValue> {
   const out = new Map<string, JsonValue>();
@@ -100,10 +108,17 @@ export function flatten(object: JsonObject): Map<string, JsonValue> {
     out.set(key, value);
     if (fromNesting) nested.add(key);
   };
+  let repeated = 0;
+  const descends = (value: JsonObject, path: string) => {
+    const cost = path.length * Object.keys(value).length;
+    if (cost === 0 || path.length > MAX_PATH || repeated + cost > MAX_REPEATED) return false;
+    repeated += cost;
+    return true;
+  };
   const walk = (value: JsonObject, prefix: string) => {
     for (const [k, v] of Object.entries(value)) {
       const key = prefix === "" ? k : `${prefix}.${k}`;
-      if (isPlainObject(v) && Object.keys(v).length > 0) walk(v, key);
+      if (isPlainObject(v) && descends(v, key)) walk(v, key);
       else put(key, v, prefix !== "");
     }
   };
@@ -183,7 +198,8 @@ export function ecsNested(doc: EcsDocument): JsonObject {
   const root = make();
   for (const { key, value } of doc.fields) {
     const parts = key.split(".");
-    if (parts.some((p) => p === "")) {
+    // Over the nesting limit the key stays dotted, as one with an empty part does.
+    if (parts.length > MAX_JSON_DEPTH || parts.includes("")) {
       root[key] = value;
       continue;
     }
@@ -232,6 +248,7 @@ export type EcsRow = {
   message: string;
   service: string | null;
   tail: { key: string; value: string }[];
+  rest: RestOfTail;
 };
 
 /** Collapsed-row summary (spec §5.1). */
@@ -256,7 +273,10 @@ export function ecsRow(doc: EcsDocument): EcsRow {
   return {
     message: displayText(text ?? ""),
     service: typeof service === "string" ? service : null,
-    tail: ordered.map((f) => ({ key: f.key, value: displayText(compactValue(f.value)) })),
+    tail: ordered
+      .slice(0, TAIL_FIELDS)
+      .map((f) => ({ key: f.key, value: displayText(compactValue(f.value)) })),
+    rest: restOfTail(ordered, (f) => [f.key, f.value]),
   };
 }
 

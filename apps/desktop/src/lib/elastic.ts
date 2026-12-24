@@ -45,6 +45,21 @@ export function clusterFilterOf(field: string, value: string): ClusterFilter | n
   return f || v ? { field: f, value: v } : null;
 }
 
+/**
+ * Why a cluster filter cannot be used, or null: with the Fluent Bit fields a
+ * value needs a field, or the logs of every cluster would be searched. The
+ * backend refuses it too. `fallback` is the default endpoint's field.
+ */
+export function clusterFilterProblem(
+  preset: FieldPreset,
+  field: string,
+  value: string,
+  fallback: string | null | undefined,
+): string | null {
+  if (preset === "ecs" || !value.trim() || field.trim() || fallback?.trim()) return null;
+  return "Enter the cluster filter field: Fluent Bit logs have no usual one, and without it the logs of every cluster would be searched.";
+}
+
 /** Placeholder of the cluster filter field: the field used when left blank. */
 export function clusterFieldHint(preset: FieldPreset, fallback: string | null | undefined): string {
   if (fallback) return fallback;

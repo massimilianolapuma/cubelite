@@ -8,6 +8,9 @@
       "server": "https://0F1E2D3C4B5A69788796A5B4C3D2E1F0.gr7.eu-west-1.eks.example.com",
       "user": "arn:aws:eks:eu-west-1:000000000000:cluster/prod-1",
       "namespace": "default",
+      "file": "01-config.yaml",
+      "cluster_file": "01-config.yaml",
+      "user_file": "01-config.yaml",
       "auth": {
         "kind": "exec",
         "command": "aws",
@@ -20,6 +23,9 @@
       "server": "https://gke-prod-1.example.net",
       "user": "gke_team-a-project_europe-west1_prod-1",
       "namespace": "team-a",
+      "file": "01-config.yaml",
+      "cluster_file": "01-config.yaml",
+      "user_file": "01-config.yaml",
       "auth": { "kind": "exec", "command": "gke-gcloud-auth-plugin", "args": [] }
     },
     {
@@ -28,6 +34,9 @@
       "server": "https://team-a-aks-dns-4f2c9e1b.hcp.westeurope.example.com:443",
       "user": "clusterUser_rg-team-a_team-a-aks",
       "namespace": "default",
+      "file": "01-config.yaml",
+      "cluster_file": "01-config.yaml",
+      "user_file": "01-config.yaml",
       "auth": {
         "kind": "exec",
         "command": "kubelogin",

@@ -7,7 +7,7 @@
 	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 	import { errorMessage } from '#lib/errors.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
-	import { activeClusterRef, onScreen } from '#lib/stores/cluster-ref.ts';
+	import { activeClusterRef, elsewhere, onScreen } from '#lib/stores/cluster-ref.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { applyResourceYaml, getResourceYaml, type YamlResourceType } from '#lib/tauri.ts';
 
@@ -88,11 +88,11 @@
 			await applyResourceYaml(on.kubeconfig, resourceType, namespace, target, draft, on.cluster);
 			// A switch closed the panel, and this modal with it: the outcome goes
 			// to a toast that names the cluster (#685).
-			if (!onScreen(on)) toasts.push(`${target} applied on ${on.cluster}`, 'ok');
+			if (!onScreen(on)) toasts.push(`${target} applied${elsewhere(on)}`, 'ok');
 			onClose();
 		} catch (e: unknown) {
 			applyError = errorMessage(e);
-			if (!onScreen(on)) toasts.push(`Apply on ${on.cluster} failed: ${applyError}`, 'err');
+			if (!onScreen(on)) toasts.push(`Apply${elsewhere(on)} failed: ${applyError}`, 'err');
 		} finally {
 			applying = false;
 		}

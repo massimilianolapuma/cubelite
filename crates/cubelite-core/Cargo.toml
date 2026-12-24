@@ -15,11 +15,18 @@ kube = { workspace = true, features = ["oidc"] }
 serde_json = { workspace = true }
 k8s-openapi = { workspace = true }
 base64 = "0.23"
+# The digest of a cluster's CA, part of its identity (the version the desktop uses).
+sha2 = "0.11"
 http = "1"
+# Reads an answer up to a limit, from reqwest and kube alike (both use these).
+http-body = "1"
+http-body-util = "0.1"
 flate2 = "1"
+# The newline search of the log lines, already in the tree through futures.
+memchr = "2"
 # HTTPS to Elasticsearch (#500); rustls with the ring provider already in the tree.
 url = "2"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2", "charset"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2"] }
 # reqwest without a provider needs a process default: ring, as kube already uses.
 # rustls 0.23.48 deprecates ring's `default_provider` (no post-quantum key
 # exchange); the call that installs it allows the deprecation (#761).
@@ -36,3 +43,7 @@ tower-test = "0.4"
 regex = "1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 proc-macro2 = "1"
+
+[target.'cfg(unix)'.dev-dependencies]
+# Lowers the file limit of one test process, to make an accept fail.
+libc = "0.2"

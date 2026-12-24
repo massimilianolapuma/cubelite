@@ -7,7 +7,7 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   elasticDetect: vi.fn(),
   elasticTest: vi.fn(),
   elasticSaveAuth: vi.fn(async () => {}),
-  elasticAuthMethod: vi.fn(async () => "none"),
+  elasticAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   elasticUseEckCredentials: vi.fn(async () => "eck-user"),
   elasticDisconnect: vi.fn(async () => {}),
 }));
@@ -26,7 +26,7 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(elasticAuthMethod).mockResolvedValue("none");
+  vi.mocked(elasticAuthMethod).mockResolvedValue({ method: "none", problem: null, otherEndpoint: false });
   app.activeCluster = "prod";
   app.kubeconfigPath = "/k";
   elastic.setEndpoint("prod", null);
@@ -38,6 +38,25 @@ async function chooseInCluster() {
 }
 
 describe("ElasticPreferences (#501)", () => {
+  it("services found on the server the context was before a kubeconfig reload are not offered", async () => {
+    const found = [{ kind: "elasticsearch" as const, namespace: "logging", name: "of-the-old-one", port: 9200, https: true }];
+    vi.mocked(elasticDetect).mockResolvedValueOnce(found);
+    await chooseInCluster();
+    await fireEvent.click(screen.getByRole("button", { name: "Detect" }));
+    await screen.findByRole("button", { name: /Use elasticsearch/ });
+    app.repointed(["prod"]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Use elasticsearch/ })).toBeNull());
+
+    // Nor those a Detect still running finds there.
+    let answer!: (services: typeof found) => void;
+    vi.mocked(elasticDetect).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await fireEvent.click(screen.getByRole("button", { name: "Detect" }));
+    app.repointed(["prod"]);
+    answer(found);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Detect" })).toBeEnabled());
+    expect(screen.queryByRole("button", { name: /Use elasticsearch/ })).toBeNull();
+  });
+
   it("detects services and fills the in-cluster target", async () => {
     vi.mocked(elasticDetect).mockResolvedValueOnce([
       { kind: "elasticsearch", namespace: "logging", name: "quickstart-es-http", port: 9200, https: true },
@@ -83,10 +102,10 @@ describe("ElasticPreferences (#501)", () => {
     expect(endpoint.target).toEqual({ kind: "external", url: "https://es.example:9243" });
     expect(auth).toEqual({ method: "api-key", key: "s3cret" });
 
-    vi.mocked(elasticAuthMethod).mockResolvedValue("api-key");
+    vi.mocked(elasticAuthMethod).mockResolvedValue({ method: "api-key", problem: null, otherEndpoint: false });
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(elastic.endpointFor("prod")?.target).toEqual({ kind: "external", url: "https://es.example:9243" }));
-    expect(elasticSaveAuth).toHaveBeenCalledWith("prod", expect.objectContaining({ indexPattern: "logs-*,filebeat-*,logstash-*" }), {
+    expect(elasticSaveAuth).toHaveBeenCalledWith("/k", "prod", expect.objectContaining({ indexPattern: "logs-*,filebeat-*,logstash-*" }), {
       method: "api-key",
       key: "s3cret",
     });
@@ -130,7 +149,7 @@ describe("ElasticPreferences (#501)", () => {
       kibanaUrl: null,
       skipTlsVerify: false,
     });
-    vi.mocked(elasticAuthMethod).mockResolvedValue("basic");
+    vi.mocked(elasticAuthMethod).mockResolvedValue({ method: "basic", problem: null, otherEndpoint: false });
     render(ElasticPreferences);
     expect(await screen.findByText("saved in the keychain: basic")).toBeInTheDocument();
     await fireEvent.input(screen.getByLabelText("Elasticsearch URL"), { target: { value: "https://other.example" } });
@@ -138,6 +157,35 @@ describe("ElasticPreferences (#501)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("enter the credentials again");
     expect(elastic.endpointFor("prod")?.target).toEqual({ kind: "external", url: "https://es.example" });
     expect(elasticSaveAuth).not.toHaveBeenCalled();
+  });
+
+  it("says why saved credentials cannot be used on this cluster, and saves new ones", async () => {
+    const target = { kind: "in-cluster", namespace: "logging", service: "es", port: 9200, https: false } as const;
+    elastic.setEndpoint("prod", { target, indexPattern: "logs-*", preset: "ecs", kibanaUrl: null, skipTlsVerify: false });
+    vi.mocked(elasticAuthMethod).mockResolvedValue({
+      method: "api-key",
+      problem: "Enter the Elasticsearch credentials for this cluster",
+      otherEndpoint: false,
+    });
+    render(ElasticPreferences);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter the Elasticsearch credentials for this cluster");
+    expect(elasticAuthMethod).toHaveBeenCalledWith("/k", "prod", expect.objectContaining({ target }));
+    expect(screen.getByLabelText("Authentication")).toHaveValue("api-key");
+    // A test with the stored ones fails for the same reason: said once.
+    vi.mocked(elasticTest).mockRejectedValueOnce("Enter the Elasticsearch credentials for this cluster");
+    await fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(elasticTest).toHaveBeenCalled());
+    expect(await screen.findAllByRole("alert")).toHaveLength(1);
+
+    await fireEvent.input(screen.getByLabelText("API key"), { target: { value: "again" } });
+    vi.mocked(elasticAuthMethod).mockResolvedValue({ method: "api-key", problem: null, otherEndpoint: false });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("saved in the keychain: api-key")).toBeInTheDocument();
+    expect(elasticSaveAuth).toHaveBeenCalledWith("/k", "prod", expect.objectContaining({ target }), {
+      method: "api-key",
+      key: "again",
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("refuses credentials inside the URLs", async () => {
@@ -179,6 +227,6 @@ describe("ElasticPreferences (#501)", () => {
     await fireEvent.click(screen.getByRole("radio", { name: "Off" }));
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(elastic.endpointFor("prod")).toBeNull());
-    expect(elasticSaveAuth).toHaveBeenCalledWith("prod", expect.objectContaining({ indexPattern: "logs-*" }), { method: "none" });
+    expect(elasticSaveAuth).toHaveBeenCalledWith("/k", "prod", expect.objectContaining({ indexPattern: "logs-*" }), { method: "none" });
   });
 });

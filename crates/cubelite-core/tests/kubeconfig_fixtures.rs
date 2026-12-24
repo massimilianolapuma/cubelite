@@ -51,6 +51,9 @@ struct ExpectedContext {
     server: Option<String>,
     user: Option<String>,
     namespace: String,
+    file: String,
+    cluster_file: Option<String>,
+    user_file: Option<String>,
     auth: Auth,
 }
 
@@ -206,13 +209,13 @@ async fn run_case(dir: &Path) -> Report {
     report.check("files", &files, &listed);
     let paths: Vec<PathBuf> = files.iter().map(|f| dir.join(f)).collect();
 
-    check_loaded_config(&mut report, &paths, &expected);
+    check_loaded_config(&mut report, dir, &paths, &expected);
     check_client_path(&mut report, dir, &paths, &expected).await;
     report
 }
 
 /// What the context list and Preferences show: [`KubeConfig`].
-fn check_loaded_config(report: &mut Report, paths: &[PathBuf], expected: &Expected) {
+fn check_loaded_config(report: &mut Report, dir: &Path, paths: &[PathBuf], expected: &Expected) {
     let cfg = match KubeConfig::load_from_paths(paths) {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -240,6 +243,18 @@ fn check_loaded_config(report: &mut Report, paths: &[PathBuf], expected: &Expect
         };
         report.check(field("server"), info.cluster_server, want.server.clone());
         report.check(field("namespace"), info.namespace.as_str(), &want.namespace);
+        let path = |f: &String| dir.join(f).display().to_string();
+        report.check(field("file"), info.source, Some(path(&want.file)));
+        report.check(
+            field("cluster_file"),
+            info.cluster_source,
+            want.cluster_file.as_ref().map(path),
+        );
+        report.check(
+            field("user_file"),
+            info.user_source,
+            want.user_file.as_ref().map(path),
+        );
         let details = cfg
             .raw()
             .contexts

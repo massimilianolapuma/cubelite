@@ -12,7 +12,7 @@
 	import { savedText } from '#lib/secret-env.ts';
 	import { SecretReveal, errorText, secretCommandError } from '#lib/secret-reveal.svelte.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
-	import { activeClusterRef, elsewhere, onScreen, type ClusterRef } from '#lib/stores/cluster-ref.ts';
+	import { activeClusterRef, contextKey, elsewhere, onScreen, type ClusterRef } from '#lib/stores/cluster-ref.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 	import { settings } from '#lib/stores/settings.svelte.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
@@ -69,7 +69,7 @@
 	// values read from the old one must not stay under it (#695). Tracked here,
 	// not only through loadKind's read of the path.
 	$effect(() => {
-		void [app.namespaceKey, app.activeCluster, app.kubeconfigPath];
+		void [app.namespaceKey, contextKey(app.activeCluster), app.kubeconfigPath];
 		untrack(() => {
 			reveal.reset();
 			copies.reset();

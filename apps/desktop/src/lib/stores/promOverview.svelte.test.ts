@@ -99,4 +99,20 @@ describe("promOverview (#530)", () => {
     expect(promOverview.usageError).toBeNull();
     expect(promOverview.usage).not.toBeNull();
   });
+
+  it("drops everything when a kubeconfig reload makes the context another server, a late answer too", async () => {
+    app.activeCluster = "moved";
+    prometheus.setEndpoint("moved", endpoint);
+    await promOverview.load(clock);
+    let late!: (usage: HostMetrics) => void;
+    vi.mocked(prometheusClusterUsage).mockReturnValueOnce(new Promise((resolve) => (late = resolve)));
+    const loading = promOverview.load(clock + OVERVIEW_INTERVAL_MS);
+    app.repointed(["moved"]);
+    vi.mocked(prometheusClusterUsage).mockResolvedValue(usage(7200));
+    await promOverview.load(clock + OVERVIEW_INTERVAL_MS + 1);
+    expect(promOverview.usage?.end).toBe(7200);
+    late(usage(1));
+    await loading;
+    expect(promOverview.usage?.end).toBe(7200);
+  });
 });

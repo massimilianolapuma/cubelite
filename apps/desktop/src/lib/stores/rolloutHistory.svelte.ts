@@ -25,7 +25,7 @@ import {
 import { errorMessage } from "#lib/errors.ts";
 import { comparisonTarget, rollbackReason, rollbackToast, type ComparisonTarget } from "#lib/rollout-history.ts";
 import { app } from "./app.svelte";
-import { activeClusterRef, elsewhere, onScreen, type ClusterRef } from "./cluster-ref";
+import { activeClusterRef, contextKey, elsewhere, onScreen, type ClusterRef } from "./cluster-ref";
 import { toasts } from "./toasts.svelte";
 
 /** The deployment the panel shows, with its current revision as the list has it. */
@@ -119,7 +119,7 @@ class RolloutHistoryStore {
       this.close();
       return;
     }
-    const key = JSON.stringify([ref.cluster, app.namespaceKey, subject.namespace, subject.name]);
+    const key = JSON.stringify([contextKey(ref.cluster), app.namespaceKey, subject.namespace, subject.name]);
     if (key !== this.#key) {
       this.close();
       this.#key = key;

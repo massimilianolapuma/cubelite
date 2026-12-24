@@ -38,6 +38,7 @@ import ClusterRail from "./ClusterRail.svelte";
 import Sidebar from "./Sidebar.svelte";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
+import { openedContexts } from "#lib/stores/opened-contexts.svelte.ts";
 import { health } from "#lib/stores/health.svelte.ts";
 import { lists } from "#lib/stores/lists.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
@@ -83,6 +84,8 @@ beforeEach(() => {
     { name: "prod-aks", cluster_server: "https://prod.azmk8s.io:443", namespace: "default", is_active: true },
     { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
   ];
+  // Opened before, so its health is checked and shown.
+  for (const c of clusters.contexts.slice(0, 2)) openedContexts.record(c);
   clusters.identityColors = { "prod-aks": "blue", staging: "magenta" };
   clusters.connectionState = "connected";
   resources.pods = [];
@@ -550,6 +553,17 @@ describe("ClusterRail", () => {
     expect(screen.getByRole("button", { name: "staging, not connected" })).toBeInTheDocument();
   });
 
+  it("says of a context never opened that it is not checked until it is, in the name and the tooltip", () => {
+    openedContexts.reset();
+    openedContexts.record(clusters.contexts[0]);
+    render(ClusterRail);
+    const staging = screen.getByRole("button", { name: "staging, not checked until you open it" });
+    expect(staging.title).toMatch(/^staging · Not checked until you open it/);
+    expect(staging.querySelector("[data-glyph]")).toHaveAttribute("data-glyph", "unknown");
+    // The active one is checked, recorded or not.
+    expect(screen.getByRole("button", { name: "prod-aks, connected" }).title).not.toContain("Not checked");
+  });
+
   it("gives every avatar its own cluster's tint and marks the active one", () => {
     render(ClusterRail);
     const avatars = screen.getAllByTestId("identity-avatar");
@@ -574,6 +588,7 @@ describe("ClusterRail", () => {
       ...c,
       source: c.name === "staging" ? "/home/u/.kube/team.yaml" : "/home/u/.kube/config",
     }));
+    for (const c of clusters.contexts.slice(0, 2)) openedContexts.record(c);
     const { unmount } = render(ClusterRail);
     expect(screen.getByTitle("staging")).toBeInTheDocument();
     unmount();
@@ -594,6 +609,7 @@ describe("ClusterRail", () => {
     unmount();
 
     clusters.contexts = clusters.contexts.map((c) => ({ ...c, source: `/home/u/.kube/${c.name}.yaml` }));
+    for (const c of clusters.contexts) openedContexts.record(c);
     app.kubeconfigSources = [
       { path: "/home/u/.kube/prod-aks.yaml", exists: true, contexts: 1, shadowed: [] },
       { path: "/home/u/.kube/staging.yaml", exists: true, contexts: 1, shadowed: [] },

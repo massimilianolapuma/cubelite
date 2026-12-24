@@ -1,6 +1,6 @@
 import { type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
-import { tauriMockScript } from "./tauri-mock";
+import { stagingOpened, tauriMockScript } from "./tauri-mock";
 
 async function boot(page: Page, opts: { onboardingSeen?: boolean } = {}) {
   await page.addInitScript(tauriMockScript());
@@ -147,6 +147,7 @@ test("adding a kubeconfig file lists it and reloads contexts", async ({ page }) 
 });
 
 test("All Clusters dashboard aggregates stats across contexts", async ({ page }) => {
+  await page.addInitScript(stagingOpened);
   await boot(page);
   await page.getByLabel("All Clusters").click();
   await expect(page.getByText("Clusters online")).toBeVisible();

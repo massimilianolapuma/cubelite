@@ -77,6 +77,7 @@ const helm = (status: string | null): HelmReleaseInfo => ({
   status,
   chart: null,
   app_version: null,
+  too_large: false,
   updated: null,
 });
 

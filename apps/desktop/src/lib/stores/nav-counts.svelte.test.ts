@@ -82,6 +82,11 @@ describe("countFor", () => {
     expect(countFor("roles")).toBeNull();
   });
 
+  it("counts nothing with no cluster open: its lists are empty because nobody asked", () => {
+    app.activeCluster = null;
+    expect((["pods", "deployments", "events"] as const).map(countFor)).toEqual([null, null, null]);
+  });
+
   it("is null for views without a list", () => {
     expect(countFor("logs")).toBeNull();
     expect(countFor("overview")).toBeNull();

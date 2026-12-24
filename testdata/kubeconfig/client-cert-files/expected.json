@@ -8,6 +8,9 @@
       "server": "https://lab-1.example.net:8443",
       "user": "admin",
       "namespace": "team-a",
+      "file": "01-config.yaml",
+      "cluster_file": "01-config.yaml",
+      "user_file": "01-config.yaml",
       "auth": {
         "kind": "client-cert-file",
         "client_certificate": "certs/client.crt",
@@ -20,6 +23,9 @@
       "server": "https://lab-2.example.net:8443",
       "user": "admin",
       "namespace": "default",
+      "file": "02-team-b/config.yaml",
+      "cluster_file": "02-team-b/config.yaml",
+      "user_file": "02-team-b/config.yaml",
       "auth": {
         "kind": "client-cert-file",
         "client_certificate": "02-team-b/certs/client.crt",

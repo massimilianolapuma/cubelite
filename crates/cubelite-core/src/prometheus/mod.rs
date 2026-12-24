@@ -130,6 +130,10 @@ pub enum PromError {
     /// The response was not what the API returns.
     #[error("Unexpected Prometheus response: {0}")]
     Response(String),
+    /// The answer is over this many bytes and was not read to its end. The
+    /// server was reached: the connection stays good.
+    #[error("Prometheus sent an answer that is too large (over {}): narrow the time range or the namespaces", crate::integration::size_text(*.0))]
+    TooLarge(usize),
 }
 
 /// What the charts are about.
@@ -605,11 +609,11 @@ pub fn unwrap_data(body: Value) -> Result<Value, PromError> {
             .ok_or_else(|| PromError::Response("no data".to_string())),
         Some("error") => Err(PromError::Http {
             status: 400,
-            reason: body
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("query failed")
-                .to_string(),
+            reason: crate::integration::short(
+                body.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("query failed"),
+            ),
         }),
         _ => Err(PromError::Response("no status field".to_string())),
     }
@@ -617,15 +621,16 @@ pub fn unwrap_data(body: Value) -> Result<Value, PromError> {
 
 /// The server's reason from an error body (`error`), else a status explanation.
 pub fn error_reason(body: &str, status: u16) -> String {
-    serde_json::from_str::<Value>(body)
+    let reason = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| match status {
             401 => "authentication failed: check the credentials".to_string(),
             403 => "access denied".to_string(),
             404 => "not found: check the URL (it should end before /api/v1)".to_string(),
-            _ => body.chars().take(200).collect(),
-        })
+            _ => body.to_string(),
+        });
+    crate::integration::short(&reason)
 }
 
 /// Grafana Explore with `queries` over `[from, to]` (Grafana 10+ `panes`

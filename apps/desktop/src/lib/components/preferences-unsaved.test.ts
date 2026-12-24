@@ -9,10 +9,10 @@ import { render, screen, fireEvent, within, cleanup } from "@testing-library/sve
 
 vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#lib/tauri.ts")>()),
-  elasticAuthMethod: vi.fn(async () => "none"),
+  elasticAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   elasticSaveAuth: vi.fn(async () => {}),
   elasticDisconnect: vi.fn(async () => {}),
-  prometheusAuthMethod: vi.fn(async () => "none"),
+  prometheusAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   prometheusSaveAuth: vi.fn(async () => {}),
   prometheusDisconnect: vi.fn(async () => {}),
   kubeconfigSources: vi.fn(async () => ({ spec: "", sources: [], origin: "default" })),

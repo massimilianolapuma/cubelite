@@ -251,6 +251,22 @@ pub fn run() {
     }
 }
 
+#[cfg(test)]
+mod updater_tests {
+    /// `latest.json` is not signed: without this flag the plugin installs an
+    /// old build whose signature names no version (v0.4.x) under whatever
+    /// version the manifest announces.
+    #[test]
+    fn the_updater_refuses_a_signature_without_a_version() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        // Through the plugin's own type: a misspelt key would be ignored there.
+        let updater: tauri_plugin_updater::Config =
+            serde_json::from_value(config["plugins"]["updater"].clone()).unwrap();
+        assert!(updater.require_signed_version);
+    }
+}
+
 #[cfg(all(test, unix))]
 mod config_dir_tests {
     use std::fs;

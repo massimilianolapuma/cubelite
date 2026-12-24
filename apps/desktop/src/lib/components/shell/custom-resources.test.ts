@@ -67,6 +67,14 @@ beforeEach(() => {
 });
 
 describe("Custom Resources section", () => {
+  it("with no cluster open says so: nothing is loading", async () => {
+    app.activeCluster = null;
+    render(Sidebar);
+    await fireEvent.click(screen.getByRole("button", { name: "Custom Resources" }));
+    expect(screen.getByText("No cluster open")).toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).toBeNull();
+  });
+
   it("shows every kind right away, grouped by vendor", async () => {
     await connect();
     render(Sidebar);

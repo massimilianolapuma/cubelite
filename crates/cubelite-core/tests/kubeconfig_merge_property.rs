@@ -218,6 +218,20 @@ proptest! {
             want.iter().map(|w| (w.name.clone(), w.server.clone())).collect();
         prop_assert_eq!(listed, servers);
 
+        // The files the list names are those the client's server and token come
+        // from: both spell out the file they are in.
+        let from = |value: Option<String>| {
+            let value = value?;
+            (0..paths.len())
+                .find(|i| value.contains(&format!(".f{i}.")) || value.starts_with(&format!("fake-token-{i}-")))
+                .map(|i| paths[i].display().to_string())
+        };
+        for (info, w) in cfg.list_contexts().into_iter().zip(&want) {
+            let client = client_view(&runtime(), &paths, Some(&w.name));
+            prop_assert_eq!(info.cluster_source, from(client.server));
+            prop_assert_eq!(info.user_source, from(client.token));
+        }
+
         // Client.
         let rt = runtime();
         let merged = merged_kubeconfig(&paths, None).expect("merge");

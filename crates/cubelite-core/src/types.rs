@@ -179,6 +179,17 @@ pub struct ContextInfo {
     /// that predate multi-file support.
     #[serde(default)]
     pub source: Option<String>,
+
+    /// The kubeconfig file that supplies the cluster (server, CA) this context
+    /// connects to: its own file, else the first one that defines the name.
+    /// `None` when no file does.
+    #[serde(default)]
+    pub cluster_source: Option<String>,
+
+    /// The kubeconfig file that supplies the user (exec plugin, token) this
+    /// context authenticates as, found like `cluster_source`.
+    #[serde(default)]
+    pub user_source: Option<String>,
 }
 
 /// One entry of the resolved kubeconfig file list (`KUBECONFIG` or the

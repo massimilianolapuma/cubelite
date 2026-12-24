@@ -15,10 +15,12 @@ import { isLogViewMode, type LogViewMode } from "#lib/log-ecs.ts";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { SvelteSet } from "svelte/reactivity";
 import { stopLogs, streamLogs, type LogLine, type PodRef } from "#lib/tauri.ts";
+import { LOG_SESSION_BYTES, lineBytes, newest } from "#lib/log-budget.ts";
 import { errorMessage } from "#lib/errors.ts";
 import { includes } from "#lib/namespace-scope.ts";
 import type { HistoryMapping, LogScope } from "#lib/log-scope.ts";
 import { app } from "./app.svelte";
+import { contextKey } from "./cluster-ref";
 import { persisted } from "./settings.svelte";
 import { toasts } from "./toasts.svelte";
 import { HISTORY_ID_BASE, LogHistory } from "./logHistory.svelte";
@@ -27,6 +29,9 @@ const isBoolean = (v: unknown): v is boolean => typeof v === "boolean";
 
 /** Spec: buffer cap ~180 lines. */
 const BUFFER_CAP = 180;
+
+/** Most bytes of the lines shown, and as much again of those waiting. */
+const BUFFER_BYTES = LOG_SESSION_BYTES / 2;
 
 /** Batch window for moving pending lines into the reactive buffer. */
 export const FLUSH_MS = 120;
@@ -55,12 +60,12 @@ class LogsStore {
   get scope(): LogScope | null {
     const picked = this.#scope;
     if (!picked) return null;
-    return picked.cluster === app.activeCluster && includes(app.namespaces, picked.scope.namespace)
+    return picked.cluster === contextKey(app.activeCluster) && includes(app.namespaces, picked.scope.namespace)
       ? picked.scope
       : null;
   }
   set scope(scope: LogScope | null) {
-    this.#scope = scope ? { scope, cluster: app.activeCluster } : null;
+    this.#scope = scope ? { scope, cluster: contextKey(app.activeCluster) } : null;
   }
   /** Live stream or Elasticsearch history; the stream keeps running in History. */
   source = $state<"live" | "history">("live");
@@ -83,8 +88,9 @@ class LogsStore {
 
   #streamId: string | null = null;
   #unlisten: UnlistenFn | null = null;
-  /** Non-reactive staging area; bounded at BUFFER_CAP. */
+  /** Non-reactive staging area; bounded at BUFFER_CAP and BUFFER_BYTES. */
   #pending: KeyedLogLine[] = [];
+  #pendingBytes = 0;
   #flushTimer: ReturnType<typeof setInterval> | null = null;
   #nextId = 0;
 
@@ -104,8 +110,9 @@ class LogsStore {
 
   push(line: LogLine): void {
     this.#pending.push({ ...line, id: this.#nextId++ });
-    if (this.#pending.length > BUFFER_CAP) {
-      this.#pending.splice(0, this.#pending.length - BUFFER_CAP);
+    this.#pendingBytes += lineBytes(line);
+    while (this.#pending.length > BUFFER_CAP || (this.#pendingBytes > BUFFER_BYTES && this.#pending.length > 1)) {
+      this.#pendingBytes -= lineBytes(this.#pending.shift()!);
     }
     if (!this.following) {
       this.bufferedWhilePaused = this.#pending.length;
@@ -134,8 +141,13 @@ class LogsStore {
 
   #flush(): void {
     if (this.#pending.length === 0) return;
-    this.lines = [...this.lines, ...this.#pending].slice(-BUFFER_CAP);
+    this.lines = newest([...this.lines, ...this.#pending], BUFFER_CAP, BUFFER_BYTES);
+    this.#dropPending();
+  }
+
+  #dropPending(): void {
     this.#pending = [];
+    this.#pendingBytes = 0;
   }
 
   toggleFollow(): void {
@@ -157,7 +169,7 @@ class LogsStore {
    */
   setHistory(mapping: HistoryMapping, cluster: string | null): void {
     const key =
-      mapping.namespace === null || !cluster ? "" : JSON.stringify([cluster, mapping.namespace, mapping.target]);
+      mapping.namespace === null || !cluster ? "" : JSON.stringify([contextKey(cluster), mapping.namespace, mapping.target]);
     if (key === this.#historyKey) return;
     this.#historyKey = key;
     this.history?.close();
@@ -194,7 +206,7 @@ class LogsStore {
 
   clear(): void {
     this.lines = [];
-    this.#pending = [];
+    this.#dropPending();
     this.bufferedWhilePaused = 0;
     this.expanded.clear();
   }

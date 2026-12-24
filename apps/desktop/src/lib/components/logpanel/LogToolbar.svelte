@@ -31,6 +31,7 @@
 	import { logWindows } from '#lib/stores/logWindows.svelte.ts';
 	import { ALL_CONTAINERS, type LogSession } from '#lib/stores/logSession.svelte.ts';
 	import { exportLog } from '#lib/tauri.ts';
+	import { joinParts } from '#lib/log-export.ts';
 	import { toasts } from '#lib/stores/toasts.svelte.ts';
 	import { errorMessage } from '#lib/errors.ts';
 	import type { KeyedLogLine } from '#lib/stores/logs.svelte.ts';
@@ -160,16 +161,14 @@
 	}
 
 	// Mirrors LogBody's rendered-set derivation: all lines, or only search
-	// matches when filter mode is on.
+	// matches when filter mode is on (a match in one part of a long line exports the line).
 	function exportVisible() {
-		const lines = logPanel.search.filterMode
-			? session.lines.filter((l) => logPanel.search.matchSet.has(l.id))
-			: session.lines;
-		void doExport(lines, false);
+		const { filterMode, matchSet } = logPanel.search;
+		void doExport(joinParts(session.lines, (l) => !filterMode || matchSet.has(l.id)), false);
 	}
 
 	function exportFull() {
-		void doExport(session.lines, true);
+		void doExport(joinParts(session.lines), true);
 	}
 
 	function onSearchKeydown(event: KeyboardEvent) {

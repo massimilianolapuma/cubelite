@@ -8,11 +8,11 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   elasticTest: vi.fn(),
   elasticSaveAuth: vi.fn(async () => {}),
   elasticUseEckCredentials: vi.fn(async () => "eck-user"),
-  elasticAuthMethod: vi.fn(async () => "none"),
+  elasticAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   elasticDisconnect: vi.fn(async () => {}),
   prometheusTest: vi.fn(),
   prometheusSaveAuth: vi.fn(async () => {}),
-  prometheusAuthMethod: vi.fn(async () => "none"),
+  prometheusAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   prometheusDisconnect: vi.fn(async () => {}),
 }));
 
@@ -292,5 +292,48 @@ describe("integrations banner model (#527)", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByTestId("integrations-banner")).not.toBeInTheDocument();
     expect(settings.integrationDismissals.value).toEqual({ staging: ["elasticsearch", "prometheus"] });
+  });
+});
+
+describe("a context that a kubeconfig reload made another server", () => {
+  it("nothing found on the old one is saved for the new one, nor said", async () => {
+    await detected(ECK);
+    let answer!: (info: typeof ES_INFO) => void;
+    vi.mocked(elasticTest).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const enabling = integrations.enable("prod");
+    app.repointed(["prod"]);
+    integrations.forget("prod");
+    answer(ES_INFO);
+    await enabling;
+    expect(elasticUseEckCredentials).not.toHaveBeenCalled();
+    expect(prometheusTest).not.toHaveBeenCalled();
+    expect([elastic.endpointFor("prod"), prometheus.endpointFor("prod")]).toEqual([null, null]);
+    expect(toasts.items).toEqual([]);
+    expect(integrations.banner).toBeNull();
+    expect(integrations.enabling).toBeNull();
+  });
+
+  it("nor a Prometheus whose Test was still running", async () => {
+    await detected({ ...ECK, elasticsearch: null, kibana: null, elasticsearchOneClick: false, elasticServices: [] });
+    let answer!: (info: typeof PROM_INFO) => void;
+    vi.mocked(prometheusTest).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const enabling = integrations.enable("prod");
+    app.repointed(["prod"]);
+    integrations.forget("prod");
+    answer(PROM_INFO);
+    await enabling;
+    expect(prometheusSaveAuth).not.toHaveBeenCalled();
+    expect(prometheus.endpointFor("prod")).toBeNull();
+    expect(toasts.items).toEqual([]);
+  });
+
+  it("a detection still running on the old one is dropped", async () => {
+    let answer!: (found: DetectedIntegrations) => void;
+    vi.mocked(integrationsDetect).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const detecting = integrations.detect("prod");
+    app.repointed(["prod"]);
+    answer(ECK);
+    await detecting;
+    expect(integrations.detected.prod).toBeUndefined();
   });
 });

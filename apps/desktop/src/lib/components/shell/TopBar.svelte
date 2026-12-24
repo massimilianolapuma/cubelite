@@ -310,7 +310,9 @@
 		</DropdownMenu.Root>
 	{/if}
 
-	<NamespaceDropdown bind:this={namespaceChip} />
+	{#if app.activeCluster !== null}
+		<NamespaceDropdown bind:this={namespaceChip} />
+	{/if}
 
 	<div class="h-(--chip-h) min-w-4 flex-1" data-tauri-drag-region></div>
 

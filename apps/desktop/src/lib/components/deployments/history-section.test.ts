@@ -182,6 +182,17 @@ describe("HistorySection", () => {
     expect(section().querySelectorAll("[data-skeleton]").length).toBeGreaterThan(0);
   });
 
+  it("a context that a kubeconfig reload made another server: its history is read anew", async () => {
+    history.mockResolvedValueOnce(SEVEN);
+    render(HistorySection, { props: { deployment: dep() } });
+    await settle();
+    history.mockReturnValueOnce(new Promise(() => {}));
+    app.repointed(["prod-aks"]);
+    await settle();
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(row(7)).toBeNull();
+  });
+
   it("lists the revisions newest first, four at once, and expands the older ones in place", async () => {
     history.mockResolvedValueOnce(SEVEN);
     render(HistorySection, { props: { deployment: dep() } });

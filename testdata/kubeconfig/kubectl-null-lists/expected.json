@@ -8,6 +8,9 @@
       "server": "https://team-c.example.com:6443",
       "user": "team-c",
       "namespace": "team-c",
+      "file": "02-team-c.yaml",
+      "cluster_file": "01-config.yaml",
+      "user_file": "02-team-c.yaml",
       "auth": { "kind": "token", "token": "fake-token-c1" }
     }
   ],

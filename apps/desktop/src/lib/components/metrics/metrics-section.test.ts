@@ -188,6 +188,16 @@ describe("prometheus sparklines store (#510)", () => {
     app.activeCluster = "prod";
   });
 
+  it("drops those of the server the context was before a kubeconfig reload", async () => {
+    vi.mocked(prometheusSparklines).mockReset().mockResolvedValueOnce({ cpu: { "shop/a-0": [[0, 1]] }, memory: {} });
+    await prometheus.loadSparklines(["shop"], 900_000);
+    expect(prometheus.cpuFor("shop", "a-0")).not.toBeNull();
+    app.repointed(["prod"]);
+    vi.mocked(prometheusSparklines).mockResolvedValueOnce({ cpu: { "shop/b-0": [[0, 1]] }, memory: {} });
+    await prometheus.loadSparklines(["shop"], 900_001);
+    expect([prometheus.cpuFor("shop", "a-0"), prometheus.cpuFor("shop", "b-0")]).toEqual([null, [[0, 1]]]);
+  });
+
   it("loads once per scope within the interval and keys by namespace/pod", async () => {
     vi.mocked(prometheusSparklines).mockResolvedValue({ cpu: { "shop/api-0": [[0, 0.1]] }, memory: {} });
     await prometheus.loadSparklines(["shop"], 1_000_000);

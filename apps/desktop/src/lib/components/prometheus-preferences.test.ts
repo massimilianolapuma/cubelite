@@ -7,7 +7,7 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   prometheusDetect: vi.fn(),
   prometheusTest: vi.fn(),
   prometheusSaveAuth: vi.fn(async () => {}),
-  prometheusAuthMethod: vi.fn(async () => "none"),
+  prometheusAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   prometheusDisconnect: vi.fn(async () => {}),
 }));
 
@@ -24,13 +24,33 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(prometheusAuthMethod).mockResolvedValue("none");
+  vi.mocked(prometheusAuthMethod).mockResolvedValue({ method: "none", problem: null, otherEndpoint: false });
   app.activeCluster = "prod";
   app.kubeconfigPath = "/k";
   prometheus.setEndpoint("prod", null);
 });
 
 describe("PrometheusPreferences (#510)", () => {
+  it("services found on the server the context was before a kubeconfig reload are not offered", async () => {
+    const found = [{ kind: "prometheus" as const, namespace: "monitoring", name: "of-the-old-one", port: 9090, https: false }];
+    vi.mocked(prometheusDetect).mockResolvedValueOnce(found);
+    render(PrometheusPreferences);
+    await fireEvent.click(screen.getByRole("radio", { name: "In cluster" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Detect" }));
+    await screen.findByRole("button", { name: /Use prometheus/ });
+    app.repointed(["prod"]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Use prometheus/ })).toBeNull());
+
+    // Nor those a Detect still running finds there.
+    let answer!: (services: typeof found) => void;
+    vi.mocked(prometheusDetect).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await fireEvent.click(screen.getByRole("button", { name: "Detect" }));
+    app.repointed(["prod"]);
+    answer(found);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Detect" })).toBeEnabled());
+    expect(screen.queryByRole("button", { name: /Use prometheus/ })).toBeNull();
+  });
+
   it("detects an in-cluster Prometheus and saves it with cluster credentials", async () => {
     vi.mocked(prometheusDetect).mockResolvedValueOnce([
       { kind: "prometheus", namespace: "monitoring", name: "prometheus-operated", port: 9090, https: false },
@@ -129,7 +149,7 @@ describe("PrometheusPreferences (#510)", () => {
       grafanaDatasource: null,
       skipTlsVerify: false,
     });
-    vi.mocked(prometheusAuthMethod).mockResolvedValue("azure-cli");
+    vi.mocked(prometheusAuthMethod).mockResolvedValue({ method: "azure-cli", problem: null, otherEndpoint: false });
     render(PrometheusPreferences);
     await waitFor(() => expect(screen.getByLabelText("Authentication")).toHaveValue("azure-cli"));
     await fireEvent.click(screen.getByRole("radio", { name: "In cluster" }));
@@ -145,7 +165,7 @@ describe("PrometheusPreferences (#510)", () => {
       grafanaDatasource: null,
       skipTlsVerify: false,
     });
-    vi.mocked(prometheusAuthMethod).mockResolvedValue("bearer");
+    vi.mocked(prometheusAuthMethod).mockResolvedValue({ method: "bearer", problem: null, otherEndpoint: false });
     render(PrometheusPreferences);
     await waitFor(() => expect(screen.getByLabelText("Authentication")).toHaveValue("bearer"));
     await fireEvent.click(screen.getByRole("radio", { name: "Off" }));

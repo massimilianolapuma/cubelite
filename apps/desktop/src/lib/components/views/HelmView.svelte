@@ -41,9 +41,16 @@
 		<span class="flex min-w-0 items-center">
 			<StatusBadge state={toneGlyph(helmTone(release.status))} label={release.status ?? EMPTY} />
 		</span>
-		<span class="type-data-sm truncate {release.chart ? 'text-text-muted' : 'text-text-subtle'}">
-			{release.chart ?? EMPTY}
-		</span>
+		{#if release.too_large}
+			<span
+				class="type-body-sm truncate text-text-muted"
+				title="This release holds over 32 MiB of data, so CubeLite did not read its chart.">too large to read</span
+			>
+		{:else}
+			<span class="type-data-sm truncate {release.chart ? 'text-text-muted' : 'text-text-subtle'}">
+				{release.chart ?? EMPTY}
+			</span>
+		{/if}
 		<span class="type-data-sm text-text-muted">{formatAge(release.updated)}</span>
 	{/snippet}
 </ResourceList>

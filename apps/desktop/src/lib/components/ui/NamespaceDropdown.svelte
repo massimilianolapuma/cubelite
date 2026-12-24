@@ -6,6 +6,7 @@
 	import { tooltip } from '#lib/namespace-menu.ts';
 	import { describe, normalize, selectionKey, type NamespaceSelection } from '#lib/namespace-scope.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { contextKey } from '#lib/stores/cluster-ref.ts';
 	import { namespaceAccess } from '#lib/stores/namespace-access.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 
@@ -51,19 +52,24 @@
 	}
 
 	let wasOpen = false;
+	/** The cluster the menu was opened on, as a key: a reload can make its context another server. */
+	let openedOn: string | null = null;
 	$effect.pre(() => {
 		const open = app.namespaceMenuOpen;
 		const cluster = app.activeCluster;
+		const on = contextKey(cluster);
 		const switching = app.connecting !== null;
 		const covered = app.preferencesOpen || app.onboardingOpen;
 		untrack(() => {
 			if (open && !wasOpen) {
 				visit = { cluster, opened: app.namespaces ?? [], typed: resources.namespacesForbidden };
+				openedOn = on;
 				made = null;
 			}
 			// What was changed belongs to the cluster the menu was opened on: a
-			// switch, started or done, closes the menu and drops it.
-			const left = switching || cluster !== visit.cluster;
+			// switch, started or done, closes the menu and drops it; so does a
+			// kubeconfig reload that makes the context another server.
+			const left = switching || on !== openedOn;
 			if (left) made = null;
 			// A dialog opened over it: the menu would be left open under it.
 			if (open && (left || covered)) app.namespaceMenuOpen = false;

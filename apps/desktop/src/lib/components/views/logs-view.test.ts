@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
-import { render, screen, fireEvent, within } from "@testing-library/svelte";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/svelte";
 
 vi.mock("#lib/tauri.ts", () => ({
   listContexts: vi.fn(),
@@ -25,6 +25,17 @@ vi.mock("#lib/tauri.ts", () => ({
   watchResources: vi.fn(),
   unwatchResources: vi.fn(),
 }));
+// One message breaks its row, whatever the reason: the others must not notice.
+vi.mock("#lib/log-json.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("#lib/log-json.ts")>();
+  return {
+    ...original,
+    parseJsonLine: (message: string) => {
+      if (message === "breaks the row") throw new RangeError("Maximum call stack size exceeded");
+      return original.parseJsonLine(message);
+    },
+  };
+});
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
@@ -53,6 +64,7 @@ beforeEach(async () => {
   logs.clear();
   logs.level = "all";
   logs.textFilter = "";
+  logs.viewMode = "raw";
   logs.following = true;
   app.view = "logs";
   app.activeCluster = "prod";
@@ -107,6 +119,40 @@ describe("LogsView", () => {
     logs.push(line());
     expect(await screen.findByText("paused, new lines buffered")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Paused" })).toHaveAttribute("data-state", "paused");
+  });
+
+  it.each(["json", "ecs"] as const)("a row that fails shows its text and stops no other (%s)", async (mode) => {
+    logs.viewMode = mode;
+    render(LogsView);
+    await new Promise((r) => setTimeout(r, 0));
+    logs.push(line({ message: "before" }));
+    logs.push(line({ message: "breaks the row", level: "error" }));
+    logs.push(line({ message: "after" }));
+    expect(await screen.findByText(/after/)).toBeInTheDocument();
+    const row = screen.getByText(/breaks the row/).closest("[data-level]") as HTMLElement;
+    expect(row).toHaveAttribute("data-level", "error");
+    expect(within(row).getByText(`could not be read as ${mode.toUpperCase()}, shown as text`)).toBeInTheDocument();
+    logs.push(line({ message: "later" }));
+    expect(await screen.findByText(/later/)).toBeInTheDocument();
+    // Raw has nothing to read: the row is a plain one again.
+    logs.viewMode = "raw";
+    await waitFor(() => expect(screen.queryByText(/shown as text/)).toBeNull());
+    expect(screen.getByText("breaks the row")).toBeInTheDocument();
+  });
+
+  it.each(["json", "ecs"] as const)("a line nested over 100 levels shows its text and says why (%s)", async (mode) => {
+    logs.viewMode = mode;
+    render(LogsView);
+    await new Promise((r) => setTimeout(r, 0));
+    const deep = `{"msg":"deep","a":${"[".repeat(2000)}1${"]".repeat(2000)}}`;
+    logs.push(line({ message: deep }));
+    logs.push(line({ message: "after" }));
+    expect(await screen.findByText(/after/)).toBeInTheDocument();
+    const notes = screen.getAllByText("nested over 100 levels, shown as text");
+    expect(notes).toHaveLength(1);
+    expect(notes[0].closest("[data-level]")).toHaveTextContent(deep);
+    logs.viewMode = "raw";
+    await waitFor(() => expect(screen.queryByText(/shown as text/)).toBeNull());
   });
 
   it("clears the buffer", async () => {
@@ -177,6 +223,15 @@ describe("LogsView, namespaces that did not answer (#704)", () => {
     await new Promise((r) => setTimeout(r));
     expect(screen.queryByRole("option", { name: "DaemonSet c/fluentd" })).toBeNull();
     expect(line()).toBeNull();
+  });
+
+  it("DaemonSets of the server the context was before a kubeconfig reload are gone", async () => {
+    vi.mocked(listDaemonSets).mockResolvedValue(scoped([{ name: "fluentd", namespace: "c" } as WorkloadRef]));
+    render(LogsView);
+    expect(await screen.findByRole("option", { name: "DaemonSet c/fluentd" })).toBeInTheDocument();
+    vi.mocked(listDaemonSets).mockRejectedValue(new Error("no client"));
+    app.repointed(["prod"]);
+    await vi.waitFor(() => expect(screen.queryByRole("option", { name: "DaemonSet c/fluentd" })).toBeNull());
   });
 
   it("one namespace without DaemonSets to list says nothing, as before", async () => {

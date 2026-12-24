@@ -38,6 +38,19 @@ impl ClusterFilter {
     }
 }
 
+/// Refuses a filter that names a cluster but not the field to find it in,
+/// with a preset that has none of its own: it would be left out, and a
+/// deployment shared by many clusters searched whole.
+pub fn check(filter: Option<&ClusterFilter>, preset: FieldPreset) -> Result<(), String> {
+    match filter {
+        Some(f) if !f.value.trim().is_empty() && f.term(preset).is_none() => Err(format!(
+            "The cluster filter has the value \"{}\" but no field, and Fluent Bit logs have no usual one. Enter the field in Preferences → Integrations, or clear the value: without the field, the logs of every cluster would be searched.",
+            f.value.trim()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Escapes a field name for KQL (`\`, whitespace and the KQL operators).
 fn kql_field(name: &str) -> String {
     name.chars()
@@ -107,6 +120,47 @@ mod tests {
             Some(("cluster", "eu"))
         );
         assert_eq!(filter("cluster", "  ").term(FieldPreset::Ecs), None);
+    }
+
+    #[tokio::test]
+    async fn a_value_without_a_field_is_refused_not_ignored() {
+        use super::super::transport::connect;
+        use super::super::{ElasticError, EsAuth, EsEndpoint, HistoryQuery};
+        assert_eq!(check(None, FieldPreset::FluentBit), Ok(()));
+        for (field, value, preset) in [
+            ("", "eu", FieldPreset::Ecs),
+            ("cluster", "eu", FieldPreset::FluentBit),
+            // The default endpoint names the field, each context the value.
+            ("cluster", " ", FieldPreset::FluentBit),
+            ("", " ", FieldPreset::FluentBit),
+        ] {
+            assert_eq!(check(Some(&filter(field, value)), preset), Ok(()));
+        }
+        let text = check(Some(&filter(" ", " eu ")), FieldPreset::FluentBit).expect_err("refused");
+        assert!(text.contains("the value \"eu\" but no field"), "{text}");
+
+        // Neither a test nor a search reaches the server.
+        let (url, server) = crate::test_support::mock_server(vec![(200, "{}".into())]).await;
+        let mut endpoint: EsEndpoint = serde_json::from_value(json!({
+            "target": { "kind": "external", "url": url },
+            "indexPattern": "logs-*",
+            "preset": "fluent-bit"
+        }))
+        .expect("endpoint");
+        let conn = connect(None, &endpoint, &EsAuth::None)
+            .await
+            .expect("connect");
+        endpoint.cluster_filter = Some(filter("", "eu"));
+        let query: HistoryQuery = serde_json::from_value(json!({
+            "namespace": "shop", "pod": "api-0", "from": "now-1h", "to": "now"
+        }))
+        .expect("query");
+        let refused = || ElasticError::Config(text.clone());
+        assert_eq!(conn.search(&endpoint, &query).await, Err(refused()));
+        let again = connect(None, &endpoint, &EsAuth::None).await;
+        assert_eq!(again.err(), Some(refused()));
+        assert!(!server.is_finished(), "a request was sent");
+        server.abort();
     }
 
     #[test]

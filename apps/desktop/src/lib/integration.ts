@@ -42,6 +42,12 @@ export function bindingOf(target: IntegrationTarget, skipTlsVerify: boolean): st
   return `${origin}|${skipTlsVerify}`;
 }
 
+/** Whether credentials stored for `saved` are not `endpoint`'s; false when either is missing. */
+export function isRebound<E extends { target: IntegrationTarget; skipTlsVerify: boolean }>(saved: E | null, endpoint: E | null): boolean {
+  if (!saved || !endpoint) return false;
+  return bindingOf(saved.target, saved.skipTlsVerify) !== bindingOf(endpoint.target, endpoint.skipTlsVerify);
+}
+
 /** One-line description of a target for status lines. */
 export function describeTarget(target: IntegrationTarget): string {
   return target.kind === "external" ? target.url : `${target.namespace}/${target.service}:${target.port}`;
@@ -69,6 +75,7 @@ export async function saveCredentials<E extends { target: IntegrationTarget; ski
   saved: E | null;
   endpoint: E | null;
   typed: A | null;
+  /** The stored method; null when nothing can be stored, "unknown" when it is not known. */
   storedMethod: string | null;
   none: A;
   save: (endpoint: E, auth: A) => Promise<void>;
@@ -81,8 +88,7 @@ export async function saveCredentials<E extends { target: IntegrationTarget; ski
     if (saved) await save(saved, none);
     return null;
   }
-  const moved =
-    saved !== null && bindingOf(saved.target, saved.skipTlsVerify) !== bindingOf(endpoint.target, endpoint.skipTlsVerify);
+  const moved = isRebound(saved, endpoint);
   if (special && (await special(endpoint, moved))) return null;
   if (typed) {
     await save(endpoint, typed);

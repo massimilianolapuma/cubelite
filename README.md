@@ -25,7 +25,7 @@ Unlike Lens (Electron-based, cloud account required) or k9s (terminal-only), Cub
 - **Kubeconfig auto-discovery** — scans `~/.kube/` directory for config files automatically
 - **Context switch** — switch active context and persist the change to disk
 - **Lens-like GUI** — sidebar listing all contexts, detail pane for cluster resources
-- **All Clusters dashboard** — cross-cluster health aggregation showing online/offline/RBAC-limited status per cluster
+- **All Clusters dashboard** — cross-cluster health aggregation showing online/offline/RBAC-limited status for each cluster you have opened
 - **Kubernetes resources** — Pods, Namespaces, Deployments, Services, Secrets, ConfigMaps, Ingresses, Helm Releases
 - **Deployment detail** — spec grid with replica counts, rollout strategy, and conditions timeline
 - **Namespace browser** — CPU/Memory/IP columns with pod count badges per namespace

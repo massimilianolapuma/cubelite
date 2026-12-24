@@ -16,6 +16,7 @@
 		wasText
 	} from '#lib/rollout-history.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { contextKey } from '#lib/stores/cluster-ref.ts';
 	import { rolloutHistory } from '#lib/stores/rolloutHistory.svelte.ts';
 	import type { DeploymentInfo, RevisionInfo } from '#lib/tauri.ts';
 	import { PANEL_CARD, PANEL_SECTION } from '#lib/ui-classes.ts';
@@ -42,7 +43,7 @@
 	$effect(() => {
 		const subject = { namespace, name, revision };
 		// The cluster and the namespace filter: another one is another history.
-		void app.activeCluster;
+		void contextKey(app.activeCluster);
 		void app.kubeconfigPath;
 		void app.namespaceKey;
 		// A switch that ends on this cluster (Cancel, a failed context write):

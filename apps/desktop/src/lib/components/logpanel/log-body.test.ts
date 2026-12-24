@@ -71,6 +71,22 @@ describe("LogBody", () => {
     expect(await screen.findByText("↓ 1 new line")).toBeInTheDocument();
   });
 
+  it.each(["raw", "json", "ecs"] as const)("marks the parts of a line over the limit (%s)", async (mode) => {
+    const s = sessionWith(["{first"]);
+    const part = { pod: "api-0", namespace: "default", time: null, level: "info" as const };
+    s.ring.append([
+      { ...part, message: "one", part: 1, continues: true },
+      { ...part, message: "two", part: 2, continues: true },
+      { ...part, message: "three", part: 3 },
+    ]);
+    logPanel.viewMode = mode;
+    render(LogBody, { props: { session: s } });
+    const marks = await screen.findAllByTitle("This line is over 256 KiB, so it is shown in parts.");
+    expect(marks.map((m) => m.textContent)).toEqual(["part 1, continues", "part 2, continues", "part 3, end"]);
+    expect(marks.map((m) => m.closest("[data-level]")?.textContent?.includes("one"))).toEqual([true, false, false]);
+    logPanel.viewMode = "raw";
+  });
+
   // Tonal §8.5: the level is a word in its own column, and the row says which
   // level it shows (WARN and ERROR rows carry a wash of their container).
   it("shows the level as a word and marks the row with it", async () => {
