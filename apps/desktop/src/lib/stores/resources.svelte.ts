@@ -223,6 +223,8 @@ class ResourcesStore {
    * `clusters`, which imports this store: a load ends "unreachable" (#796).
    */
   onAnswer: (() => void) | null = null;
+  /** Told of each such load the cluster did not answer; `error` says why. */
+  onNoAnswer: (() => void) | null = null;
 
   /** The load started last, done or not: what an overtaken one is to wait for. Null once cleared. */
   latestLoad: Promise<boolean | null> | null = null;
@@ -342,7 +344,10 @@ class ResourcesStore {
       // namespace that answered or refused is the cluster answering.
       const nsLost = nsRefused ? null : nsError;
       this.error = pods.failure !== null && !pods.answered ? pods.failure.message : nsLost;
-      if (this.error !== null) return false;
+      if (this.error !== null) {
+        this.onNoAnswer?.();
+        return false;
+      }
       // The cluster's first answer settles where it opens (#764).
       const opening = app.openingNamespace;
       app.openingNamespace = null;

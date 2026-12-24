@@ -66,7 +66,8 @@ const CONNECTION_CANCELLED = "Connection cancelled";
 type Answer = { ok: true } | { ok: false; reason: string | null };
 
 /** The unreachable screen's reason when a connect stopped waiting (#796). */
-const NO_ANSWER: Answer = { ok: false, reason: `The cluster did not answer within ${LOAD_STALL_MS / 1000} seconds` };
+const NO_ANSWER_REASON = `No answer after ${LOAD_STALL_MS / 1000} seconds. If a sign-in is open, finish it: the cluster connects by itself.`;
+const NO_ANSWER: Answer = { ok: false, reason: NO_ANSWER_REASON };
 
 /**
  * How long a context write waits for the one sent before it. Writes keep the
@@ -150,6 +151,10 @@ class ClustersStore {
 
   constructor() {
     resources.onAnswer = () => this.#answered();
+    resources.onNoAnswer = () => {
+      // The wait had ended before the load did: what it says now is the cause.
+      if (this.unreachableReason === NO_ANSWER_REASON && app.connecting === null) this.unreachableReason = resources.error;
+    };
   }
 
   /**

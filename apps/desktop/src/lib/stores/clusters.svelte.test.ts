@@ -1214,7 +1214,7 @@ describe("a cluster shown as unreachable that answers again (#796)", () => {
 
     /** A cluster that accepts the request and never answers it: the normal client has no read timeout. */
     const neverAnswers = () => vi.mocked(listPods).mockImplementation(() => new Promise(() => {}));
-    const NO_ANSWER = "The cluster did not answer within 35 seconds";
+    const NO_ANSWER = "No answer after 35 seconds. If a sign-in is open, finish it: the cluster connects by itself.";
     const answers = () => vi.mocked(listPods).mockReset().mockResolvedValue(scoped([]));
 
     it("a Retry on a cluster slow to fail ends unreachable, not overtaken by the refresh", async () => {
@@ -1228,6 +1228,18 @@ describe("a cluster shown as unreachable that answers again (#796)", () => {
       answers();
       await vi.advanceTimersByTimeAsync(10_000);
       expect([clusters.connectionState, starts()]).toEqual(["connected", 2]);
+    });
+
+    it("the cause of a failure that comes after the wait replaces what the wait said", async () => {
+      settings.refreshInterval.value = 0;
+      resources.applyRefreshInterval();
+      slowToFail(50_000);
+      const retrying = clusters.retry();
+      await vi.advanceTimersByTimeAsync(35_000);
+      await retrying;
+      expect(clusters.unreachableReason).toBe(NO_ANSWER);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect([clusters.connectionState, clusters.unreachableReason]).toEqual(["unreachable", "still down"]);
     });
 
     it.each(["unreachable", "connected"] as const)("a Retry never answered ends unreachable, from %s", async (from) => {
