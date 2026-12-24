@@ -13,6 +13,9 @@ permissions:
 jobs:
   version:
     name: Detect releasable version
+    # workflow_dispatch offers every branch: only main is ever built, signed and
+    # released. The other jobs need this one's output, so they are skipped too.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -20,6 +23,8 @@ jobs:
       should_release: ${{ steps.check.outputs.should_release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Compare workspace version against existing tags
         id: check
@@ -57,13 +62,10 @@ jobs:
             os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      # Signs the Tauri updater artifacts (.app.tar.gz / -setup.exe / msi /
-      # AppImage) with the minisign private key so tauri-plugin-updater can
-      # verify them client-side. See docs/RELEASING.md for backup/rotation.
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install system dependencies (Tauri / WebKit)
         if: matrix.platform == 'Linux'
@@ -72,56 +74,62 @@ jobs:
           # Keep the Recommends: the AppImage bundle picks up runtime libraries
           # (GStreamer plug-ins etc.) that clippy and the tests do not need.
           install-recommends: "true"
+          # apt installs a cached .deb as root without checking it.
+          cache: "false"
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        # No dependency cache in the release build: a cache written by a
-        # PR/branch run must not feed into published artifacts (cache poisoning).
+        # No cache of any kind in this workflow (.debs, cargo, pnpm): one
+        # written by another run, main's CI included, must not feed into
+        # published artifacts (cache poisoning).
         with:
           node-version: 22
+          package-manager-cache: false
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Build Tauri bundles
-        run: pnpm --filter desktop tauri:build
+        # The build runs third-party code (npm install scripts, Vite plugins,
+        # build.rs, proc macros), so it never sees the updater signing key: the
+        # sign-updater job signs what it produced. --no-sign would also skip
+        # Apple code signing, not set up yet (#121, see docs/RELEASING.md).
+        run: pnpm --filter desktop tauri:build --no-sign
 
       - name: Collect artifacts with stable names
         shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
           mkdir -p out
           bundle_dir="target/release/bundle"
           # createUpdaterArtifacts: true (tauri.conf.json) makes the bundler
-          # emit an extra signed artifact + .sig alongside the normal
-          # installers: macOS `.app.tar.gz`, Windows nsis `-setup.exe`
+          # emit the updater artifacts alongside the normal installers:
+          # macOS `.app.tar.gz`, Windows nsis `-setup.exe`
           # (msi is also produced but nsis is what we standardize on for
           # the updater), Linux `.AppImage`. deb/rpm/dmg/msi stay
           # release-only assets — they don't go through the Tauri updater,
-          # so no updater artifact/sig is collected for them. Stable names
-          # here are what scripts/make-latest-json.mjs scans for later.
-          case "${{ matrix.platform }}" in
+          # so they are not signed. Stable names here are what
+          # scripts/sign-updater.sh signs and scripts/make-latest-json.mjs
+          # scans for later.
+          case "$PLATFORM" in
             macOS)
               cp "$(find "$bundle_dir/dmg" -name '*.dmg' | head -1)" out/CubeLite-Desktop-macOS.dmg
               cp "$(find "$bundle_dir/macos" -name '*.app.tar.gz' | head -1)" out/CubeLite-Desktop-macOS.app.tar.gz
-              cp "$(find "$bundle_dir/macos" -name '*.app.tar.gz.sig' | head -1)" out/CubeLite-Desktop-macOS.app.tar.gz.sig
               ;;
             Linux)
               cp "$(find "$bundle_dir/appimage" -name '*.AppImage' | head -1)" out/CubeLite-Desktop-Linux.AppImage
-              cp "$(find "$bundle_dir/appimage" -name '*.AppImage.sig' | head -1)" out/CubeLite-Desktop-Linux.AppImage.sig
               cp "$(find "$bundle_dir/deb" -name '*.deb' | head -1)" out/CubeLite-Desktop-Linux.deb
               cp "$(find "$bundle_dir/rpm" -name '*.rpm' | head -1)" out/CubeLite-Desktop-Linux.rpm
               ;;
             Windows)
               cp "$(find "$bundle_dir/msi" -name '*.msi' | head -1)" out/CubeLite-Desktop-Windows.msi
               cp "$(find "$bundle_dir/nsis" -name '*.exe' | head -1)" out/CubeLite-Desktop-Windows-setup.exe
-              cp "$(find "$bundle_dir/nsis" -name '*.exe.sig' | head -1)" out/CubeLite-Desktop-Windows-setup.exe.sig
               ;;
           esac
           ls -la out
@@ -132,13 +140,65 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  sign-updater:
+    name: Sign updater artifacts
+    needs: [version, build-desktop]
+    # Sign even if one desktop platform failed (a broken Linux/Windows bundle
+    # must not hold the whole release hostage); sign-updater.sh requires the
+    # macOS artifact and skips the other two when they are missing.
+    if: always() && needs.version.outputs.should_release == 'true' && (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The only job with the updater signing key. It runs no code of a
+    # dependency other than the Tauri CLI: no install scripts, no build, no
+    # cache, and the downloaded artifacts are only read.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Install the Tauri CLI
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          path: assets
+          merge-multiple: true
+
+      - name: Sign
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          # The minisign private key whose public half is in tauri.conf.json.
+          # See docs/RELEASING.md for backup/rotation.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: scripts/sign-updater.sh assets
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: updater-signatures
+          path: |
+            assets/CubeLite-Desktop-macOS.app.tar.gz.sig
+            assets/CubeLite-Desktop-Linux.AppImage.sig
+            assets/CubeLite-Desktop-Windows-setup.exe.sig
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
-    needs: [version, build-desktop]
-    # Publish even if one desktop platform failed (a broken Linux/Windows
-    # bundle must not hold the whole release hostage); the macOS bundle is
-    # required, checked after the download below.
-    if: always() && needs.version.outputs.should_release == 'true' && (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'failure')
+    needs: [version, sign-updater]
+    # always(): a failed Linux/Windows build, which sign-updater accepts, would
+    # otherwise skip this job. A failed signing publishes nothing: a release is
+    # immutable, so its signatures could not be added afterwards.
+    if: always() && needs.version.outputs.should_release == 'true' && needs.sign-updater.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -146,6 +206,8 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -188,16 +250,16 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          package-manager-cache: false
 
       - name: Generate latest.json (updater manifest)
         id: latest_json
-        # Soft-fail: a missing platform artifact/sig must not hold the
-        # whole release hostage (same principle as the build-desktop matrix
-        # not gating publish). If this fails, latest.json simply won't
-        # exist and `gh release create assets/*` below won't include it —
-        # the release still publishes, just without auto-update support
-        # until someone fixes the missing platform and re-uploads it
-        # manually (see docs/RELEASING.md).
+        # Soft-fail: a missing Linux/Windows artifact must not hold the whole
+        # release hostage (same principle as sign-updater accepting it). If
+        # this fails, latest.json simply won't exist and
+        # `gh release create assets/*` below won't include it: the release
+        # still publishes, without auto-update on any platform. It is
+        # immutable, so the fix is a new patch release (docs/RELEASING.md).
         continue-on-error: true
         env:
           TAG: ${{ needs.version.outputs.tag }}
@@ -212,7 +274,7 @@ jobs:
       - name: Warn if updater manifest was skipped
         if: steps.latest_json.outcome == 'failure'
         run: |
-          echo "::warning::latest.json was not generated (see 'Generate latest.json' step above) — the release will publish without updater support until the missing platform artifact/sig is fixed and 'gh release upload' is run manually."
+          echo "::warning::latest.json was not generated (see 'Generate latest.json' step above) — the release will publish without auto-update on any platform. It is immutable: fix the missing platform and release a new patch version (docs/RELEASING.md)."
 
       - name: Create tag + release
         env:
