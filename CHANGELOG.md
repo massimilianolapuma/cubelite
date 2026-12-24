@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-24
+
+### Worth knowing when you update
+
+- **Elasticsearch inside a cluster: enter its credentials once more**, for each context where you saved them. The saved ones do not say which cluster they are for, so they are no longer sent. External endpoints, Prometheus and the ECK user are not affected.
+- **Look at the clusters you made writable.** Read-only and writable now belong to a cluster and not to a context name. What you had set goes to the cluster each name means the first time this version sees it.
+- **A cluster you have never opened waits for a click** before CubeLite contacts it, when its kubeconfig is a file other than `~/.kube/config` that you did not choose yourself.
+
 ### Added
 
 - Select several namespaces at once (#704). In the namespace menu each namespace has a checkbox: the box, or Space, adds or removes it and keeps the menu open; the name, or Enter, shows only that one, as before. A field at the top filters the names, and "Check the 3 shown" takes all it finds. What you check applies once, when the menu closes. Lists, counts, live updates, warnings and logs then show the namespaces selected and no others, with the Namespace column and the grouping of "all namespaces". The top bar shows the first name and how many follow ("shop-api +2"), all of them in its tooltip. The selected ones are listed first, unchecking the last goes back to all namespaces, and one that has left the cluster stays checked and says so. From 20 on the menu says that all namespaces may be lighter; 200 is the most, and the menu says so instead of dropping any. A user who may not list namespaces adds them by name in the same menu.
@@ -33,7 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A few cases of a kubeconfig that changes while CubeLite is busy are right. A Cancel back to a cluster that changed finds its custom resources and integrations again; a switch started from All Clusters lands on the cluster; a list changed in Preferences is watched also when a file changes at the same moment; and the port forwards and logs of a cluster that is gone from the kubeconfig stop when a switch away from it is cancelled.
 - A log closed while it was still opening no longer goes on streaming in the background.
 - The Deployments list and the Overview name the namespaces they leave out (#704). With all namespaces shown, the deployments of a namespace you may not list, or that did not answer, were missing without a word. A line above the list now says which namespaces are not shown and why, with a Retry when asking again can help; of many it names three and opens the others on a click or from the keyboard. The deployments of all namespaces no longer need the namespace list when the cluster lets you list them. A list that could not be loaded at all has no figure in the sidebar, on the Overview, on All Clusters and in the namespace menu, where it counted as zero; the Overview says which lists are not loaded, or not up to date.
-
 - A user allowed to list only some namespaces can use the cluster (#764). A cluster that refused the list of all pods, or the list of namespaces, was shown as "Cluster unreachable", with no way past it. A refusal now counts as an answer: only a cluster that does not answer, or does not accept your credentials, is unreachable. If you may not list pods in every namespace, the cluster opens on the namespace its context has in the kubeconfig, and says so; choosing "all namespaces" afterwards is respected. If you may not list namespaces, the namespace menu has a field to type one in, with the context's own always offered. A list you may not see says so, with a button to choose a namespace; so do the deployments of all namespaces, which need the list of namespaces. The sidebar and the Overview no longer count such a list as zero. A live update stream the cluster refuses is tried again after a pause that grows from about a second to at most a minute, instead of without pause.
 - Preferences opened with its shortcut while a menu is open closes the menu, and gives the focus back to the menu's button when it closes (#704). The menu used to stay open on top of Preferences.
 - The namespace menu of a user who may not list namespaces opens with the current namespace in view (#799). With many names it could open at the top of the list, the current one out of sight below.
