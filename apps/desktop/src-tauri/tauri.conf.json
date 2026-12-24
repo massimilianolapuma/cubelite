@@ -43,6 +43,7 @@
       "endpoints": [
         "https://github.com/massimilianolapuma/cubelite/releases/latest/download/latest.json"
       ],
+      "requireSignedVersion": true,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQzRDUzNDZEOUI1NUMyNTcKUldSWHdsV2JiVFRWMHkxNDltbUVzQnNSQW5LWWpyV0FTTmhIV2F6c0JlRXJzemdDSE1HZENXYksK"
     }
   }

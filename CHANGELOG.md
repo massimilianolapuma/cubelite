@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Credentials for an external Elasticsearch over plain http on another computer are refused when you save them, as for Prometheus. They were saved, and refused only at the first search.
 - An answer of Elasticsearch or Prometheus that is too large is refused while it is read, instead of filling the memory of the computer. The limit is 64 MiB for a page of log history, 32 MiB for Prometheus and 4 MiB for each chart of a Metrics section, far above what they normally send. The message says that it was too large and to narrow the time range or the namespaces, and the connection stays open. A long error text of either is cut to 200 characters.
 
+### Security
+
+- The updater installs a new version only when its signature names that version. Before, an update signed without a version number, as the ones up to v0.4.2 were, was accepted under whatever version was announced, so whoever could change the announcement, without holding the signing key, could have put an old build in place of a new one. Updating from any version to this one works as before.
+
 ## [0.13.0] - 2026-12-10
 
 ### Added

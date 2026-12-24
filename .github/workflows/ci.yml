@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Self-test the Tauri Linux deps script
         run: .github/actions/tauri-linux-deps/install.test.sh
       - name: Install system dependencies (Tauri / WebKit)
@@ -39,6 +41,8 @@ jobs:
     needs: lint-rust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install system dependencies (Tauri / WebKit)
         uses: ./.github/actions/tauri-linux-deps
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
@@ -54,6 +58,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -75,6 +81,8 @@ jobs:
     needs: lint-fe
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -121,6 +129,12 @@ jobs:
             exit 1
           fi
           echo "missing-sig fixture: OK (exit 1 as expected)"
+
+      - name: Test the updater signing script
+        run: scripts/sign-updater.test.sh
+
+      - name: Test the release workflow's rules
+        run: node --test scripts/release-workflow.test.mjs
 
   e2e-fe:
     name: E2E Frontend
