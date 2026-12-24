@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::error::KubeconfigError;
+use crate::lines::{LineSplitter, Piece};
 
 /// Where an output line came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -120,72 +121,32 @@ pub async fn start_exec(
     })
 }
 
+/// Longest line held before it is cut: output without newlines (a binary
+/// file, `yes | tr -d '\\n'`) comes in pieces of this size.
+const MAX_LINE_BYTES: usize = 64 * 1024;
+
 /// Forwards one output stream as lines until it ends or the receiver goes.
 async fn pump<R: AsyncRead + Unpin>(
     mut reader: R,
     channel: ExecChannel,
     tx: mpsc::Sender<ExecLine>,
 ) {
-    let mut lines = LineAssembler::default();
+    let mut lines = LineSplitter::new(MAX_LINE_BYTES);
     let mut buf = vec![0u8; 8192];
     loop {
         let read = match reader.read(&mut buf).await {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        for text in lines.push(&buf[..read]) {
+        let mut rest = &buf[..read];
+        while let Some(Piece { text, .. }) = lines.next(&mut rest) {
             if tx.send(ExecLine { channel, text }).await.is_err() {
                 return;
             }
         }
     }
-    if let Some(text) = lines.finish() {
+    if let Some(Piece { text, .. }) = lines.finish() {
         let _ = tx.send(ExecLine { channel, text }).await;
-    }
-}
-
-/// Longest line kept before it is cut: output without newlines (a binary
-/// file, `yes | tr -d '\\n'`) is emitted in pieces of this size instead of
-/// growing the buffer without bound.
-pub(crate) const MAX_LINE_BYTES: usize = 64 * 1024;
-
-/// Splits a byte stream into lines across chunk boundaries (a UTF-8
-/// sequence cut between chunks is decoded once complete). Lines longer than
-/// [`MAX_LINE_BYTES`] are emitted in pieces.
-#[derive(Debug, Default)]
-pub(crate) struct LineAssembler {
-    pending: Vec<u8>,
-}
-
-impl LineAssembler {
-    /// Appends `bytes` and returns every line completed by them, without
-    /// the `\n` (and a `\r` before it).
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> Vec<String> {
-        let mut lines = Vec::new();
-        for &byte in bytes {
-            if byte == b'\n' {
-                if self.pending.last() == Some(&b'\r') {
-                    self.pending.pop();
-                }
-                lines.push(self.take());
-            } else {
-                self.pending.push(byte);
-                if self.pending.len() >= MAX_LINE_BYTES {
-                    lines.push(self.take());
-                }
-            }
-        }
-        lines
-    }
-
-    /// The trailing partial line, if any (the stream ended without `\n`).
-    pub(crate) fn finish(&mut self) -> Option<String> {
-        (!self.pending.is_empty()).then(|| self.take())
-    }
-
-    fn take(&mut self) -> String {
-        let line = std::mem::take(&mut self.pending);
-        String::from_utf8_lossy(&line).into_owned()
     }
 }
 
@@ -207,32 +168,32 @@ pub(crate) fn status_line(status: Option<Status>) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn line_assembler_joins_chunks_and_strips_line_endings() {
-        let mut lines = LineAssembler::default();
-        assert_eq!(lines.push(b"hel"), Vec::<String>::new());
-        assert_eq!(lines.push(b"lo\nwor"), vec!["hello"]);
-        assert_eq!(lines.push(b"ld\r\n\nlast"), vec!["world", ""]);
-        assert_eq!(lines.finish(), Some("last".to_string()));
-        assert_eq!(lines.finish(), None);
+    /// The lines `pump` sends for `output`.
+    async fn pumped(output: &[u8]) -> Vec<String> {
+        let (tx, mut rx) = mpsc::channel(1024);
+        pump(output, ExecChannel::Stdout, tx).await;
+        let mut lines = Vec::new();
+        while let Some(line) = rx.recv().await {
+            lines.push(line.text);
+        }
+        lines
     }
 
-    #[test]
-    fn line_assembler_decodes_utf8_split_across_chunks() {
-        let mut lines = LineAssembler::default();
-        let bytes = "café\n".as_bytes();
-        assert!(lines.push(&bytes[..4]).is_empty());
-        assert_eq!(lines.push(&bytes[4..]), vec!["café"]);
+    #[tokio::test]
+    async fn output_comes_as_lines_the_last_one_included() {
+        assert_eq!(
+            pumped(b"hello\nworld\r\n\nlast").await,
+            ["hello", "world", "", "last"]
+        );
     }
 
-    #[test]
-    fn line_assembler_cuts_lines_at_the_cap() {
-        let mut lines = LineAssembler::default();
-        let long = vec![b'x'; MAX_LINE_BYTES * 2 + 10];
-        let out = lines.push(&long);
-        assert_eq!(out.len(), 2);
-        assert!(out.iter().all(|l| l.len() == MAX_LINE_BYTES));
-        assert_eq!(lines.push(b"\n"), vec!["x".repeat(10)]);
+    #[tokio::test]
+    async fn output_without_newlines_is_cut_between_characters() {
+        let text = "\u{20ac}".repeat(MAX_LINE_BYTES / 2);
+        let lines = pumped(text.as_bytes()).await;
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l.len() <= MAX_LINE_BYTES));
+        assert!(lines.concat() == text, "the pieces do not join to the text");
     }
 
     #[test]

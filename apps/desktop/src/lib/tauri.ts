@@ -687,6 +687,8 @@ export type HelmReleaseInfo = {
   chart: string | null;
   app_version: string | null;
   updated: string | null;
+  /** The release's data is over the size limit: its chart was not read. */
+  too_large: boolean;
 };
 
 export type PodMetricsInfo = {
@@ -793,6 +795,10 @@ export type LogLine = {
   time: string | null;
   level: LogLevel;
   message: string;
+  /** Which part of a line over 256 KiB this is, from 1; absent on a whole line. */
+  part?: number;
+  /** The line goes on in the next part. */
+  continues?: boolean;
   /** Frontend-only: source container, tagged by ContainerStream. Absent on aggregated-view lines. */
   container?: string;
   /** Frontend-only: the stored Elasticsearch `_source` (history lines, #501); JSON/ECS modes render it. */

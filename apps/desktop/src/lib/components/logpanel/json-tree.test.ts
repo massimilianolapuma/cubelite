@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import "@testing-library/jest-dom/vitest";
-import { render, screen, fireEvent } from "@testing-library/svelte";
+import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/svelte";
+import { toEcs } from "#lib/log-ecs.ts";
+import EcsFieldTable from "./EcsFieldTable.svelte";
 import JsonTree from "./JsonTree.svelte";
 
 const obj = {
@@ -110,5 +112,59 @@ describe("big integers (#455)", () => {
     expect(cell).toHaveAttribute("data-json", "number");
     await fireEvent.click(screen.getByRole("button", { name: "Copy JSON" }));
     expect(writeText).toHaveBeenLastCalledWith('{\n  "id": 12345678901234567890,\n  "n": 1\n}');
+  });
+});
+
+describe("an expanded line of thousands of fields", () => {
+  const many = Object.fromEntries(Array.from({ length: 1200 }, (_, i) => [`f${String(i).padStart(4, "0")}`, `v${i}`]));
+
+  it("the tree shows 500, and 500 more each time it is asked", async () => {
+    render(JsonTree, { props: { value: many, raw: "{}" } });
+    expect(screen.getAllByText(/^"v\d+"$/)).toHaveLength(500);
+    await fireEvent.click(screen.getByRole("button", { name: "Show more (700 left)" }));
+    expect(screen.getAllByText(/^"v\d+"$/)).toHaveLength(1000);
+    await fireEvent.click(screen.getByRole("button", { name: "Show more (200 left)" }));
+    expect(screen.getAllByText(/^"v\d+"$/)).toHaveLength(1200);
+    expect(screen.queryByRole("button", { name: /Show more/ })).toBeNull();
+  });
+
+  it("the field table does the same", async () => {
+    const doc = toEcs({ pod: "p", namespace: "n", time: null, level: "info", message: JSON.stringify(many) });
+    const { container } = render(EcsFieldTable, { props: { doc, raw: "{}" } });
+    const rows = () => container.querySelectorAll("tr[data-field]").length;
+    expect(rows()).toBe(500);
+    await fireEvent.click(screen.getByRole("button", { name: `Show more (${doc.fields.length - 500} left)` }));
+    expect(rows()).toBe(1000);
+  });
+
+  it("the focus goes to the first new row, not lost with the button", async () => {
+    render(JsonTree, { props: { value: many, raw: "{}" } });
+    for (const key of ["f0500", "f1000"]) {
+      const more = screen.getByRole("button", { name: /^Show more/ });
+      more.focus();
+      await fireEvent.click(more);
+      await waitFor(() => expect(document.activeElement).toHaveTextContent(key));
+      expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    }
+    cleanup();
+    const doc = toEcs({ pod: "p", namespace: "n", time: null, level: "info", message: JSON.stringify(many) });
+    const { container } = render(EcsFieldTable, { props: { doc, raw: "{}" } });
+    await fireEvent.click(screen.getByRole("button", { name: /^Show more/ }));
+    await waitFor(() => expect(document.activeElement).toBe(container.querySelectorAll("tr[data-field]")[500]));
+  });
+
+  it("the children start closed when together they hold over 500 fields", async () => {
+    const children = (count: number, each: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`c${i}`, Array.from({ length: each }, (_, n) => n)]));
+    const { container } = render(JsonTree, { props: { value: children(501, 100), raw: "{}" } });
+    expect(screen.queryAllByRole("button", { expanded: true })).toHaveLength(0);
+    expect(container.querySelectorAll("*").length).toBeLessThan(5000);
+    // One opens on its own.
+    await fireEvent.click(screen.getByRole("button", { name: "Toggle c7" }));
+    expect(screen.getAllByRole("button", { expanded: true })).toHaveLength(1);
+    cleanup();
+    // Up to 500 they are open, as in any ordinary line.
+    render(JsonTree, { props: { value: children(5, 100), raw: "{}" } });
+    expect(screen.getAllByRole("button", { expanded: true })).toHaveLength(5);
   });
 });

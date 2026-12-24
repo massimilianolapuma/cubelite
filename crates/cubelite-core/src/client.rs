@@ -21,7 +21,7 @@ use tokio::sync::OnceCell;
 use crate::{
     cluster_identity::{Cluster, Reached},
     error::{api_error, KubeconfigError},
-    helm::{latest_releases, parse_release_secret, HelmReleaseInfo},
+    helm::{latest_releases, HelmReleaseInfo},
     kubeconfig::split_kubeconfig_spec,
     metrics::{
         parse_cpu_millis, parse_memory_bytes, pod_metrics_from_item, NodeCapacityInfo,
@@ -379,13 +379,9 @@ impl KubeClient {
         };
         let params = ListParams::default().labels("owner=helm");
         let list = api.list(&params).await.map_err(api_error)?;
-        let releases = list
-            .items
-            .iter()
-            .filter(|s| s.type_.as_deref() == Some("helm.sh/release.v1"))
-            .filter_map(parse_release_secret)
-            .collect();
-        Ok(latest_releases(releases))
+        Ok(latest_releases(list.items.iter().filter(|s| {
+            s.type_.as_deref() == Some("helm.sh/release.v1")
+        })))
     }
 
     /// Fetch pod CPU/memory usage from metrics-server.

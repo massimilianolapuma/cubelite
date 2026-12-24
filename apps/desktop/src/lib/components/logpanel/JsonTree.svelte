@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
-  import { jsonText, prettyJson, type JsonValue, type JsonObject } from "#lib/log-json.ts";
+  import { FIELDS_SHOWN, jsonText, prettyJson, type JsonValue, type JsonObject } from "#lib/log-json.ts";
   import JsonTree from "./JsonTree.svelte";
   import { INLINE_ACTION as COPY } from "#lib/ui-classes.ts";
 
@@ -13,9 +14,10 @@
 
   let { value, raw, depth = 0 }: Props = $props();
 
-  // Children at depth >= 2 start collapsed; a key in `flipped` inverts that default.
+  // Children at depth >= 2 start collapsed, and so do those that together hold
+  // too much for one click: 500 objects of 500 fields. A key in `flipped`
+  // inverts that default.
   const flipped = new SvelteSet<string>();
-  const defaultOpen = $derived(depth + 1 < 2);
 
   function isComposite(v: JsonValue): v is JsonObject | JsonValue[] {
     return typeof v === "object" && v !== null;
@@ -28,6 +30,25 @@
         ? Object.entries(value)
         : [],
   );
+
+  const defaultOpen = $derived(
+    depth + 1 < 2 &&
+      entries.reduce((held, [, child]) => held + (isComposite(child) ? Object.keys(child).length : 0), 0) <= FIELDS_SHOWN,
+  );
+
+  // A line can have tens of thousands of fields, each a few elements.
+  let shown = $state(FIELDS_SHOWN);
+
+  // The button goes away or moves down, and the focus with it: the first new row takes it.
+  let rowsEl = $state<HTMLElement>();
+  async function showMore() {
+    const first = shown;
+    shown += FIELDS_SHOWN;
+    await tick();
+    const row = rowsEl?.children[first];
+    if (row instanceof HTMLElement) row.focus();
+  }
+  const isFirstNew = (i: number) => i > 0 && i % FIELDS_SHOWN === 0;
 
   function isOpen(key: string): boolean {
     return defaultOpen !== flipped.has(key);
@@ -96,34 +117,46 @@
   {#if !isComposite(value)}
     <span class="break-words {SCALAR_TONE[scalarType(value)]}" data-json={scalarType(value)}>{jsonText(value)}</span>
   {:else}
-    {#each entries as [key, child] (key)}
-      <!-- Relative indent: nested trees sit inside the parent row, so 12px per level compounds to depth * 12. -->
-      <div style="padding-left: {depth > 0 ? 12 : 0}px">
-        {#if isComposite(child) && Object.keys(child).length === 0}
-          {@render label(key)}
-          <span class="text-text-muted" data-json="empty">{Array.isArray(child) ? "[]" : "{}"}</span>
-        {:else if isComposite(child)}
-          {@const open = isOpen(key)}
-          <button
-            type="button"
-            class="focus-ring-inset inline-flex items-center rounded-xs text-text-muted"
-            aria-expanded={open}
-            aria-label="Toggle {key}"
-            onclick={() => toggle(key)}
-          >
-            <ChevronRight size={10} class={open ? "rotate-90" : ""} />
-          </button>
-          {@render label(key)}
-          {#if open}
-            <JsonTree value={child} {raw} depth={depth + 1} />
+    <div bind:this={rowsEl}>
+      {#each entries.slice(0, shown) as [key, child], i (key)}
+        <!-- Relative indent: nested trees sit inside the parent row, so 12px per level compounds to depth * 12. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (only -1: the focus is sent here by "Show more") -->
+        <div
+          style="padding-left: {depth > 0 ? 12 : 0}px"
+          tabindex={isFirstNew(i) ? -1 : undefined}
+          class={isFirstNew(i) ? "focus-ring-inset rounded-xs" : undefined}
+        >
+          {#if isComposite(child) && Object.keys(child).length === 0}
+            {@render label(key)}
+            <span class="text-text-muted" data-json="empty">{Array.isArray(child) ? "[]" : "{}"}</span>
+          {:else if isComposite(child)}
+            {@const open = isOpen(key)}
+            <button
+              type="button"
+              class="focus-ring-inset inline-flex items-center rounded-xs text-text-muted"
+              aria-expanded={open}
+              aria-label="Toggle {key}"
+              onclick={() => toggle(key)}
+            >
+              <ChevronRight size={10} class={open ? "rotate-90" : ""} />
+            </button>
+            {@render label(key)}
+            {#if open}
+              <JsonTree value={child} {raw} depth={depth + 1} />
+            {:else}
+              <span class="text-text-muted">{placeholder(child)}</span>
+            {/if}
           {:else}
-            <span class="text-text-muted">{placeholder(child)}</span>
+            {@render label(key)}
+            <span class="break-words {SCALAR_TONE[scalarType(child)]}" data-json={scalarType(child)}>{jsonText(child)}</span>
           {/if}
-        {:else}
-          {@render label(key)}
-          <span class="break-words {SCALAR_TONE[scalarType(child)]}" data-json={scalarType(child)}>{jsonText(child)}</span>
-        {/if}
-      </div>
-    {/each}
+        </div>
+      {/each}
+    </div>
+    {#if entries.length > shown}
+      <button type="button" class={COPY} onclick={showMore}
+        >Show more ({(entries.length - shown).toLocaleString("en-US")} left)</button
+      >
+    {/if}
   {/if}
 </div>

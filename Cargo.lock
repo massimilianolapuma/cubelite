@@ -892,6 +892,7 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "libc",
+ "memchr",
  "proc-macro2",
  "proptest",
  "regex",

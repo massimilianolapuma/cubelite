@@ -47,6 +47,7 @@ pub mod helm;
 pub mod integration;
 pub mod kubeconfig;
 pub mod limits;
+mod lines;
 pub mod logs;
 pub mod metrics;
 mod names;
