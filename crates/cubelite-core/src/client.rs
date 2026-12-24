@@ -16,8 +16,10 @@ use kube::{
 };
 use std::path::PathBuf;
 use std::time::Duration;
+use tokio::sync::OnceCell;
 
 use crate::{
+    cluster_identity::{Cluster, Reached},
     error::{api_error, KubeconfigError},
     helm::{latest_releases, parse_release_secret, HelmReleaseInfo},
     kubeconfig::split_kubeconfig_spec,
@@ -44,6 +46,10 @@ use crate::{
 /// to obtain the underlying [`Client`] for use with [`crate::ResourceWatcher`].
 pub struct KubeClient {
     inner: Client,
+    /// What the kubeconfig says of the way to the cluster.
+    reached: Reached,
+    /// The cluster, once asked.
+    cluster: OnceCell<Cluster>,
 }
 
 impl KubeClient {
@@ -55,10 +61,45 @@ impl KubeClient {
         self.inner.clone()
     }
 
+    /// The cluster this client talks to, as found at the first call: that
+    /// one sends a request, and what it found is kept, a failure too.
+    pub async fn cluster(&self) -> &Cluster {
+        self.cluster.get_or_init(|| self.ask_cluster()).await
+    }
+
+    /// The cluster this client talks to now: always sends the request. A
+    /// long-lived client finds out this way that another cluster took the
+    /// address ([`Reached::can_change_hands`]).
+    pub async fn ask_cluster(&self) -> Cluster {
+        self.reached.identity().clone().ask(self.client()).await
+    }
+
+    /// What the kubeconfig said of the way to the cluster when this client
+    /// was made.
+    pub fn reached(&self) -> &Reached {
+        &self.reached
+    }
+
+    fn from_config(config: Config) -> Result<Self, KubeconfigError> {
+        let reached = Reached::of(&config);
+        let inner = Client::try_from(config).map_err(|e| KubeconfigError::ClientError {
+            reason: e.to_string(),
+        })?;
+        Ok(Self {
+            inner,
+            reached,
+            cluster: OnceCell::new(),
+        })
+    }
+
     /// Wrap an existing [`Client`] (a mock apiserver in tests).
     #[cfg(test)]
     pub(crate) fn from_client(client: Client) -> Self {
-        Self { inner: client }
+        Self {
+            inner: client,
+            reached: Reached::mock("https://mock", true),
+            cluster: OnceCell::new(),
+        }
     }
 
     /// Build a [`KubeClient`] from `kubeconfig`: a single file path or a
@@ -97,36 +138,14 @@ impl KubeClient {
         context: Option<&str>,
         timeouts_secs: Option<(u64, u64)>,
     ) -> Result<Self, KubeconfigError> {
-        let paths = split_kubeconfig_spec(kubeconfig);
-        let target = context.map(str::to_string);
-        let kubeconfig =
-            tokio::task::spawn_blocking(move || merged_kubeconfig(&paths, target.as_deref()))
-                .await
-                .map_err(|e| KubeconfigError::ClientError {
-                    reason: e.to_string(),
-                })??;
-
-        let options = KubeConfigOptions {
-            context: context.map(str::to_string),
-            ..Default::default()
-        };
-
-        let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
-            .await
-            .map_err(|e| KubeconfigError::MergeError {
-                reason: e.to_string(),
-            })?;
+        let mut config = load_config(kubeconfig, context).await?;
 
         if let Some((connect, read)) = timeouts_secs {
             config.connect_timeout = Some(Duration::from_secs(connect));
             config.read_timeout = Some(Duration::from_secs(read));
         }
 
-        let inner = Client::try_from(config).map_err(|e| KubeconfigError::ClientError {
-            reason: e.to_string(),
-        })?;
-
-        Ok(Self { inner })
+        Self::from_config(config)
     }
 
     /// Kubernetes server version (`gitVersion` from `/version`).
@@ -771,6 +790,32 @@ impl KubeClient {
             })?;
         Ok(())
     }
+}
+
+/// The configuration `context` resolves to, as [`KubeClient::new`] says.
+pub(crate) async fn load_config(
+    kubeconfig: &str,
+    context: Option<&str>,
+) -> Result<Config, KubeconfigError> {
+    let paths = split_kubeconfig_spec(kubeconfig);
+    let target = context.map(str::to_string);
+    let kubeconfig =
+        tokio::task::spawn_blocking(move || merged_kubeconfig(&paths, target.as_deref()))
+            .await
+            .map_err(|e| KubeconfigError::ClientError {
+                reason: e.to_string(),
+            })??;
+
+    let options = KubeConfigOptions {
+        context: context.map(str::to_string),
+        ..Default::default()
+    };
+
+    Config::from_custom_kubeconfig(kubeconfig, &options)
+        .await
+        .map_err(|e| KubeconfigError::MergeError {
+            reason: e.to_string(),
+        })
 }
 
 /// Fetch one namespaced object and serialize it as cleaned YAML.

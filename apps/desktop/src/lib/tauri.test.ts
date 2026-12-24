@@ -582,8 +582,9 @@ describe("Elasticsearch bindings (#500)", () => {
       cursor,
     });
     mockedInvoke.mockResolvedValueOnce(undefined);
-    await elasticSaveAuth("prod", endpoint, { method: "api-key", key: "k" });
+    await elasticSaveAuth("/k", "prod", endpoint, { method: "api-key", key: "k" });
     expect(mockedInvoke).toHaveBeenCalledWith("elastic_save_auth", {
+      kubeconfigPath: "/k",
       context: "prod",
       endpoint,
       auth: { method: "api-key", key: "k" },

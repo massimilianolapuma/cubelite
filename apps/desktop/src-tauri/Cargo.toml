@@ -40,6 +40,10 @@ tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
 tempfile = "3"
+# An API server with a certificate made for the test, to go through the
+# verification of a cluster (no key is kept in the repository).
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 # The mock runtime, to drive the write guard through a real invoke (#662).
 # A feature of the same crate: no new dependency, test builds only.
 tauri = { version = "2", features = ["test"] }
