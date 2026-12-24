@@ -58,8 +58,12 @@
 		const cluster = app.activeCluster;
 		const key = app.namespaceKey;
 		const namespaces = untrack(() => app.namespaces);
+		let current = true;
 		void untrack(async () => {
 			for (const kind of ['statefulsets', 'jobs'] as const) {
+				// Only the last request of any kind is kept: one more from here would
+				// take the place of the one asked for what is shown now (#798).
+				if (!current) return;
 				if (resources.loadedKinds[kind] !== key) await resources.loadKind(kind);
 			}
 		});
@@ -71,8 +75,8 @@
 			daemonsets = [];
 			daemonsetsMissing = [];
 		}
-		if (!cluster) return;
-		let current = true;
+		const stop = () => (current = false);
+		if (!cluster) return stop;
 		listDaemonSets(app.kubeconfigPath, namespaces, cluster).then(
 			(list) => {
 				if (!current) return;
@@ -81,7 +85,7 @@
 			},
 			() => {} // RBAC or an old cluster: no DaemonSets to pick.
 		);
-		return () => (current = false);
+		return stop;
 	});
 	// The namespaces of a set whose pods or DaemonSets are not here (#704). The
 	// pods' words cover both; one namespace, or all, has the pods' own state.
