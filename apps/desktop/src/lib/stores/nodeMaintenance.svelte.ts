@@ -84,7 +84,7 @@ class NodeMaintenanceStore {
     const sending: Write = { schedulable, written: false };
     this.#set(k, sending);
     try {
-      await setNodeSchedulable(on.kubeconfig, name, schedulable, on.cluster);
+      await setNodeSchedulable(on.kubeconfig, name, schedulable, on.cluster, on.expected);
     } catch (e) {
       toasts.push(schedulableFailure(name, schedulable, elsewhere(on), e), "err");
       this.#end(k, sending);

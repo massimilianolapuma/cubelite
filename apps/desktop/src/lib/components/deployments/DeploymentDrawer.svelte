@@ -219,7 +219,7 @@
 			{:else}
 				<div class="flex flex-col gap-0.5">
 					{#each childPods as pod (pod.name)}
-						{@const glyph = podGlyph(pod)}
+						{const glyph = $derived(podGlyph(pod))}
 						<button
 							type="button"
 							class="focus-ring-inset {PANEL_CARD} flex w-full items-center gap-2 px-3 py-2 text-left hover:brightness-110"

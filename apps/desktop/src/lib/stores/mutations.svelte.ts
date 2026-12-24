@@ -133,7 +133,7 @@ class MutationsStore {
     const k = refKey(on, namespace, name);
     this.pendingPodDeletes = { ...this.pendingPodDeletes, [k]: true };
     try {
-      await deletePodCmd(on.kubeconfig, namespace, name, on.cluster);
+      await deletePodCmd(on.kubeconfig, namespace, name, on.cluster, on.expected);
       toasts.push(`Pod ${name} deleted${elsewhere(on)}`, "ok");
       if (onScreen(on)) void resources.load();
       return true;
@@ -157,7 +157,7 @@ class MutationsStore {
     const k = refKey(on, namespace, name);
     this.pendingRestarts = { ...this.pendingRestarts, [k]: true };
     try {
-      await restartDeploymentCmd(on.kubeconfig, namespace, name, on.cluster);
+      await restartDeploymentCmd(on.kubeconfig, namespace, name, on.cluster, on.expected);
       toasts.push(`Rollout restart of ${name} triggered${elsewhere(on)}`, "ok");
       if (onScreen(on)) void resources.load();
       return true;
@@ -188,7 +188,7 @@ class MutationsStore {
     const k = refKey(on, namespace, name);
     this.pendingScales = { ...this.pendingScales, [k]: replicas };
     try {
-      await scaleDeploymentCmd(on.kubeconfig, namespace, name, replicas, on.cluster);
+      await scaleDeploymentCmd(on.kubeconfig, namespace, name, replicas, on.cluster, on.expected);
       toasts.push(`${name} scaled to ${replicas}${elsewhere(on)}`, "ok");
       if (onScreen(on)) await resources.load();
       return true;

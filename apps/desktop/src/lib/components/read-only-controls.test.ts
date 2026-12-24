@@ -226,7 +226,7 @@ describe("PodDrawer", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Adjust on deployment api" }));
     expect(open).toHaveBeenCalledOnce();
     await fireEvent.click(within(footer()).getByRole("button", { name: "Restart" }));
-    expect(tauri.deletePod).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api-0", "prod");
+    expect(tauri.deletePod).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api-0", "prod", null);
     await fireEvent.click(within(footer()).getByRole("button", { name: "Delete" }));
     expect(onDelete).toHaveBeenCalledOnce();
     // Last: the shell is a modal over the rest.
@@ -284,7 +284,7 @@ describe("DeploymentDrawer", () => {
     expect(open).toHaveBeenCalledOnce();
     await fireEvent.click(screen.getByRole("button", { name: "Scale up" }));
     await vi.advanceTimersByTimeAsync(SCALE_DEBOUNCE_MS);
-    expect(tauri.scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod");
+    expect(tauri.scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod", null);
     open.mockRestore();
   });
 });
@@ -325,7 +325,7 @@ describe("NodeDrawer (#664 §4)", () => {
     const control = screen.getByRole("button", { name: "Cordon" });
     expectOpen(control);
     await fireEvent.click(control);
-    expect(tauri.setNodeSchedulable).toHaveBeenCalledWith("/home/u/.kube/config", "aks-pool1-1", false, "prod");
+    expect(tauri.setNodeSchedulable).toHaveBeenCalledWith("/home/u/.kube/config", "aks-pool1-1", false, "prod", null);
   });
 });
 

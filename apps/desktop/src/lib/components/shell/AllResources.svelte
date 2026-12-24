@@ -42,8 +42,8 @@
 		{#if section.id === 'observe'}
 			<CustomResources onkeydown={(e) => onKeydown(e, 'custom')} />
 		{/if}
-		{@const open = sidebar.openSection === section.id}
-		{@const alert = !open && podsNeedAttention && section.items.some((i) => i.view === 'pods')}
+		{const open = $derived(sidebar.openSection === section.id)}
+		{const alert = $derived(!open && podsNeedAttention && section.items.some((i) => i.view === 'pods'))}
 		<button
 			type="button"
 			data-section-toggle

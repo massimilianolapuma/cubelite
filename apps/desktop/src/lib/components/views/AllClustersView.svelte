@@ -122,10 +122,10 @@
 
 		<div class="grid grid-cols-[repeat(auto-fill,minmax(330px,1fr))] gap-3">
 			{#each clusters.contexts as ctx, i (ctx.name)}
-				{@const snap = snapshots[i]}
-				{@const badge = badgeFor(snap.state)}
-				{@const checked = health.watches(ctx)}
-				{@const identity = clusters.identityFor(ctx.name)}
+				{const snap = $derived(snapshots[i])}
+				{const badge = $derived(badgeFor(snap.state))}
+				{const checked = $derived(health.watches(ctx))}
+				{const identity = $derived(clusters.identityFor(ctx.name))}
 				<!-- Each card carries its own cluster's tint (Tonal §4.1), whatever the window shows. -->
 				<button
 					type="button"
@@ -152,7 +152,7 @@
 
 					<dl class="grid grid-cols-4 gap-2">
 						{#each [['Nodes', snap.nodes], ['Pods', snap.pods], ['Version', snap.version], ['Attention', snap.warnings]] as const as [label, value] (label)}
-							{@const flagged = label === 'Attention' && typeof value === 'number' && value > 0}
+							{const flagged = $derived(label === 'Attention' && typeof value === 'number' && value > 0)}
 							<div class="min-w-0">
 								<dt class="type-label mb-0.5 text-text-muted">{label}</dt>
 								<!-- Pods needing attention above zero: bold with the triangle, not a colour. -->
@@ -198,7 +198,7 @@
 					{/if}
 
 					{#if snap.state === 'unreachable'}
-						{@const h = health.for(ctx.name)}
+						{const h = $derived(health.for(ctx.name))}
 						<!-- The badge carries the failure; this line says since when and why. -->
 						<p class="type-body-sm text-text-muted [overflow-wrap:anywhere]" data-testid="unreachable-detail">
 							{h.lastSeen ? `Last seen ${formatAge(h.lastSeen)} ago · ` : ''}{(ctx.name ===

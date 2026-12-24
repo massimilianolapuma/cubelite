@@ -23,6 +23,15 @@ describe("ReadOnlyNotice (#662, spec §5.4)", () => {
     expect(notice.querySelector(".whitespace-nowrap")).toHaveTextContent("read-only");
   });
 
+  it("says why when nobody made it so: its cluster is another one than before (#809)", () => {
+    setAccess("lab", "read_only");
+    clusterSettings.byName.lab.read_only_kept = true;
+    render(ReadOnlyNotice, { props: { name: "lab" } });
+    expect(screen.getByTestId("read-only-notice")).toHaveTextContent(
+      "lab is read-only. Its cluster changed, and the one before was protected.",
+    );
+  });
+
   it("shows nothing on a writable cluster, nor one writable for a while", () => {
     setAccess("minikube", "writable");
     setAccess("aks-test", "timed", 5);

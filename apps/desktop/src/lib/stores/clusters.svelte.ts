@@ -12,6 +12,7 @@ import {
   unwatchKubeconfig,
   watchKubeconfig,
   type ContextInfo,
+  type ExpectedCluster,
   type KubeconfigLoadError,
   type KubeconfigLoadErrorKind,
   type KubeconfigSources,
@@ -23,13 +24,14 @@ import { isRefusal } from "#lib/overview-summary.ts";
 import { app, type ClusterSession } from "./app.svelte";
 import { clusterSettings } from "./cluster-settings.svelte";
 import { integrations } from "./integrations.svelte";
+import { drains } from "./drains.svelte";
 import { dynamic } from "./dynamic.svelte";
 import { logPanel } from "./logPanel.svelte";
 import { mutations } from "./mutations.svelte";
 import { namespaceAccess } from "./namespace-access.svelte";
 import { openedContexts, sameContext } from "./opened-contexts.svelte";
 import { portforward } from "./portforward.svelte";
-import { resources } from "./resources.svelte";
+import { LOAD_STALL_MS, resources } from "./resources.svelte";
 import { settings } from "./settings.svelte";
 import { toasts } from "./toasts.svelte";
 
@@ -62,6 +64,13 @@ const MOVED = { keepView: true, memoryFollows: false };
 /** The unreachable screen's reason after a Cancel with no cluster to go back to (#693). */
 const CONNECTION_CANCELLED = "Connection cancelled";
 
+/** What the load of a connect says of the cluster; `reason` when it did not answer. */
+type Answer = { ok: true } | { ok: false; reason: string | null };
+
+/** The unreachable screen's reason when a connect stopped waiting (#796). */
+const NO_ANSWER_REASON = `No answer after ${LOAD_STALL_MS / 1000} seconds. If a sign-in is open, finish it: the cluster connects by itself.`;
+const NO_ANSWER: Answer = { ok: false, reason: NO_ANSWER_REASON };
+
 /**
  * How long a context write waits for the one sent before it. Writes keep the
  * order they were sent in, but one that never answers must not hold every
@@ -92,10 +101,51 @@ interface SwitchOrigin {
   /** Its connection state and reason, shown again at once on a return (#712). */
   state: ConnectionState;
   reason: string | null;
+  /** Its timed refresh was on: the switch stops it, the return starts it again (#796). */
+  autoRefresh: boolean;
 }
 
+/** One read of the kubeconfig. */
+interface KubeconfigRead {
+  found: KubeconfigSources;
+  contexts: ContextInfo[];
+}
+
+/** An action the backend refused, as its context means another cluster by now. */
+interface Refused {
+  context: string;
+  /** The refusal's words, which the action's own toast ends with. */
+  message: string;
+}
+
+/** What a refused action made the app read. */
+interface CaughtUp {
+  at: number;
+  read: string;
+  /** The load it started, if it did. */
+  loaded: Promise<void> | null;
+}
+
+/**
+ * How late the watch can tell of an edit that a refused action has found: it
+ * waits half a second for the writer, and longer while it goes on.
+ */
+const WATCH_LATE_MS = 5_000;
+
+/** Two reads are alike when this is: all but which context is current, which the app writes too. */
+const meaningOf = ({ found, contexts }: KubeconfigRead): string =>
+  JSON.stringify([found.spec, contexts.map((c) => ({ ...c, is_active: null }))]);
+
 class ClustersStore {
-  contexts = $state<ContextInfo[]>([]);
+  #contexts = $state<ContextInfo[]>([]);
+  get contexts(): ContextInfo[] {
+    return this.#contexts;
+  }
+  /** What each context means changes in the same step: it goes with every action from now on. */
+  set contexts(contexts: ContextInfo[]) {
+    this.#contexts = contexts;
+    app.contextsRead(contexts);
+  }
   /** The kubeconfig has been read once, whether it worked or not. */
   loaded = $state(false);
   error = $state<string | null>(null);
@@ -137,6 +187,16 @@ class ClustersStore {
   #known: ReadonlyMap<string, ContextInfo> = new Map();
   /** The last context write sent, settled or not: each write waits for the one before. */
   #contextWrites: Promise<unknown> = Promise.resolve();
+  /** The last time a load ended "unreachable" (`#answered`), another promise each time. */
+  #recovery: Promise<void> | null = null;
+
+  constructor() {
+    resources.onAnswer = () => this.#answered();
+    resources.onNoAnswer = () => {
+      // The wait had ended before the load did: what it says now is the cause.
+      if (this.unreachableReason === NO_ANSWER_REASON && app.connecting === null) this.unreachableReason = resources.error;
+    };
+  }
 
   /**
    * Write `name` as the kubeconfig's current-context once the write sent
@@ -195,6 +255,7 @@ class ClustersStore {
           context: this.#contextOf(app.activeCluster),
           state: this.connectionState,
           reason: this.unreachableReason,
+          autoRefresh: resources.autoRefresh,
         };
     this.#origin = origin;
     let landed = false;
@@ -202,6 +263,9 @@ class ClustersStore {
     // A scale still held in the debounce was made on the cluster being left:
     // drop it at the click, before any await lets its timer fire (#682).
     mutations.cancelDrafts();
+    resources.dropUntoldFallback();
+    // The refresh of the cluster left: it would overtake the target's first load.
+    resources.stopAutoRefresh();
     try {
       await resources.stopWatching();
       if (epoch !== this.#switchEpoch) return;
@@ -243,22 +307,15 @@ class ClustersStore {
       if (epoch !== this.#switchEpoch) return;
       // A probe refused with a 403 was answered: the lists say what is allowed (#764).
       if (health && !health.reachable && !isRefusal(health.error ?? "")) {
-        this.connectionState = "unreachable";
-        this.unreachableReason = health.error;
+        this.#unreachable(health.error);
         return;
       }
 
-      const ok = await resources.load();
-      if (epoch !== this.#switchEpoch) return;
-      this.connectionState = ok ? "connected" : "unreachable";
-      this.unreachableReason = ok ? null : resources.error;
-      if (ok) {
-        await resources.startWatching();
-        if (epoch !== this.#switchEpoch) return;
-        resources.applyRefreshInterval();
-        // Once per connect, in the background (#527).
-        void integrations.detect(name);
-      }
+      const answer = await this.#load(epoch);
+      if (answer === null) return;
+      if (!answer.ok) return this.#unreachable(answer.reason);
+      // Integrations are looked for once per connect, in the background (#527).
+      await this.#connected(epoch);
     } finally {
       if (epoch === this.#switchEpoch) {
         app.connecting = null;
@@ -283,11 +340,16 @@ class ClustersStore {
    * The path and the contexts it holds are taken over together: with the new
    * path alone, an action would go to whatever server it gives the active
    * context, under the old one's rows. Reads that overlap keep the newest.
+   *
+   * `refused`: the action just refused, because the file already said another
+   * cluster for its context. What was open for it goes with the old data, so
+   * the message says that nothing was done: in the action's own toast when it
+   * has one.
    */
-  async reloadKubeconfig(reason: "startup" | "preferences" | "file-change"): Promise<boolean> {
+  async reloadKubeconfig(reason: "startup" | "preferences" | "file-change", refused?: Refused): Promise<boolean> {
     const customPaths = settings.kubeconfigPaths.value;
     const seq = ++this.#reloadSeq;
-    let read: { found: KubeconfigSources; contexts: ContextInfo[] };
+    let read: KubeconfigRead;
     try {
       const found = await kubeconfigSources(customPaths);
       read = { found, contexts: await this.#contextsOf(found) };
@@ -319,20 +381,29 @@ class ClustersStore {
     this.#reloaded = seq;
     const before = this.contexts;
     const moved = this.#takeOver(read.found, read.contexts);
+    // The watch tells of the edit a refused action has already brought here.
+    const told = refused === undefined && reason === "file-change" ? this.#tellsAgain(read) : null;
     const reopening = this.#leaveMoved(moved, before);
+    if (refused !== undefined) {
+      this.#caughtUp = { at: Date.now(), read: meaningOf(read), loaded: reopening?.done ?? null };
+    }
+    // After a reload of the window: the drains the backend still runs (#664 §5.4),
+    // each compared with what its context means now.
+    if (this.contexts.length > 0) void drains.reattach();
 
     // The labels of the contexts now loaded (#662); a vanished one drops out.
     await clusterSettings.load(this.contexts.map((c) => c.name));
     // A file change keeps the list, so its watch stays as it is.
     if (reason !== "file-change") await this.#restartKubeconfigWatch();
     if (reopening !== null && "why" in reopening) {
-      toasts.push(reopening.why, "warn");
+      this.#tellReload(reopening.why, reopening.why, refused);
     } else if (reopening?.told) {
-      toasts.push(
-        `${reopening.name} changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped`,
-        "warn",
-      );
-    } else if (reason === "file-change") {
+      const what = "its data was loaded again, its port forwards and logs were stopped";
+      const after = `I${what.slice(1)}`;
+      this.#tellReload(`${reopening.name} changed in the kubeconfig: ${what}`, after, refused);
+    } else if (refused !== undefined && this.#contextOf(refused.context) === null) {
+      this.#tellReload(`${refused.context} is no longer in the kubeconfig`, null, refused);
+    } else if (reason === "file-change" && told === null && refused === undefined) {
       toasts.push("Kubeconfig updated", "ok");
     }
     if (reason === "startup") return true; // +page.svelte picks the initial cluster
@@ -357,11 +428,76 @@ class ClustersStore {
         // from All Clusters.
         this.#close();
       }
-    } else if (activeSurvives && reason === "file-change" && app.connecting === null) {
+    } else if (activeSurvives && reason === "file-change") {
+      if (told !== null) {
+        // What the edit brought is loaded, or still being loaded. The credentials
+        // may have been written just after the server, which no read here shows:
+        // only a cluster that answered everything had them.
+        await told.loaded;
+        if (seq !== this.#reloaded || this.#allAnswered()) return true;
+      }
       // A switch in flight will load the resources itself.
-      await this.retry();
+      if (app.connecting === null) await this.retry();
     }
     return true;
+  }
+
+  #catchingUp = false;
+  /** What a refused action made the app read, and when, until the watch tells of the same edit. */
+  #caughtUp: CaughtUp | null = null;
+
+  /**
+   * What a refused action has just brought, when `read` is the same: once, and
+   * only for as long as the watch can be late.
+   */
+  #tellsAgain(read: KubeconfigRead): CaughtUp | null {
+    const last = this.#caughtUp;
+    this.#caughtUp = null;
+    return last !== null && Date.now() - last.at < WATCH_LATE_MS && last.read === meaningOf(read) ? last : null;
+  }
+
+  /** The active cluster is connected and none of its lists failed. */
+  #allAnswered(): boolean {
+    const lists = ["pods", "deployments", "events"] as const;
+    return (
+      this.connectionState === "connected" &&
+      lists.every((list) => resources.listError(list) === null && resources.listMissing(list).length === 0) &&
+      resources.extraError === null &&
+      Object.keys(dynamic.errors).length === 0
+    );
+  }
+
+  /**
+   * Say what a reload did. After a refused action its own toast, when it is
+   * still there, goes on with `after` (null: it has said everything); an action
+   * that told its refusal somewhere else gets one that says so.
+   */
+  #tellReload(what: string, after: string | null, refused: Refused | undefined): void {
+    if (refused === undefined) {
+      toasts.push(what, "warn");
+      return;
+    }
+    const own = toasts.items.findLast((t) => t.message.endsWith(refused.message));
+    if (own === undefined) toasts.push(`Your last action was not done. ${what}`, "warn");
+    else if (after !== null) toasts.replace(own.id, `${own.message} ${after}`, own.tone);
+  }
+
+  /**
+   * The backend refused an action on `context`, taken when it meant
+   * `expected`: the kubeconfig says another cluster, and the watch has not told
+   * yet. Read it now, unless a reload has taken it over since. `message` is the
+   * refusal's.
+   */
+  async refusedOn(context: string, expected: ExpectedCluster | null, message: string): Promise<void> {
+    const now = this.#contextOf(context);
+    if (this.#catchingUp || now === null || expected === null) return;
+    if (!sameContext({ name: context, ...expected }, now)) return;
+    this.#catchingUp = true;
+    try {
+      await this.reloadKubeconfig("file-change", { context, message });
+    } finally {
+      this.#catchingUp = false;
+    }
   }
 
   /**
@@ -448,13 +584,17 @@ class ClustersStore {
     const origin = this.#origin;
     if (origin !== null && origin.cluster !== null && moved.includes(origin.cluster)) origin.moved = true;
     const activeMoved = active !== null && moved.includes(active);
+    // Asked for the server its context had: also when that is not the active one.
+    const unlocking = clusterSettings.pendingUnlock;
+    if (unlocking && moved.includes(unlocking.name)) clusterSettings.cancelPendingUnlock();
     if (activeMoved) {
       mutations.cancelDrafts();
       void resources.stopWatching();
+      // The new server was never connected (#796).
+      resources.stopAutoRefresh();
       resources.clear();
       this.connectionState = "unknown";
       this.unreachableReason = null;
-      if (clusterSettings.pendingUnlock?.name === active) clusterSettings.cancelPendingUnlock();
     }
     if (connecting !== null) {
       // The switch goes on, from the start if its target is another server.
@@ -676,18 +816,17 @@ class ClustersStore {
           })
         : Promise.resolve();
     // As retry() does, without waiting for the context write.
-    const ok = await resources.load();
-    if (epoch === this.#switchEpoch && app.activeCluster === from) {
-      this.connectionState = ok ? "connected" : "unreachable";
-      this.unreachableReason = ok ? null : resources.error;
-      if (ok) {
-        await resources.startWatching();
-        if (epoch === this.#switchEpoch) {
-          resources.applyRefreshInterval();
-          // What was found on its old server was forgotten.
-          if (origin.moved) void integrations.detect(from);
-        }
-      }
+    const recovery = this.#recovery;
+    // What the switch stopped. Not for another server: it was never connected.
+    if (origin.autoRefresh && !origin.moved) resources.startAutoRefresh();
+    const answer = await this.#load(epoch);
+    if (this.#recovery !== recovery) {
+      // Its state was "unreachable", and this load's answer has ended it.
+      await this.#recovery;
+    } else if (answer !== null && app.activeCluster === from) {
+      // What was found on its old server was forgotten.
+      if (answer.ok) await this.#connected(epoch, origin.moved);
+      else this.#unreachable(answer.reason);
     }
     await written;
   }
@@ -713,6 +852,8 @@ class ClustersStore {
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === stay }));
     }
     resources.stopAutoRefresh();
+    // The lists the switch asked for would end the state below when they arrive (#796).
+    resources.clear();
     this.connectionState = "unreachable";
     this.unreachableReason = CONNECTION_CANCELLED;
     await resources.stopWatching();
@@ -735,16 +876,68 @@ class ClustersStore {
     // Fresh discovery first: the loads below wait for it.
     if (app.activeCluster) void dynamic.discover(app.activeCluster, true);
     const epoch = this.#switchEpoch;
-    const ok = await resources.load();
+    const recovery = this.#recovery;
+    const answer = await this.#load(epoch);
     // A switch started meanwhile: the state and the watches are its own.
-    if (epoch !== this.#switchEpoch) return;
-    this.connectionState = ok ? "connected" : "unreachable";
-    this.unreachableReason = ok ? null : resources.error;
-    if (ok) {
-      await resources.startWatching();
-      resources.applyRefreshInterval();
-      if (app.activeCluster) void integrations.detect(app.activeCluster);
+    if (answer === null) return;
+    // This load, or another one meanwhile, has ended "unreachable" already.
+    if (this.#recovery !== recovery) return void (await this.#recovery);
+    if (answer.ok) return this.#connected(epoch);
+    this.#unreachable(answer.reason);
+  }
+
+  /** The active cluster did not answer. The timed refresh goes on if it was on, and is not started here (#796). */
+  #unreachable(reason: string | null): void {
+    this.connectionState = "unreachable";
+    this.unreachableReason = reason;
+  }
+
+  /**
+   * Load the lists and say whether the cluster answered. A load that was
+   * overtaken does not know: the one that overtook it says so, and with none
+   * (other namespaces are shown, and nobody asked for them) another is made.
+   * All of it takes LOAD_STALL_MS at most, however many loads that is: a request
+   * may never end. An answer that comes later still counts (`#answered`).
+   * Null once `epoch` is over: what is on screen is somebody else's then.
+   */
+  async #load(epoch: number): Promise<Answer | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<"expired">((resolve) => (timer = setTimeout(() => resolve("expired"), LOAD_STALL_MS)));
+    try {
+      let load = resources.load();
+      for (;;) {
+        const answered = await Promise.race([load, expired]);
+        if (epoch !== this.#switchEpoch) return null;
+        if (answered === "expired") return NO_ANSWER;
+        if (answered !== null) return answered ? { ok: true } : { ok: false, reason: resources.error };
+        const later = resources.latestLoad;
+        load = later !== null && later !== load ? later : resources.load();
+      }
+    } finally {
+      clearTimeout(timer);
     }
+  }
+
+  /**
+   * A load of the cluster on screen was answered (#796). Shown as unreachable,
+   * it no longer is, whoever asked: a namespace choice, the timed refresh, a
+   * Retry. While a switch runs the state is the switch's to say.
+   */
+  #answered(): void {
+    if (this.connectionState !== "unreachable" || app.connecting !== null || app.activeCluster === null) return;
+    // Its kinds, if it never told them; a Retry has asked already.
+    void dynamic.discover(app.activeCluster);
+    this.#recovery = this.#connected(this.#switchEpoch);
+  }
+
+  /** The active cluster answered: connected, watched and refreshed; `detect`: its integrations are looked for. */
+  async #connected(epoch: number, detect = true): Promise<void> {
+    this.connectionState = "connected";
+    this.unreachableReason = null;
+    await resources.startWatching();
+    if (epoch !== this.#switchEpoch) return;
+    resources.startAutoRefresh();
+    if (detect && app.activeCluster) void integrations.detect(app.activeCluster);
   }
 }
 

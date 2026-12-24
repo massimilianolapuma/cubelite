@@ -140,8 +140,8 @@
 	{/snippet}
 
 	{#snippet cells(dep)}
-		{@const status = deploymentStatus(dep)}
-		{@const restarting = mutations.isRestarting(dep.namespace, dep.name)}
+		{const status = $derived(deploymentStatus(dep))}
+		{const restarting = $derived(mutations.isRestarting(dep.namespace, dep.name))}
 		<span class="type-data-sm text-text-muted">{dep.ready_replicas}/{dep.replicas}</span>
 		<!-- A rollout says how far it is in the badge ("Updating 1/2"); the whole
 		     sentence is the tooltip (#660). -->

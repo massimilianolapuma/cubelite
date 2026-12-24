@@ -76,10 +76,10 @@
 		class="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
 	>
 		{#each clusters.contexts as ctx (ctx.name)}
-			{@const isActive = ctx.name === app.activeCluster}
-			{@const state = isActive ? clusters.connectionState : health.for(ctx.name).state}
-			{@const access = clusterSettings.accessOf(ctx.name)}
-			{@const checked = health.watches(ctx)}
+			{const isActive = $derived(ctx.name === app.activeCluster)}
+			{const state = $derived(isActive ? clusters.connectionState : health.for(ctx.name).state)}
+			{const access = $derived(clusterSettings.accessOf(ctx.name))}
+			{const checked = $derived(health.watches(ctx))}
 			<li class="shrink-0">
 				<!-- The name is the context, its health and its access: initials alone are
 				     ambiguous and the glyphs are decorative. -->

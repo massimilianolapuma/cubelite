@@ -58,11 +58,18 @@ import {
   copySecretValue,
   exportSecretEnv,
   clusterSettings,
+  elasticUseEckCredentials,
   setClusterEnvironment,
   setEnvironmentVariants,
   makeClusterWritable,
   makeClusterReadOnly,
   setClusterAccessPreferences,
+  applyResourceYaml,
+  deletePod,
+  restartDeployment,
+  scaleDeployment,
+  setAnotherServerHandler,
+  startExec,
 } from "#lib/tauri.ts";
 import type {
   EsEndpoint,
@@ -88,6 +95,9 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 // kubeconfigSources
 // ---------------------------------------------------------------------------
+
+/** What the context of these calls means (#808). */
+const EXPECTED = { cluster_server: "https://prod:443", source: "/k", cluster_source: "/k", user_source: "/k" };
 
 describe("kubeconfigSources", () => {
   it("invokes kubeconfig_sources and returns the spec and file list", async () => {
@@ -497,17 +507,20 @@ describe("kubeconfig wrapper arguments", () => {
 });
 
 describe("cluster settings bindings (#662)", () => {
-  it("clusterSettings passes the context names", async () => {
+  it("clusterSettings passes each context with its server", async () => {
     mockedInvoke.mockResolvedValueOnce({ contexts: [], variants: {}, recovered: false });
-    await clusterSettings(["a", "b"]);
-    expect(mockedInvoke).toHaveBeenCalledWith("cluster_settings", { contexts: ["a", "b"] });
+    await clusterSettings([{ name: "a", server: "https://a", ca: "c" }, { name: "b", server: null, ca: null }]);
+    expect(mockedInvoke).toHaveBeenCalledWith("cluster_settings", {
+      contexts: [{ name: "a", server: "https://a", ca: "c" }, { name: "b", server: null, ca: null }],
+    });
   });
 
   it("setClusterEnvironment passes the context and the setting as the backend reads it", async () => {
     mockedInvoke.mockResolvedValueOnce({ contexts: [], variants: {}, recovered: false });
-    await setClusterEnvironment("a", { source: "manual", value: "test" });
+    await setClusterEnvironment("a", { server: "https://a", ca: null }, { source: "manual", value: "test" });
     expect(mockedInvoke).toHaveBeenCalledWith("set_cluster_environment", {
       context: "a",
+      server: "https://a", ca: null,
       setting: { source: "manual", value: "test" },
     });
   });
@@ -521,16 +534,16 @@ describe("cluster settings bindings (#662)", () => {
 
   it("makeClusterWritable passes the context and the duration as the backend reads it", async () => {
     mockedInvoke.mockResolvedValueOnce({}).mockResolvedValueOnce({});
-    await makeClusterWritable("a", 15);
-    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", duration: 15 });
-    await makeClusterWritable("a", "always");
-    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", duration: "always" });
+    await makeClusterWritable("a", { server: "https://a", ca: null }, 15);
+    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", server: "https://a", ca: null, duration: 15 });
+    await makeClusterWritable("a", { server: "https://a", ca: null }, "always");
+    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", server: "https://a", ca: null, duration: "always" });
   });
 
   it("makeClusterReadOnly passes the context", async () => {
     mockedInvoke.mockResolvedValueOnce({ contexts: [], variants: {}, recovered: false });
-    await makeClusterReadOnly("a");
-    expect(mockedInvoke).toHaveBeenCalledWith("make_cluster_read_only", { context: "a" });
+    await makeClusterReadOnly("a", { server: "https://a", ca: null });
+    expect(mockedInvoke).toHaveBeenCalledWith("make_cluster_read_only", { context: "a", server: "https://a", ca: null });
   });
 
   it("setClusterAccessPreferences sends only what is set, in the names Tauri maps to snake case", async () => {
@@ -708,7 +721,7 @@ describe("resource limits commands", () => {
 
   it("applyResources passes the proposal, what the editor saw, dryRun and the context", async () => {
     mockedInvoke.mockResolvedValueOnce(evaluation);
-    const result = await applyResources("/k", "default", "api", proposal, seen, true, "prod");
+    const result = await applyResources("/k", "default", "api", proposal, seen, true, "prod", EXPECTED);
     expect(mockedInvoke).toHaveBeenCalledWith("apply_resources", {
       kubeconfigPath: "/k",
       namespace: "default",
@@ -717,13 +730,14 @@ describe("resource limits commands", () => {
       seen,
       dryRun: true,
       context: "prod",
+      expected: EXPECTED,
     });
     expect(result).toEqual(evaluation);
   });
 
-  it("applyResources sends a real apply with dryRun false and a null context", async () => {
+  it("applyResources sends a real apply with dryRun false, and says so when what the context means is not known", async () => {
     mockedInvoke.mockResolvedValueOnce(evaluation);
-    await applyResources("/k", "default", "api", { kind: "restore", containers: [] }, seen, false);
+    await applyResources("/k", "default", "api", { kind: "restore", containers: [] }, seen, false, "prod", null);
     expect(mockedInvoke).toHaveBeenCalledWith("apply_resources", {
       kubeconfigPath: "/k",
       namespace: "default",
@@ -731,33 +745,27 @@ describe("resource limits commands", () => {
       proposal: { kind: "restore", containers: [] },
       seen,
       dryRun: false,
-      context: null,
+      context: "prod",
+      expected: null,
     });
   });
 
   it("applyResources rejects with the message the command gives", async () => {
     mockedInvoke.mockRejectedValueOnce("You are not allowed to change this deployment.");
-    await expect(applyResources("/k", "default", "api", proposal, seen, true)).rejects.toBe(
+    await expect(applyResources("/k", "default", "api", proposal, seen, true, "prod", EXPECTED)).rejects.toBe(
       "You are not allowed to change this deployment.",
     );
   });
 
   it("clearResourcesOverride invokes clear_resources_override", async () => {
     mockedInvoke.mockResolvedValueOnce(undefined);
-    await clearResourcesOverride("/k", "default", "api", "prod");
+    await clearResourcesOverride("/k", "default", "api", "prod", EXPECTED);
     expect(mockedInvoke).toHaveBeenCalledWith("clear_resources_override", {
       kubeconfigPath: "/k",
       namespace: "default",
       name: "api",
       context: "prod",
-    });
-    mockedInvoke.mockResolvedValueOnce(undefined);
-    await clearResourcesOverride("/k", "default", "api");
-    expect(mockedInvoke).toHaveBeenLastCalledWith("clear_resources_override", {
-      kubeconfigPath: "/k",
-      namespace: "default",
-      name: "api",
-      context: null,
+      expected: EXPECTED,
     });
   });
 });
@@ -769,13 +777,14 @@ describe("resource limits commands", () => {
 describe("revealSecretValue", () => {
   it("asks the backend for one key of one Secret", async () => {
     mockedInvoke.mockResolvedValueOnce({ value: "v", resource_version: "41" });
-    const answer = await revealSecretValue("/k", "shop", "api", "DB_PASSWORD", "prod");
+    const answer = await revealSecretValue("/k", "shop", "api", "DB_PASSWORD", "prod", EXPECTED);
     expect(mockedInvoke).toHaveBeenCalledWith("reveal_secret_value", {
       kubeconfigPath: "/k",
       namespace: "shop",
       name: "api",
       key: "DB_PASSWORD",
       context: "prod",
+      expected: EXPECTED,
     });
     expect(answer).toEqual({ value: "v", resource_version: "41" });
   });
@@ -784,7 +793,7 @@ describe("revealSecretValue", () => {
 describe("copySecretValue (#661)", () => {
   it("asks the backend to copy one key with the clearing time, and gets the format only", async () => {
     mockedInvoke.mockResolvedValueOnce("text");
-    const format = await copySecretValue("/k", "shop", "api", "DB_PASSWORD", 30, "prod");
+    const format = await copySecretValue("/k", "shop", "api", "DB_PASSWORD", 30, "prod", EXPECTED);
     expect(mockedInvoke).toHaveBeenCalledWith("copy_secret_value", {
       kubeconfigPath: "/k",
       namespace: "shop",
@@ -792,20 +801,22 @@ describe("copySecretValue (#661)", () => {
       key: "DB_PASSWORD",
       clearAfterSecs: 30,
       context: "prod",
+      expected: EXPECTED,
     });
     expect(format).toBe("text");
   });
 
   it("sends no time for Never", async () => {
     mockedInvoke.mockResolvedValueOnce("base64");
-    await copySecretValue("/k", "shop", "api", "ca.crt", 0);
+    await copySecretValue("/k", "shop", "api", "ca.crt", 0, "prod", EXPECTED);
     expect(mockedInvoke).toHaveBeenCalledWith("copy_secret_value", {
       kubeconfigPath: "/k",
       namespace: "shop",
       name: "api",
       key: "ca.crt",
       clearAfterSecs: null,
-      context: null,
+      context: "prod",
+      expected: EXPECTED,
     });
   });
 });
@@ -814,12 +825,13 @@ describe("exportSecretEnv (#661)", () => {
   it("names the Secret and no path: the backend asks for one", async () => {
     const answer = { saved: true, path: "/home/u/api.env", written: ["K"], left_out: [] };
     mockedInvoke.mockResolvedValueOnce(answer);
-    expect(await exportSecretEnv("/k", "shop", "api", "prod")).toEqual(answer);
+    expect(await exportSecretEnv("/k", "shop", "api", "prod", EXPECTED)).toEqual(answer);
     expect(mockedInvoke).toHaveBeenCalledWith("export_secret_env", {
       kubeconfigPath: "/k",
       namespace: "shop",
       name: "api",
       context: "prod",
+      expected: EXPECTED,
     });
   });
 });
@@ -875,7 +887,7 @@ describe("rollout history", () => {
   it("rollbackDeployment sends the revision, the generation the review was built on and the dry run", async () => {
     const outcome = { revision: 5, new_revision: 8, dry_run: true };
     mockedInvoke.mockResolvedValueOnce(outcome);
-    const result = await rollbackDeployment("/k", "default", "api", 5, 3, true, "prod");
+    const result = await rollbackDeployment("/k", "default", "api", 5, 3, true, "prod", EXPECTED);
     expect(mockedInvoke).toHaveBeenCalledWith("rollback_deployment", {
       kubeconfigPath: "/k",
       namespace: "default",
@@ -884,6 +896,7 @@ describe("rollout history", () => {
       generation: 3,
       dryRun: true,
       context: "prod",
+      expected: EXPECTED,
     });
     expect(result).toEqual(outcome);
   });
@@ -913,12 +926,13 @@ describe("rollout history", () => {
 describe("node maintenance (#664)", () => {
   it("setNodeSchedulable sends the node, the state to write and the context", async () => {
     mockedInvoke.mockResolvedValueOnce(null);
-    await setNodeSchedulable("/k", "aks-pool1-1", false, "prod-aks");
+    await setNodeSchedulable("/k", "aks-pool1-1", false, "prod-aks", EXPECTED);
     expect(mockedInvoke).toHaveBeenCalledWith("set_node_schedulable", {
       kubeconfigPath: "/k",
       name: "aks-pool1-1",
       schedulable: false,
       context: "prod-aks",
+      expected: EXPECTED,
     });
   });
 
@@ -944,13 +958,14 @@ describe("node maintenance (#664)", () => {
   it("startDrain sends its id, the reviewed pods with their UIDs and the context: the cordon is the backend's call", async () => {
     mockedInvoke.mockResolvedValueOnce("d1");
     const pods = [{ namespace: "default", name: "api", uid: "u1" }];
-    await expect(startDrain("/k", "d1", "aks-pool1-1", pods, "prod-aks")).resolves.toBe("d1");
+    await expect(startDrain("/k", "d1", "aks-pool1-1", pods, "prod-aks", EXPECTED)).resolves.toBe("d1");
     expect(mockedInvoke).toHaveBeenCalledWith("start_drain", {
       kubeconfigPath: "/k",
       drainId: "d1",
       name: "aks-pool1-1",
       pods,
       context: "prod-aks",
+      expected: EXPECTED,
     });
   });
 
@@ -964,5 +979,41 @@ describe("node maintenance (#664)", () => {
     mockedInvoke.mockResolvedValueOnce(null);
     await stopDrain("d1");
     expect(mockedInvoke).toHaveBeenCalledWith("stop_drain", { drainId: "d1" });
+  });
+});
+
+describe("a command bound to the server the user saw (#808)", () => {
+  const commands: [string, () => Promise<unknown>][] = [
+    ["reveal_secret_value", () => revealSecretValue("/k", "d", "s", "K", "prod", EXPECTED)],
+    ["copy_secret_value", () => copySecretValue("/k", "d", "s", "K", 30, "prod", EXPECTED)],
+    ["export_secret_env", () => exportSecretEnv("/k", "d", "s", "prod", EXPECTED)],
+    ["elastic_use_eck_credentials", () => elasticUseEckCredentials("/k", "prod", EXPECTED, {} as never)],
+    ["start_exec", () => startExec("/k", "id", "d", "p", "prod", EXPECTED)],
+    ["apply_resource_yaml", () => applyResourceYaml("/k", "pod", "d", "p", "kind: Pod", "prod", EXPECTED)],
+    ["apply_resources", () => applyResources("/k", "d", "api", { kind: "restore", containers: [] }, {} as never, true, "prod", EXPECTED)],
+    ["clear_resources_override", () => clearResourcesOverride("/k", "d", "api", "prod", EXPECTED)],
+    ["rollback_deployment", () => rollbackDeployment("/k", "d", "api", 1, 2, true, "prod", EXPECTED)],
+    ["set_node_schedulable", () => setNodeSchedulable("/k", "n", true, "prod", EXPECTED)],
+    ["start_drain", () => startDrain("/k", "id", "n", [], "prod", EXPECTED)],
+    ["delete_pod", () => deletePod("/k", "d", "p", "prod", EXPECTED)],
+    ["restart_deployment", () => restartDeployment("/k", "d", "api", "prod", EXPECTED)],
+    ["scale_deployment", () => scaleDeployment("/k", "d", "api", 3, "prod", EXPECTED)],
+  ];
+  const refusal = { kind: "another_server", message: "prod now means another server in the kubeconfig. Nothing was done." };
+
+  it.each(commands)("%s sends it, and a refusal is told once and still rejects", async (command, call) => {
+    const told = vi.fn();
+    setAnotherServerHandler(told);
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await call();
+    expect(mockedInvoke).toHaveBeenLastCalledWith(command, expect.objectContaining({ context: "prod", expected: EXPECTED }));
+    expect(told).not.toHaveBeenCalled();
+    mockedInvoke.mockRejectedValueOnce(refusal);
+    await expect(call()).rejects.toBe(refusal);
+    expect(told).toHaveBeenCalledExactlyOnceWith("prod", EXPECTED, refusal.message);
+    mockedInvoke.mockRejectedValueOnce({ kind: "read_only", context: "prod", message: "prod is read-only." });
+    await expect(call()).rejects.toMatchObject({ kind: "read_only" });
+    expect(told).toHaveBeenCalledOnce();
+    setAnotherServerHandler(null);
   });
 });

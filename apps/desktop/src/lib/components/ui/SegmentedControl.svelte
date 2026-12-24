@@ -92,7 +92,7 @@
 	bind:this={group}
 >
 	{#each segments as segment, index (segment.value)}
-		{@const active = value === segment.value}
+		{const active = $derived(value === segment.value)}
 		<button
 			type="button"
 			role="radio"

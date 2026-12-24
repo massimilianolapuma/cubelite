@@ -12,6 +12,9 @@ use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
+use kube::config::Kubeconfig;
+
+use crate::cluster_identity::Connection;
 use crate::error::KubeconfigError;
 use crate::types::{
     ContextDetails, ContextInfo, KubeConfigFile, KubeconfigSource, NamedCluster, NamedContext,
@@ -62,6 +65,39 @@ struct LoadedFile {
     path: PathBuf,
     clusters: Vec<NamedCluster>,
     users: Vec<String>,
+    /// As the client reads it, for what the context list says of a connection.
+    /// Empty when the client cannot read it: it makes no connection then.
+    whole: Option<Kubeconfig>,
+}
+
+/// The kubeconfig document `content` of a file in `dir` as the client has it,
+/// the paths that say something of a connection made absolute as it does.
+fn whole_file(content: &str, dir: &Path) -> Option<Kubeconfig> {
+    let mut whole = Kubeconfig::from_yaml(content).ok()?;
+    let absolute = |path: &mut Option<String>| {
+        if let Some(path) = path.as_mut().filter(|path| Path::new(path).is_relative()) {
+            *path = dir.join(&*path).display().to_string();
+        }
+    };
+    for cluster in whole.clusters.iter_mut().filter_map(|c| c.cluster.as_mut()) {
+        absolute(&mut cluster.certificate_authority);
+    }
+    for user in whole
+        .auth_infos
+        .iter_mut()
+        .filter_map(|u| u.auth_info.as_mut())
+    {
+        let exec = user.exec.as_mut().map(|exec| &mut exec.command);
+        // A bare name is looked up in the PATH.
+        let is_path = |c: &&mut Option<String>| {
+            c.as_ref()
+                .is_some_and(|c| c.contains(std::path::MAIN_SEPARATOR))
+        };
+        if let Some(command) = exec.filter(is_path) {
+            absolute(command);
+        }
+    }
+    Some(whole)
 }
 
 /// The one of `files` whose definition of a cluster or user a context of
@@ -261,6 +297,7 @@ impl KubeConfig {
                 path: path.clone(),
                 clusters: raw.clusters.clone(),
                 users: raw.users.iter().map(|u| u.name.clone()).collect(),
+                whole: whole_file(&content, dir),
             });
 
             // The first non-empty current-context wins; kubectl treats
@@ -485,6 +522,23 @@ impl KubeConfig {
             .and_then(|f| f.clusters.iter().find(|c| c.name == cluster_name))
             .and_then(|c| c.cluster.as_ref())
             .map(|cl| cl.server.clone());
+        let cluster = cluster_file.and_then(|f| {
+            let clusters = &f.whole.as_ref()?.clusters;
+            clusters
+                .iter()
+                .find(|c| c.name == cluster_name)?
+                .cluster
+                .as_ref()
+        });
+        let user = user_file.and_then(|f| {
+            let users = &f.whole.as_ref()?.auth_infos;
+            users
+                .iter()
+                .find(|u| u.name == user_name)?
+                .auth_info
+                .as_ref()
+        });
+        let connection = Connection::of(cluster, user);
         let shown = |path: &Path| path.display().to_string();
 
         ContextInfo {
@@ -495,6 +549,8 @@ impl KubeConfig {
             source: source.map(|p| shown(p)),
             cluster_source: cluster_file.map(|f| shown(&f.path)),
             user_source: user_file.map(|f| shown(&f.path)),
+            cluster_ca: connection.ca,
+            connection_mark: connection.mark,
         }
     }
 }
@@ -606,7 +662,11 @@ pub fn discover_kubeconfig_files(dir: &Path, excluding: &Path) -> Vec<PathBuf> {
                 .is_some_and(|name| !name.starts_with('.'))
         })
         // `metadata` follows symlinks, so a symlink to a directory is skipped too.
-        .filter(|path| std::fs::metadata(path).map(|m| m.is_file()).unwrap_or(false))
+        .filter(|path| {
+            std::fs::metadata(path)
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+        })
         .filter(|path| is_kubeconfig_file(path))
         .collect();
     found.sort();

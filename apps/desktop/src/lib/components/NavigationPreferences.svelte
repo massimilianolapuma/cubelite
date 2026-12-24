@@ -80,9 +80,9 @@
 				</div>
 				<ul aria-label="{section.label} types">
 					{#each section.items as item, i (item.view)}
-						{@const hidden = navigation.isHidden(item.view)}
-						{@const pinned = item.view === PINNED_VIEW}
-						{@const firstMovable = section.items[0]?.view === PINNED_VIEW ? 1 : 0}
+						{const hidden = $derived(navigation.isHidden(item.view))}
+						{const pinned = $derived(item.view === PINNED_VIEW)}
+						{const firstMovable = $derived(section.items[0]?.view === PINNED_VIEW ? 1 : 0)}
 						<li class="flex items-center gap-1 pl-4" data-view={item.view}>
 							<span class="type-body-sm flex-1 {hidden ? 'text-text-subtle' : 'text-text'}">
 								{item.label}

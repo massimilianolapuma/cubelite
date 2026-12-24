@@ -34,7 +34,7 @@ describe("opened contexts", () => {
     opened.seed([PROD, LAB]);
     opened.record(LAB);
     opened.record(LAB);
-    expect(stored()).toEqual([{ name: "lab", server: "https://lab:6443", source: "/k/lab.yaml", clusterSource: "/k/lab.yaml", userSource: "/k/lab.yaml" }]);
+    expect(stored()).toEqual([{ name: "lab", server: "https://lab:6443", ca: null, source: "/k/lab.yaml", clusterSource: "/k/lab.yaml", userSource: "/k/lab.yaml" }]);
     const again = await start({ [KEY]: stored() });
     again.opened.seed([PROD, LAB]);
     expect([again.opened.has(PROD), again.opened.has(LAB)]).toEqual([false, true]);
@@ -47,6 +47,20 @@ describe("opened contexts", () => {
     expect(opened.has(moved)).toBe(false);
     opened.record(moved);
     expect([opened.has(LAB), opened.has(moved)]).toEqual([true, true]);
+  });
+
+  it("the same server with another CA is another cluster, and what else the connection has is not kept", async () => {
+    const { opened, settings } = await start({ "cubelite.lastSeen": { lab: "2026-12-01T00:00:00Z" } });
+    const { sameContext } = await import("./opened-contexts.svelte");
+    const [one, two] = ["one", "two"].map((cluster_ca) => ({ ...LAB, cluster_ca, connection_mark: "opaque" }));
+    opened.record(one);
+    expect([opened.has(one), opened.has(two), opened.has(LAB)]).toEqual([true, false, false]);
+    expect(stored()[0].ca).toBe("one");
+    expect(JSON.stringify(stored())).not.toContain("opaque");
+    const later = { ...one, connection_mark: "of the next start" };
+    expect([opened.has(later), sameContext(one, later), sameContext(one, { ...one })]).toEqual([true, false, true]);
+    opened.record(two);
+    expect(settings.lastSeen.value).toEqual({});
   });
 
   it("the same name and server from another file is another context: its credentials are that file's", async () => {
@@ -90,7 +104,7 @@ describe("opened contexts", () => {
       const { opened } = await start(lastSeen);
       opened.seed([PROD, LAB]);
       expect([opened.has(PROD), opened.has(LAB)]).toEqual([true, false]);
-      expect(stored()).toEqual([{ name: "prod", server: "https://prod:6443", source: "/k/config", clusterSource: "/k/config", userSource: "/k/config" }]);
+      expect(stored()).toEqual([{ name: "prod", server: "https://prod:6443", ca: null, source: "/k/config", clusterSource: "/k/config", userSource: "/k/config" }]);
     });
 
     it("waits for a kubeconfig with contexts, and happens once", async () => {
@@ -110,7 +124,7 @@ describe("opened contexts", () => {
   });
 
   it("what cannot be read of the saved list is left out, the rest kept", async () => {
-    const { opened } = await start({ [KEY]: [{ name: "prod", server: "https://prod:6443", source: "/k/config", clusterSource: "/k/config", userSource: "/k/config" }, { name: "lab", server: "https://lab:6443" }, 3, null] });
+    const { opened } = await start({ [KEY]: [{ name: "prod", server: "https://prod:6443", ca: null, source: "/k/config", clusterSource: "/k/config", userSource: "/k/config" }, { name: "lab", server: "https://lab:6443" }, 3, null] });
     opened.seed([PROD, LAB]);
     expect([opened.has(PROD), opened.has(LAB)]).toEqual([true, false]);
   });

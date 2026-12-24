@@ -54,7 +54,7 @@ import { isKindView } from "#lib/resource-kinds.ts";
 import { ask, chunks, kept, NOTHING_HELD, settle, type HeldFor, type ListFailure, type ScopedAnswer } from "#lib/scoped-list.ts";
 import { needsAttention } from "#lib/status.ts";
 import { app } from "./app.svelte";
-import { clusterRef, onScreen } from "./cluster-ref";
+import { clusterRef, onScreen, type ClusterRef } from "./cluster-ref";
 import { dynamic } from "./dynamic.svelte";
 import { namespaceAccess } from "./namespace-access.svelte";
 import { namespaceMemory } from "./namespace-memory.svelte";
@@ -69,11 +69,14 @@ const RELOAD_DEBOUNCE_MS = 300;
  */
 const RELOAD_MAX_WAIT_MS = 1000;
 /**
- * A watch reload running longer than this is taken for stalled, and the next
- * one due runs without waiting for it: the normal client waits minutes on a
- * request that hangs, and the lists would stay as they are all that time.
+ * A load running longer than this is taken for stalled: the next timed refresh
+ * or watch reload runs without waiting for it, and a connect stops waiting. The
+ * normal client never gives up on a request that hangs. A little over its
+ * connect timeout (30 s), so that a cluster that is down says so itself, and
+ * one that is only slow is not asked again and again before it answers: each
+ * list runs the context's exec plugin (#796).
  */
-const RELOAD_STALL_MS = 10_000;
+export const LOAD_STALL_MS = 35_000;
 
 /** Resource kinds loaded on demand when their view is opened. */
 export type ExtraKind =
@@ -215,6 +218,19 @@ class ResourcesStore {
   /** Pods per namespace from the last all-namespaces load (drives the ns menu); 0 for those listed then without pods. */
   #allNsPodCounts = $state.raw<Record<string, number> | null>(null);
 
+  /**
+   * Told of each load the cluster on screen answered, for what is shown. Set by
+   * `clusters`, which imports this store: a load ends "unreachable" (#796).
+   */
+  onAnswer: (() => void) | null = null;
+  /** Told of each such load the cluster did not answer; `error` says why. */
+  onNoAnswer: (() => void) | null = null;
+
+  /** The load started last, done or not: what an overtaken one is to wait for. Null once cleared. */
+  latestLoad: Promise<boolean | null> | null = null;
+  /** When `latestLoad` started, while it runs; null once it is done. */
+  #loadRunningSince: number | null = null;
+
   #loadSeq = 0;
   #extraSeq = 0;
   #overviewSeq = 0;
@@ -226,6 +242,8 @@ class ResourcesStore {
   #watching = false;
   /** The toasts that say why other namespaces are shown than were asked for. */
   #namespaceToasts: number[] = [];
+  /** The fallback no load has succeeded for yet, so not said nor remembered (#804). */
+  #untoldFallback: { on: ClusterRef; namespace: string } | null = null;
   #reloadTimer: ReturnType<typeof setTimeout> | null = null;
   /** Ends the wait the first event of a burst started, however many follow. */
   #reloadDeadline: ReturnType<typeof setTimeout> | null = null;
@@ -236,11 +254,13 @@ class ResourcesStore {
    */
   #reloadRunning: number | null = null;
   #reloadTokens = 0;
-  /** Ends the hold of the running reload once RELOAD_STALL_MS has passed. */
+  /** Ends the hold of the running reload once LOAD_STALL_MS has passed. */
   #reloadStall: ReturnType<typeof setTimeout> | null = null;
   /** A reload fell due while one was running: it runs once that one lets go. */
   #reloadQueued = false;
   #refreshTimer: ReturnType<typeof setInterval> | null = null;
+  /** The active cluster has been connected, so the timed refresh runs, if Preferences has it on. */
+  autoRefresh = false;
 
   get runningPods(): number {
     return this.pods.filter((p) => p.phase === "Running").length;
@@ -260,9 +280,22 @@ class ResourcesStore {
    * Load pods + namespaces + deployments for the active cluster and
    * namespaces. Late resolutions from older ones are dropped.
    * Returns true when the cluster answered (drives connected/unreachable); a
-   * refusal (403) is an answer (#764), told by the list it refused.
+   * refusal (403) is an answer (#764), told by the list it refused. Null when
+   * it was overtaken, by a later load or a change of what is shown: that says
+   * nothing of the cluster (#796).
    */
-  async load(): Promise<boolean> {
+  load(): Promise<boolean | null> {
+    const load = this.#loadMain();
+    this.latestLoad = load;
+    this.#loadRunningSince = Date.now();
+    const done = () => {
+      if (this.latestLoad === load) this.#loadRunningSince = null;
+    };
+    void load.then(done, done);
+    return load;
+  }
+
+  async #loadMain(): Promise<boolean | null> {
     const seq = ++this.#loadSeq;
     const kc = app.kubeconfigPath;
     const cluster = app.activeCluster;
@@ -285,7 +318,7 @@ class ResourcesStore {
       // A switch changes the active cluster before it loads its lists: an
       // answer of the old cluster must not land under the new one's name. Nor
       // one of other namespaces: it would fill what counts the rows.
-      if (!current()) return true;
+      if (!current()) return null;
       const now = {
         pods: kept(this.pods, this.#held.pods, selected, pods),
         deployments: kept(this.deployments, this.#held.deployments, selected, deployments),
@@ -311,7 +344,10 @@ class ResourcesStore {
       // namespace that answered or refused is the cluster answering.
       const nsLost = nsRefused ? null : nsError;
       this.error = pods.failure !== null && !pods.answered ? pods.failure.message : nsLost;
-      if (this.error !== null) return false;
+      if (this.error !== null) {
+        this.onNoAnswer?.();
+        return false;
+      }
       // The cluster's first answer settles where it opens (#764).
       const opening = app.openingNamespace;
       app.openingNamespace = null;
@@ -321,7 +357,10 @@ class ResourcesStore {
       }
       const gone = this.#goneSinceRestore(cluster, nsRefused);
       if (gone.length > 0) return await this.#leaveOut(cluster, gone);
-      this.#settleRestore(cluster);
+      const fallback = this.#answeredFallback();
+      this.#settleRestore(cluster, fallback !== null);
+      if (fallback !== null) this.#tellFallback(cluster, fallback);
+      this.onAnswer?.();
       void this.#loadMetrics(kc, selected, cluster, current);
       // Keep the currently open extra view in sync with refresh/watch cycles.
       if (isExtraKind(app.view)) void this.loadKind(app.view);
@@ -335,22 +374,35 @@ class ResourcesStore {
 
   /**
    * The cluster refused the pods of all namespaces at connect and the user has
-   * chosen none: show the context's namespace instead, and say so (#764).
+   * chosen none: show the context's namespace instead (#764), and say so with
+   * the first load that succeeds for it (#804).
    */
-  async #fallBack(cluster: string, namespace: string): Promise<boolean> {
-    const on = clusterRef(cluster);
+  #fallBack(cluster: string, namespace: string): Promise<boolean | null> {
     app.namespaces = [namespace];
     app.fellBackTo = namespace;
-    const answered = await this.#reselected();
-    // Not once the user has chosen, or left (a cancelled switch included).
-    if (answered && app.fellBackTo === namespace && onScreen(on)) {
-      this.#tell(fallbackText(cluster, namespace, this.listRefused("pods")));
-      // Remembered as a choice is: the next time the cluster opens on it. Not one
-      // the cluster does not have: that would be left out then, each time.
-      const missing = this.namespaces.length > 0 && !this.namespaces.some((ns) => ns.name === namespace);
-      if (!missing && app.memoryFollows) namespaceMemory.store(cluster, [namespace]);
-    }
-    return answered;
+    this.#untoldFallback = { on: clusterRef(cluster), namespace };
+    return this.#reselected();
+  }
+
+  /** The fallback the load that has just succeeded is the first one for; null when it is not. */
+  #answeredFallback(): string | null {
+    const untold = this.#untoldFallback;
+    this.#untoldFallback = null;
+    // Not once the user has chosen, or left.
+    return untold !== null && app.fellBackTo === untold.namespace && onScreen(untold.on) ? untold.namespace : null;
+  }
+
+  #tellFallback(cluster: string, namespace: string): void {
+    this.#tell(fallbackText(cluster, namespace, this.listRefused("pods")));
+    // Remembered as a choice is: the next time the cluster opens on it. Not one
+    // the cluster does not have: that would be left out then, each time.
+    const missing = this.namespaces.length > 0 && !this.namespaces.some((ns) => ns.name === namespace);
+    if (!missing && app.memoryFollows) namespaceMemory.store(cluster, [namespace]);
+  }
+
+  /** The user leaves the cluster: a fallback not said yet is not said any more, also if the switch is cancelled. */
+  dropUntoldFallback(): void {
+    this.#untoldFallback = null;
   }
 
   /**
@@ -376,7 +428,7 @@ class ResourcesStore {
    * left the cluster opens as one with nothing remembered: on all namespaces,
    * with the fallback if it refuses them, unless that one is gone too.
    */
-  #leaveOut(cluster: string, gone: readonly string[]): Promise<boolean> {
+  #leaveOut(cluster: string, gone: readonly string[]): Promise<boolean | null> {
     const opening = app.unsettledRestore?.openingNamespace ?? null;
     app.namespaces = (app.namespaces ?? []).filter((name) => !gone.includes(name));
     if (app.namespaces === null && opening !== null && !gone.includes(opening)) app.openingNamespace = opening;
@@ -390,18 +442,19 @@ class ResourcesStore {
    * let the memory follow, so that nothing is dropped from it unsaid. Whatever
    * ends the restore before (a switch, a quit) leaves it to the next one; a
    * cancelled switch, or a cluster that did not answer, to the next load.
+   * `fallbackTold`: this load's own toast says that the app fell back.
    */
-  #settleRestore(cluster: string): void {
+  #settleRestore(cluster: string, fallbackTold: boolean): void {
     const gone = app.unsettledRestore?.gone ?? [];
     if (gone.length === 0 || !onScreen(clusterRef(cluster))) return;
     app.unsettledRestore = null;
     if (app.memoryFollows) namespaceMemory.leaveOut(cluster, gone);
-    // What the app fell back to is said by its own toast.
-    this.#tell(leftOutToast(cluster, gone, app.fellBackTo === null ? app.namespaces : undefined));
+    // Then that toast says what is shown.
+    this.#tell(leftOutToast(cluster, gone, fallbackTold ? undefined : app.namespaces));
   }
 
   /** Load the selection the app has just changed by itself, and move to it the watches a connect already started. */
-  #reselected(): Promise<boolean> {
+  #reselected(): Promise<boolean | null> {
     const loading = this.load();
     if (this.#watching) void this.startWatching();
     return loading;
@@ -778,6 +831,8 @@ class ResourcesStore {
   /** Invalidate in-flight loads and clear data (call before switching cluster). */
   clear(): void {
     this.#loadSeq++;
+    this.latestLoad = null;
+    this.#loadRunningSince = null;
     this.#extraSeq++;
     this.#overviewSeq++;
     this.dismissNamespaceToasts();
@@ -843,7 +898,7 @@ class ResourcesStore {
    * Run the watch reload. One still running is not overtaken: load() drops
    * the answer of a call a later one overtook, so reloads due every second
    * while each takes longer would never show anything. The due one runs once
-   * the running one is done, or has run for RELOAD_STALL_MS.
+   * the running one is done, or has run for LOAD_STALL_MS.
    */
   #reloadNow(): void {
     this.#cancelReload();
@@ -853,7 +908,7 @@ class ResourcesStore {
     }
     const token = ++this.#reloadTokens;
     this.#reloadRunning = token;
-    this.#reloadStall = setTimeout(() => this.#releaseReload(token), RELOAD_STALL_MS);
+    this.#reloadStall = setTimeout(() => this.#releaseReload(token), LOAD_STALL_MS);
     void this.load().finally(() => this.#releaseReload(token));
   }
 
@@ -928,19 +983,32 @@ class ResourcesStore {
     await Promise.allSettled(ids.map((id) => unwatchResources(id)));
   }
 
-  /** (Re)start the auto-refresh interval from settings; 0 = off. */
+  /** The active cluster has been connected: the timed refresh is on from here to stopAutoRefresh(). */
+  startAutoRefresh(): void {
+    this.autoRefresh = true;
+    this.applyRefreshInterval();
+  }
+
+  /**
+   * (Re)start the interval from settings; 0 = off. Nothing starts on a cluster
+   * that was never connected: its login plugin would run again at each tick (#796).
+   */
   applyRefreshInterval(): void {
     if (this.#refreshTimer) clearInterval(this.#refreshTimer);
     this.#refreshTimer = null;
     const seconds = settings.refreshInterval.value;
-    if (seconds > 0) {
-      this.#refreshTimer = setInterval(() => void this.load(), seconds * 1000);
-    }
+    if (this.autoRefresh && seconds > 0) this.#refreshTimer = setInterval(() => this.#refresh(), seconds * 1000);
+  }
+
+  /** A tick: load again, unless a load still runs. Requests would pile up, and none would get to answer (#796). */
+  #refresh(): void {
+    if (this.#loadRunningSince !== null && Date.now() - this.#loadRunningSince < LOAD_STALL_MS) return;
+    void this.load();
   }
 
   stopAutoRefresh(): void {
-    if (this.#refreshTimer) clearInterval(this.#refreshTimer);
-    this.#refreshTimer = null;
+    this.autoRefresh = false;
+    this.applyRefreshInterval();
   }
 }
 

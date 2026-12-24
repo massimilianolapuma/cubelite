@@ -42,7 +42,7 @@
 	// namespace or cluster change, and when a reload shows its Secret changed.
 	// A value is read on the cluster active at the click, and shown only there (#690).
 	const reveal = new SecretReveal({
-		read: (namespace, name, key, on) => revealSecretValue(on.kubeconfig, namespace, name, key, on.cluster),
+		read: (namespace, name, key, on) => revealSecretValue(on.kubeconfig, namespace, name, key, on.cluster, on.expected),
 		hideAfter: () => settings.secretHideAfter.value,
 		announce,
 		reload: () => void resources.loadKind('secrets')
@@ -53,7 +53,7 @@
 	// cluster when that is no longer on screen (#690).
 	const copies = new SecretCopy({
 		copy: (namespace, name, key, seconds, on) =>
-			copySecretValue(on.kubeconfig, namespace, name, key, seconds, on.cluster),
+			copySecretValue(on.kubeconfig, namespace, name, key, seconds, on.cluster, on.expected),
 		clearAfter: () => settings.secretHideAfter.value,
 		announce,
 		notify: (message, tone) => toasts.push(message, tone),
@@ -147,7 +147,7 @@
 		if (on === null) return;
 		saving = on;
 		try {
-			const answer = await exportSecretEnv(on.kubeconfig, secret.namespace, secret.name, on.cluster);
+			const answer = await exportSecretEnv(on.kubeconfig, secret.namespace, secret.name, on.cluster, on.expected);
 			// Cancelling the system's dialog writes nothing and says nothing.
 			if (answer.saved && answer.path !== null) {
 				toasts.push(savedText(secret.name, answer.written.length, answer.path, elsewhere(on)), 'ok');
@@ -237,7 +237,7 @@
 <p class="sr-only" role="status" aria-live="polite" data-testid="secret-status">{announcement}</p>
 
 {#if exporting}
-	{@const secret = exporting}
+	{const secret = $derived(exporting)}
 	<SecretEnvDialog
 		name={secret.name}
 		keys={secret.keys}

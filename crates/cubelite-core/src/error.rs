@@ -45,6 +45,14 @@ pub enum KubeconfigError {
     #[error("kubernetes client error: {reason}")]
     Api { code: u16, reason: String },
 
+    /// The context no longer means the cluster the caller made this for
+    /// ([`crate::KubeClient::new_expecting`]): no client was made.
+    #[error("{context} {moved}. Nothing was done.")]
+    AnotherServer {
+        context: String,
+        moved: crate::expected::Moved,
+    },
+
     /// The Secret asked for does not exist.
     #[error("Secret {namespace}/{name} no longer exists")]
     SecretNotFound { namespace: String, name: String },

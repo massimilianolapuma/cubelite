@@ -254,7 +254,7 @@ async function enableElastic(
   await elasticTest(app.kubeconfigPath, context, endpoint, { method: eck ? "eck-user" : "none" });
   if (!same()) return false;
   // The same paths as Preferences → Save (stored choice, closed connections).
-  if (eck) await elasticUseEckCredentials(app.kubeconfigPath, context, endpoint);
+  if (eck) await elasticUseEckCredentials(app.kubeconfigPath, context, app.expectedOf(context), endpoint);
   else await elasticSaveAuth(app.kubeconfigPath, context, endpoint, { method: "none" });
   if (!same()) return false;
   elastic.setEndpoint(context, endpoint);

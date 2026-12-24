@@ -218,6 +218,8 @@
 	}
 
 	const hint = 'type-body-sm mt-0.5 text-text-muted';
+
+	const ids = $props.id();
 </script>
 
 {#if clusters.contexts.length === 0}
@@ -232,10 +234,10 @@
 			</tr>
 		</thead>
 		<tbody>
-			{#each clusters.contexts as ctx (ctx.name)}
-				{@const access = clusterSettings.accessOf(ctx.name)}
-				{@const until = clusterSettings.writableUntil(ctx.name)}
-				{@const offer = offersLock(ctx.name)}
+			{#each clusters.contexts as ctx, i (ctx.name)}
+				{const access = $derived(clusterSettings.accessOf(ctx.name))}
+				{const until = $derived(clusterSettings.writableUntil(ctx.name))}
+				{const offer = $derived(offersLock(ctx.name))}
 				<tr class="border-outline {offer ? '' : 'border-b last:border-b-0'}">
 					<td class="type-data-sm max-w-0 truncate py-2 pr-4 text-text" title={ctx.name}>{ctx.name}</td>
 					<td class="w-1 py-2 whitespace-nowrap">
@@ -275,7 +277,7 @@
 								<DropdownMenu.Root>
 									<DropdownMenu.Trigger>
 										{#snippet child({ props })}
-											<Button {...props} variant="text" size="inline" aria-label="Make writable: {ctx.name}">
+											<Button {...props} variant="text" size="inline" aria-label="Make writable: {ctx.name}" aria-describedby={clusterSettings.keptReason(ctx.name) === null ? undefined : `${ids}-kept-${i}`}>
 												Make writable
 												<ChevronDown class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 											</Button>
@@ -299,6 +301,10 @@
 								</Button>
 							{/if}
 						</div>
+						{#if clusterSettings.keptReason(ctx.name) !== null}
+							<!-- Why it is read-only though nobody made it so: wraps under the state, never widens the column. -->
+							<p id="{ids}-kept-{i}" class="type-body-sm w-0 min-w-full whitespace-normal text-text-muted">{clusterSettings.keptReason(ctx.name)}</p>
+						{/if}
 					</td>
 				</tr>
 				{#if offer}
@@ -376,7 +382,7 @@
 	{#if namesOpen}
 		<div id="prefs-environment-names" class="mt-3 flex flex-col gap-3">
 			{#each ENVIRONMENTS as env (env)}
-				{@const note = notes[env]}
+				{const note = $derived(notes[env])}
 				<div class="grid grid-cols-[7rem_1fr] items-start gap-x-3">
 					<label for="prefs-variants-{env}" class="type-body-sm pt-2 text-text">{ENVIRONMENT_LABEL[env]}</label>
 					<div class="min-w-0">

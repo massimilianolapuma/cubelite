@@ -70,7 +70,7 @@
   <table class="w-full border-collapse">
     <tbody bind:this={rowsEl}>
       {#each rows.slice(0, shown) as field, i (field.key)}
-        {@const k = kind(field.value)}
+        {const k = $derived(kind(field.value))}
         <tr
           data-field={field.key}
           tabindex={isFirstNew(i) ? -1 : undefined}

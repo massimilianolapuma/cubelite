@@ -28,6 +28,7 @@
 		unlockWarning
 	} from '#lib/node-maintenance.ts';
 	import { clock } from '#lib/stores/clock.svelte.ts';
+	import { clusterName, isRepointed } from '#lib/stores/cluster-ref.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
 	import { drains } from '#lib/stores/drains.svelte.ts';
 	import { nodeMaintenance } from '#lib/stores/nodeMaintenance.svelte.ts';
@@ -43,7 +44,10 @@
 
 	const entry = $derived(drains.current);
 	const node = $derived(entry?.node ?? '');
-	const cluster = $derived(entry?.on.cluster ?? '');
+	const cluster = $derived(entry === null ? '' : clusterName(entry.on));
+	// Its context means another cluster by now: what that one allows is not said of this one.
+	const apart = $derived(entry !== null && isRepointed(entry.on));
+	const context = $derived(apart ? null : (entry?.on.cluster ?? null));
 	const plan = $derived(entry?.plan ?? null);
 	// Between Drain and its first event, the pods as the run starts them.
 	const progress = $derived.by<DrainProgress | null>(() => {
@@ -61,7 +65,7 @@
 	const step = $derived(progress === null ? 'review' : ended ? 'end' : 'progress');
 	const title = $derived(drainTitle(node, progress));
 
-	const lockReason = $derived(clusterSettings.lockReason(entry?.on.cluster ?? null));
+	const lockReason = $derived(clusterSettings.lockReason(context));
 	const groups = $derived(plan === null ? [] : planGroups(plan));
 	const confirm = $derived(plan === null ? null : confirmSentence(plan));
 	const room = $derived(plan?.room ? roomSentence(plan.room) : null);
@@ -100,7 +104,7 @@
 	);
 	// A timed unlock with less left than a drain may take: a warning, not a block.
 	const unlockShort = $derived.by(() => {
-		const until = clusterSettings.writableUntil(cluster);
+		const until = context === null ? null : clusterSettings.writableUntil(context);
 		return plan === null ? null : unlockWarning(plan, cluster, until === null ? null : until - clock.now);
 	});
 	const warnings = $derived(plan === null ? null : reviewWarnings(plan, unlockShort !== null));
@@ -253,18 +257,20 @@
 					<p class="type-body-sm text-text-muted">Stopping: no new eviction is asked.</p>
 				{:else}
 					<p class="type-body-sm text-text-muted">
-						Closing this keeps the drain running: the node's panel shows its progress.
+						Closing this keeps the drain running: {apart ? 'a message tells its end' : "the node's panel shows its progress"}.
 					</p>
 				{/if}
 			{:else if progress !== null}
 				{@render line(
 					progress.end === 'drained' ? 'ok' : cordonRefused ? 'err' : 'warn',
 					drainEndSentence(plan, progress, cluster)
-				)}
+				)}{#if apart && !untouched}
+					<p class="type-body-sm text-text-muted">Uncordon it from a context that means that server.</p>
+				{/if}
 			{/if}
 		</div>
-		{#if step !== 'progress' && lockReason !== null}
-			<ReadOnlyNotice name={cluster} />
+		{#if step !== 'progress' && lockReason !== null && context !== null}
+			<ReadOnlyNotice name={context} />
 		{/if}
 	</div>
 {/snippet}
@@ -301,9 +307,9 @@
 					</div>
 				{:else if plan !== null}
 					{#each groups as group (group.group)}
-						{@const open = expanded[group.group] ?? false}
-						{@const shown = group.evicted ? (open ? group.pods : group.pods.slice(0, GROUP_ROWS)) : open ? group.pods : []}
-						{@const more = group.pods.length - shown.length}
+						{const open = $derived(expanded[group.group] ?? false)}
+						{const shown = $derived(group.evicted ? (open ? group.pods : group.pods.slice(0, GROUP_ROWS)) : open ? group.pods : [])}
+						{const more = $derived(group.pods.length - shown.length)}
 						<section aria-labelledby="{ids}-{group.group}" data-group={group.group}>
 							<h3 id="{ids}-{group.group}" class="{PANEL_SECTION} flex items-baseline justify-between gap-4">
 								<span>{group.title}</span>
@@ -314,8 +320,8 @@
 							{#if shown.length > 0}
 								<ul class="{PANEL_CARD} flex flex-col px-3 py-1.5" aria-labelledby="{ids}-{group.group}">
 									{#each shown as pod (pod.uid)}
-										{@const detail = podDetail(pod)}
-										{@const mark = emptyDirMark(pod)}
+										{const detail = $derived(podDetail(pod))}
+										{const mark = $derived(emptyDirMark(pod))}
 										<li class="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_minmax(0,1.2fr)] items-baseline gap-x-4 py-1">
 											{@render podName(pod.namespace, pod.name)}
 											<span class="type-body-sm flex min-w-0 flex-col text-text-muted">
@@ -363,7 +369,7 @@
 							{:else}
 								<ul class="flex flex-col gap-2">
 									{#each plan.budgets as b (`${b.namespace}/${b.name}`)}
-										{@const wait = budgetWait(b)}
+										{const wait = $derived(budgetWait(b))}
 										<li class="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-x-4" data-budget={b.name}>
 											<span class="type-data-sm min-w-0 text-text-muted [overflow-wrap:anywhere]">{b.namespace}</span>
 											<span class="flex min-w-0 flex-col gap-1">
@@ -408,7 +414,7 @@
 				{/if}
 			{:else if progress !== null}
 				<p class="type-body-sm text-text-muted [overflow-wrap:anywhere]" data-testid="drain-context">
-					{progressContext(cluster, progress, elapsed)}
+					{progressContext(apart ? cluster.replace(/^the/, 'The') : cluster, progress, elapsed)}
 				</p>
 				{#if step === 'end' && left.length + arrived.length > 0 && !cordonRefused}
 					<section aria-labelledby="{ids}-left">
@@ -475,11 +481,12 @@
 				<Button variant="tonal" pending={entry.stopping} onclick={() => void drains.stop()}>Stop</Button>
 				<Button variant="text" onclick={() => drains.close()}>Close</Button>
 			{:else}
-				{#if progress?.end !== 'drained'}
+				{#if progress?.end !== 'drained' && !apart}
 					<!-- A new review of what is still there. -->
 					<Button variant="tonal" onclick={() => drains.retry()}>Retry</Button>
 				{/if}
-				{#if !untouched}
+				<!-- Not on a previous server: nothing the context means now reaches it. -->
+				{#if !untouched && !apart}
 					<Button variant="tonal" pending={uncordonPending} blockedReason={lockReason} onclick={() => void uncordon()}>
 						Uncordon
 					</Button>

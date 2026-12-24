@@ -6,6 +6,7 @@
 	import { readOnlyRefusal } from '#lib/access.ts';
 	import { errorMessage } from '#lib/errors.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { activeClusterRef } from '#lib/stores/cluster-ref.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
 	import { execSend, startExec, stopExec, type ExecLine } from '#lib/tauri.ts';
 
@@ -41,7 +42,7 @@
 	const sessionId = crypto.randomUUID();
 	// The shell's cluster is the one it started on, whatever is active later:
 	// its input follows that cluster's access (#662, spec §4.4).
-	const kubeconfig = app.kubeconfigPath;
+	const on = activeClusterRef();
 	const cluster = app.activeCluster;
 	const lockReason = $derived(clusterSettings.lockReason(cluster));
 	const reasonId = $props.id();
@@ -74,8 +75,7 @@
 		};
 
 		void (async () => {
-			const kc = kubeconfig;
-			if (!kc || !cluster) {
+			if (on === null || !cluster) {
 				sessionError = 'No active cluster.';
 				return;
 			}
@@ -98,7 +98,7 @@
 					})
 				);
 				if (disposed) return;
-				await startExec(kc, sessionId, namespace, pod, cluster);
+				await startExec(on.kubeconfig, sessionId, namespace, pod, cluster, on.expected);
 				append('status', 'connected: line-based shell (/bin/sh, no TTY)');
 				connected = true;
 				input?.focus();

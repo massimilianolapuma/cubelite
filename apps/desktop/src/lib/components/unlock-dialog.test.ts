@@ -35,7 +35,7 @@ const lab: ContextEnvironment = { ...prod, name: "web-lab-aks", environment: nul
 const ACTIONS = "Actions in CubeLite will change this cluster: apply, delete, restart, scale, roll back, resources, cordon, drain, shell.";
 
 function pending(name: string, duration: UnlockFor): void {
-  clusterSettings.pendingUnlock = { name, duration };
+  clusterSettings.pendingUnlock = { name, on: { server: null, ca: null }, duration };
 }
 
 const dialog = () => screen.queryByRole("dialog");

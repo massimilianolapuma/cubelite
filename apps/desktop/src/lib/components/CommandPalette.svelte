@@ -275,9 +275,10 @@
 							<Command.GroupHeading class={heading}>Switch cluster</Command.GroupHeading>
 							<Command.GroupItems>
 								{#each clusters.contexts as ctx, i (ctx.name)}
-									{@const look =
-										healthLook[ctx.name === app.activeCluster ? clusters.connectionState : health.for(ctx.name).state]}
-									{@const checked = health.watches(ctx)}
+									{const look = $derived(
+										healthLook[ctx.name === app.activeCluster ? clusters.connectionState : health.for(ctx.name).state]
+									)}
+									{const checked = $derived(health.watches(ctx))}
 									<!-- The row carries its own cluster's tint (Tonal §4.1), whichever cluster is active. -->
 									<Command.Item
 										value={ctx.name}
@@ -336,7 +337,7 @@
 						<Command.GroupItems>
 							<!-- No section dot (Tonal §3 #6): the section is named in words. -->
 							{#each resourceItems as item (item.view)}
-								{@const count = countFor(item.view)}
+								{const count = $derived(countFor(item.view))}
 								<Command.Item
 									value={item.value}
 									keywords={item.keywords}

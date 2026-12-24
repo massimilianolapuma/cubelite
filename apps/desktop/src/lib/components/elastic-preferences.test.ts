@@ -132,7 +132,7 @@ describe("ElasticPreferences (#501)", () => {
     await fireEvent.input(screen.getByLabelText("Service"), { target: { value: "quickstart-es-http" } });
     await fireEvent.change(screen.getByLabelText("Authentication"), { target: { value: "eck-user" } });
     await fireEvent.click(screen.getByRole("button", { name: "Use ECK credentials" }));
-    await waitFor(() => expect(elasticUseEckCredentials).toHaveBeenCalled());
+    await waitFor(() => expect(elasticUseEckCredentials).toHaveBeenCalledWith(expect.anything(), "prod", app.expectedOf("prod"), expect.anything()));
     expect(elastic.endpointFor("prod")).toBeNull();
     expect(await screen.findByRole("status")).toHaveTextContent("Save to use this endpoint");
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));

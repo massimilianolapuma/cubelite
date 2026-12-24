@@ -11,6 +11,9 @@ interface File {
   /** The files its cluster and its user come from, when not `source`. */
   cluster?: string;
   user?: string;
+  /** The digest of its CA, and what stands for the rest of the connection. */
+  ca?: string;
+  mark?: string;
 }
 /** What each kubeconfig spec holds: context name → its file and its server. */
 let specs: Record<string, Record<string, File>>;
@@ -43,7 +46,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), e
 
 import * as tauri from "#lib/tauri.ts";
 import type { ContextInfo, DeploymentInfo, PodInfo } from "#lib/tauri.ts";
-import { activeClusterRef, elsewhere, onScreen, refKey } from "./cluster-ref";
+import { activeClusterRef, clusterRef, elsewhere, onScreen, refKey } from "./cluster-ref";
 import { app } from "./app.svelte";
 import { clusterSettings } from "./cluster-settings.svelte";
 import { clusters } from "./clusters.svelte";
@@ -100,6 +103,8 @@ const contextsOf = (spec: string): ContextInfo[] =>
     source: file.source,
     cluster_source: file.cluster ?? file.source,
     user_source: file.user ?? file.source,
+    cluster_ca: file.ca ?? null,
+    connection_mark: file.mark ?? "as before",
     is_active: name === "default",
   }));
 
@@ -133,6 +138,7 @@ beforeEach(async () => {
   }));
   vi.mocked(tauri.listContexts).mockImplementation(async (spec) => contextsOf(spec ?? ""));
   vi.mocked(tauri.clusterSettings).mockRejectedValue(new Error("none"));
+  vi.mocked(tauri.listDrains).mockResolvedValue([]);
   vi.mocked(tauri.probeCluster).mockImplementation(async (spec, context) =>
     ask("probe", spec, context, () => ({ context, reachable: true, version: null, node_count: null, pod_count: null, issue_pod_count: null, capacity: null, error: null })),
   );
@@ -187,6 +193,24 @@ describe.each(["preferences", "file-change"] as const)("the active context means
     expect(clusters.connectionState).toBe("connected");
     expect(vi.mocked(tauri.unwatchResources).mock.calls.map(([id]) => id.split(" ")[0])).toEqual([A, A]);
     expect(sent.filter((s) => s.startsWith("watch"))).toEqual([`watch ${B}`, `watch ${B}`]);
+  });
+
+  it("does not refresh the new server by the old one's timer when it does not answer", async () => {
+    settings.refreshInterval.value = 10;
+    vi.useFakeTimers();
+    resources.startAutoRefresh();
+    try {
+      repoint();
+      vi.mocked(tauri.listPods).mockReset().mockRejectedValue(new Error("down"));
+      await clusters.reloadKubeconfig(reason);
+      expect(clusters.connectionState).toBe("unreachable");
+      expect(tauri.listPods).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(tauri.listPods).toHaveBeenCalledTimes(1);
+    } finally {
+      resources.stopAutoRefresh();
+      vi.useRealTimers();
+    }
   });
 
   it("clears the old rows in the same step as the new path: nothing on screen can be acted on", async () => {
@@ -268,7 +292,7 @@ describe.each(["preferences", "file-change"] as const)("the active context means
     app.view = "deployments";
     vi.mocked(tauri.resourceFacts).mockReturnValue(new Promise(() => {}));
     void resourceEditor.open(resources.deployments[0]);
-    clusterSettings.pendingUnlock = { name: "default", duration: "always" };
+    clusterSettings.pendingUnlock = { name: "default", on: { server: A, ca: null }, duration: "always" };
     repoint();
     await clusters.reloadKubeconfig(reason);
     expect(resourceEditor.target).toBeNull();
@@ -331,6 +355,21 @@ describe.each(["preferences", "file-change"] as const)("the active context means
     pods.resolve(scoped([podOf(A)]));
     await retrying;
     expect([clusters.connectionState, clusters.unreachableReason, nodes()]).toEqual(["unreachable", "b is down", []]);
+  });
+
+  it("a load of the old server that answers late does not make the new one, unreachable, connected (#796)", async () => {
+    const pods = deferred<ReturnType<typeof scoped<PodInfo>>>();
+    vi.mocked(tauri.listPods).mockReturnValueOnce(pods.promise);
+    const refreshing = resources.load();
+    repoint();
+    vi.mocked(tauri.listPods).mockRejectedValueOnce(new Error("b is down"));
+    await clusters.reloadKubeconfig(reason);
+    pods.resolve(scoped([podOf(A)]));
+    await refreshing;
+    expect([clusters.connectionState, clusters.unreachableReason, nodes()]).toEqual(["unreachable", "b is down", []]);
+    // Its own next answer does.
+    await resources.load();
+    expect([clusters.connectionState, nodes()]).toEqual(["connected", [B]]);
   });
 
   it("says so", async () => {
@@ -501,6 +540,18 @@ describe("a reload while a switch is in flight", () => {
     expect(vi.mocked(tauri.discoverResourceKinds).mock.calls.map(([, c]) => c)).toEqual(["default"]);
     expect(dynamic.customKnown).toBe(true);
     expect(vi.mocked(tauri.integrationsDetect).mock.calls.map(([, c]) => c)).toEqual(["default"]);
+  });
+
+  it("a Cancel back to it does not start the refresh the old server had", async () => {
+    expect(resources.autoRefresh).toBe(true);
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await clusters.reloadKubeconfig("file-change");
+    vi.mocked(tauri.listPods).mockRejectedValue(new Error("down"));
+    await clusters.cancelSwitch();
+    expect([app.activeCluster, clusters.connectionState, resources.autoRefresh]).toEqual(["default", "unreachable", false]);
   });
 
   it("a Cancel back to it goes to the view left, and says nothing of its state until it answers", async () => {
@@ -756,7 +807,7 @@ describe("connecting by itself", () => {
     app.view = "pods";
     app.selectedPod = resources.pods[0];
     app.podFilter = "db";
-    clusterSettings.pendingUnlock = { name: "default", duration: "always" };
+    clusterSettings.pendingUnlock = { name: "default", on: { server: A, ca: null }, duration: "always" };
     specs[BOTH].default = dropped;
     sent = [];
     await clusters.reloadKubeconfig("file-change");
@@ -988,5 +1039,210 @@ describe("a kubeconfig that says no current context", () => {
     specs[BOTH] = { new: lab2, lab };
     await clusters.reloadKubeconfig("file-change");
     expect([app.activeCluster, nodes()]).toEqual(["lab", [LAB]]);
+  });
+});
+
+describe("an action taken before the app has seen the kubeconfig edited (#808)", () => {
+  const MOVED = "default now means another server in the kubeconfig. Nothing was done.";
+  /** As the backend: what the context means now is compared with what was sent, and a refusal is told. */
+  function guarded(command: string, spec: string, context: string, expected: tauri.ExpectedCluster | null): undefined {
+    const now = contextsOf(spec).find((c) => c.name === context);
+    const same =
+      now !== undefined &&
+      expected?.cluster_server === now.cluster_server &&
+      expected.source === now.source &&
+      expected.cluster_source === now.cluster_source &&
+      expected.user_source === now.user_source &&
+      expected.cluster_ca === now.cluster_ca &&
+      expected.connection_mark === now.connection_mark;
+    if (!same) {
+      const message = now ? MOVED : `${context} is no longer in the kubeconfig. Nothing was done.`;
+      reloading = clusters.refusedOn(context, expected, message);
+      throw { kind: "another_server", message };
+    }
+    sent.push(`${command} ${now.cluster_server}`);
+  }
+  let reloading: Promise<void> | null = null;
+  const reads = () => vi.mocked(tauri.listContexts).mock.calls.length;
+  const messages = () => toasts.items.map((t) => t.message);
+
+  beforeEach(() => {
+    reloading = null;
+    vi.mocked(tauri.scaleDeployment).mockImplementation(async (spec, _ns, _n, r, c, e) => guarded(`scale ${r}`, spec, c, e));
+    vi.mocked(tauri.restartDeployment).mockImplementation(async (spec, _ns, _n, c, e) => guarded("restart", spec, c, e));
+    vi.mocked(tauri.deletePod).mockImplementation(async (spec, _ns, _n, c, e) => guarded("delete", spec, c, e));
+  });
+
+  it("goes out with what the context means, and is done when that is still so", async () => {
+    await mutations.restartDeployment("default", "api");
+    expect(sent.filter((s) => s.startsWith("restart"))).toEqual([`restart ${A}`]);
+    expect(vi.mocked(tauri.restartDeployment).mock.calls[0].at(-1)).toEqual({
+      cluster_server: A,
+      source: "/x/a.yaml",
+      cluster_source: "/x/a.yaml",
+      user_source: "/x/a.yaml",
+      cluster_ca: null,
+      connection_mark: "as before",
+    });
+  });
+
+  it("a scale held while the file is edited is not sent on: it is refused, said, and the lists are the new server's", async () => {
+    vi.useFakeTimers();
+    mutations.nudgeScale("default", "api", 5, -1);
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await vi.advanceTimersByTimeAsync(SCALE_DEBOUNCE_MS);
+    vi.useRealTimers();
+    expect(tauri.scaleDeployment).toHaveBeenCalledOnce();
+    await reloading;
+    expect(sent.filter((s) => s.startsWith("scale"))).toEqual([]);
+    expect(nodes()).toEqual([B]);
+    expect(messages()).toEqual([
+      `Scale failed: ${MOVED} Its data was loaded again, its port forwards and logs were stopped`,
+    ]);
+  });
+
+  it("the watch that then tells of the same edit says nothing more and loads nothing again", async () => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await mutations.restartDeployment("default", "api");
+    await reloading;
+    const [said, loads] = [messages(), sent.length];
+    await clusters.reloadKubeconfig("file-change");
+    expect([messages(), sent.length]).toEqual([said, loads]);
+    // Only that one: the next edit can be of something the list does not show, a token.
+    await clusters.reloadKubeconfig("file-change");
+    expect(messages()).toContain("Kubeconfig updated");
+    expect(sent.length).toBeGreaterThan(loads);
+  });
+
+  it.each([
+    ["the cluster did not answer", [tauri.listPods, tauri.listDeployments, tauri.listEvents]],
+    ["one list failed", [tauri.listDeployments]],
+  ])("%s with the credentials of before: the watch says nothing more, but loads again", async (_what, lists) => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    for (const list of lists) vi.mocked(list).mockRejectedValueOnce(new Error("Unauthorized"));
+    await mutations.restartDeployment("default", "api");
+    // The new token is written while that load still runs.
+    await clusters.reloadKubeconfig("file-change");
+    expect(messages()).toHaveLength(1);
+    expect(clusters.connectionState).toBe("connected");
+    for (const list of ["pods", "deployments", "events"] as const) expect(resources.listError(list)).toBeNull();
+  });
+
+  it("the watch that tells of it while its load still runs waits for that one, and starts no other", async () => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    const before = vi.mocked(tauri.listDeployments).mock.calls.length;
+    await mutations.restartDeployment("default", "api");
+    await clusters.reloadKubeconfig("file-change");
+    expect(clusters.connectionState).toBe("connected");
+    expect(vi.mocked(tauri.listDeployments).mock.calls.length - before).toBe(1);
+  });
+
+  it("a refusal after which the kubeconfig still says the same loads again, and adds nothing to its words", async () => {
+    // Its CA cannot be read: known only to the backend, or for as long as the file is away.
+    const { expected } = activeClusterRef()!;
+    toasts.push(`Delete failed: ${MOVED}`, "err");
+    const loads = sent.length;
+    await clusters.refusedOn("default", expected, MOVED);
+    expect(messages()).toEqual([`Delete failed: ${MOVED}`]);
+    expect(sent.length).toBeGreaterThan(loads);
+  });
+
+  it("an edit after the refused action, or told long after it, is loaded and said", async () => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await mutations.restartDeployment("default", "api");
+    await reloading;
+    specs[BOTH].lab = { source: "/x/lab.yaml", server: A };
+    await clusters.reloadKubeconfig("file-change");
+    expect(messages()).toContain("Kubeconfig updated");
+
+    specs[BOTH].default = { source: "/x/a.yaml", server: A };
+    await mutations.restartDeployment("default", "api");
+    await reloading;
+    const loads = sent.length;
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    await clusters.reloadKubeconfig("file-change");
+    vi.mocked(Date.now).mockRestore();
+    expect(sent.length).toBeGreaterThan(loads);
+  });
+
+  it("an action that showed its refusal in its own dialog gets one toast, which says so", async () => {
+    const before = activeClusterRef()!.expected;
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await clusters.refusedOn("default", before, MOVED);
+    expect(messages()).toEqual([
+      "Your last action was not done. default changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped",
+    ]);
+  });
+
+  it.each([
+    ["another CA", { ca: "other" }],
+    ["another exec plugin, proxy or name to check", { mark: "other" }],
+  ])("the same server and files with %s is another cluster: refused, then loaded again", async (_what, change) => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: A, ...change };
+    const ref = activeClusterRef()!;
+    expect(await mutations.restartDeployment("default", "api")).toBe(false);
+    await reloading;
+    expect(onScreen(ref)).toBe(false);
+    expect(await mutations.restartDeployment("default", "api")).toBe(true);
+  });
+
+  it("a dialog opened before the reload and confirmed after it is refused, and nothing is read again", async () => {
+    const before = activeClusterRef()!;
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await clusters.reloadKubeconfig("file-change");
+    const read = reads();
+    expect(await mutations.deletePod("default", "db-0", before)).toBe(false);
+    await reloading;
+    expect(sent.filter((s) => s.startsWith("delete"))).toEqual([]);
+    expect(reads()).toBe(read);
+    // The same button on the new rows goes to the new server.
+    expect(await mutations.deletePod("default", "db-0")).toBe(true);
+    expect(sent).toContain(`delete ${B}`);
+  });
+
+  it("the same server with a user of another file is another cluster too", async () => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: A, user: "/x/b.yaml" };
+    expect(await mutations.restartDeployment("default", "api")).toBe(false);
+    await reloading;
+    expect(activeClusterRef()!.expected?.user_source).toBe("/x/b.yaml");
+    expect(await mutations.restartDeployment("default", "api")).toBe(true);
+  });
+
+  it("an unlock asked for a context that is not the active one closes too when that one moves", async () => {
+    clusterSettings.pendingUnlock = { name: "lab", on: { server: LAB, ca: null }, duration: "always" };
+    await clusters.reloadKubeconfig("file-change");
+    expect(clusterSettings.pendingUnlock).not.toBeNull();
+    specs[BOTH].lab = { source: "/x/lab.yaml", server: B };
+    await clusters.reloadKubeconfig("file-change");
+    expect(clusterSettings.pendingUnlock).toBeNull();
+    expect(vi.mocked(tauri.clusterSettings).mock.lastCall).toEqual([
+      [
+        { name: "default", server: A, ca: null },
+        { name: "lab", server: B, ca: null },
+      ],
+    ]);
+  });
+
+  it("two refusals at once read the kubeconfig once", async () => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    const read = reads();
+    await Promise.all([mutations.restartDeployment("default", "api"), mutations.restartDeployment("default", "web")]);
+    await vi.waitFor(() => expect(nodes()).toEqual([B]));
+    expect(reads()).toBe(read + 1);
+  });
+
+  it("a context that is gone says so", async () => {
+    specs[BOTH] = { lab };
+    openedContexts.record(contextsOf(BOTH)[0]);
+    await mutations.restartDeployment("default", "api");
+    await reloading;
+    expect(messages()).toEqual([
+      "Restart failed: default is no longer in the kubeconfig. Nothing was done.",
+    ]);
+    expect(app.activeCluster).toBe("lab");
+  });
+
+  it("a context the app does not hold has no meaning to send", () => {
+    expect(clusterRef("ghost").expected).toBeNull();
   });
 });

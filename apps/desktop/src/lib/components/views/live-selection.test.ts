@@ -91,7 +91,7 @@ describe("the panel shows the live object, not the one clicked", () => {
 
     await fireEvent.click(within(panel("api")).getByRole("button", { name: "Scale up" }));
     await vi.advanceTimersByTimeAsync(SCALE_DEBOUNCE_MS);
-    expect(scaleDeployment).toHaveBeenCalledWith("/k", "default", "api", 6, "prod");
+    expect(scaleDeployment).toHaveBeenCalledWith("/k", "default", "api", 6, "prod", null);
   });
 
   it("a pod that became ready no longer shows the hero it had when it was clicked", async () => {
