@@ -96,6 +96,7 @@ From the active cluster's menu (§5.2) and from Preferences (§6.2): a choice of
 "Detect from name" (back to detection) and "Not set". A label set by hand is kept until the user
 changes it; detection never overwrites it. It is of the context on its server (§4.3): when the
 name comes to mean another server, that one is detected from the name until it is set by hand too.
+A label that made the first server read-only still protects: the other one starts read-only (§4.3).
 
 Setting a context to Production by hand while it is writable offers to lock it. Nothing changes on
 its own.
@@ -159,18 +160,31 @@ it comes back with the same state.
 **A context is a name and a server** (#809; at first this was keyed by name only). A kubeconfig can
 give the same name another server, and an access is a decision about a cluster: "Always" on a lab
 must not open the production that takes its name. So the label set by hand, the access and a timed
-unlock are kept for the name on its server, and a name on another server is seen for the first time:
+unlock are kept for the name on its server, and a name on another server is seen for the first time.
+The server is its URL and its CA:
 
-- Two spellings of one server are the same: the case of the host, the default port, a slash at the
-  end. A server on this computer that only changes port is the same too, since minikube, kind and
-  k3d do that when they start again. Another host, scheme or path is another server. Another file
-  that gives the same server changes nothing.
+- **The same URL with another CA is another server**: two tunnels to 127.0.0.1:6443, one gateway
+  address, equal private addresses behind different proxies. "Writable" is never inherited there.
+- Two spellings of one URL are the same: the case of the host, the default port, a slash at the
+  end. Another host, scheme or path is another server. Another file that gives the same server
+  changes nothing, nor do tls-server-name, proxy-url and the credentials.
+- A server on this computer that only changes port is the same **when its CA is the same**, since
+  minikube, kind and k3d change port when they start again. With no CA in the kubeconfig, or with
+  certificates not verified, nothing says that it is the same cluster, and the port counts.
+- A cluster that is deleted and created again under its name has a new CA (kind, k3d, minikube after
+  a purge), so it is another server and asks for one unlock if it was read-only before.
+- **Nothing is ever loosened by a move**: when the server the name had last is read-only, or its
+  label set by hand is one of "read-only from the start", the new server starts read-only, since it
+  may be the same cluster at a new address. The label does not follow. The interface says why, in the
+  cluster menu, in the line of the panels and in Preferences: "Its cluster changed, and the one
+  before was protected." This goes when the access is set by hand.
 - What was set for a server is kept while the name means another one, and is there when it comes
   back, except a timed unlock: that ends when the app reads the kubeconfig that moves the name, and
   a drain that ran under it stops. A drain or a shell on the first server goes on under the access of
   that server.
 - A record saved before servers were kept takes the first server its context is seen on after the
-  update, with its access and its label. No other server takes it.
+  update, with its access and its label. No other server takes it. It is taken also when the name was
+  moved while the app was closed: nothing saved by those versions says which server was meant.
 - A context with no server, or with one that is not a URL, is shown and nothing can be set for it:
   "aks-prod-01-emm has no server in the kubeconfig." It cannot be written either.
 - The Elasticsearch and Prometheus endpoints stay by name: they allow nothing by themselves, and
@@ -217,7 +231,8 @@ It also tells every window when an unlock ends, and the interface follows:
   moment the user acts and the moment the change is sent. So every command that writes, and every
   read of a Secret's value, carries in `expected` what the context meant when the user acted: its
   server and the files that supply the context, its cluster and its user. The guard refuses a
-  command that names no server (`kind = "no_server"`). The client of the command is made for that
+  command that names no server (`kind = "no_server"`). `elastic_use_eck_credentials` is one of these
+  reads: it takes a password from a Secret. The client of the command is made for that
   cluster or not at all (`KubeClient::new_expecting`): the comparison and the connection use the
   same read of the files, so nothing can change in between. A refusal has
   `kind = "another_server"` and says "aks-prod-01-emm now means another server in the kubeconfig.
@@ -225,6 +240,17 @@ It also tells every window when an unlock ends, and the interface follows:
   loads the lists. A drain evicts through the client it started with, and a shell types into the
   connection it opened. A test runs every such command of the table against another server: one
   that is added and forgets the check fails it.
+- **What makes it the same cluster.** The server, the CA and the files are not all: the same address
+  can lead elsewhere through another proxy or another plugin. `connection_mark` stands for what the
+  kubeconfig says of the way there: the CA, whether certificates are verified, tls-server-name,
+  proxy-url, and the exec plugin with its arguments and environment. Another mark is refused with
+  "aks-prod-01-emm now connects in another way in the kubeconfig. Nothing was done." Tokens, client
+  certificates and passwords are not in it, nor the password in proxy-url: ordinary tools renew them,
+  and that would refuse for no reason. The mark reaches the webview, and the environment of a plugin
+  can hold a secret, so it is keyed with a random value made at each start and is never saved. The
+  list of opened clusters keeps the digest of the CA, which is public, beside server and files.
+- **A drain found after a reload of the window** is compared with what its context means now. One for
+  another server is told by a message with Show, and is shown as "the previous server of" the context.
 - The refusal names the cause: `kind = "read_only"`, the context, and the message
   "aks-prod-01-emm is read-only. Make it writable from the cluster menu." The frontend recognises
   `kind`, not the text. Commands return `Result<_, String>` today, so `lib/errors.ts`
@@ -442,7 +468,9 @@ says. Contents:
 
 - per context name: `environment` (value or null), `environment_source` (`detected` | `manual`),
   `access` (`read_only` | `writable`), and `server`, the one they were set for: its URL in one
-  spelling, without user, password or query, and without the port when it is on this computer;
+  spelling, without user, password or query, and without the port when it is on this computer and has
+  a CA; `ca`, a SHA-256 of that CA; `read_only_kept`, when it is read-only only because the server
+  before it was;
   `other_servers` has a record of the same shape for each other server the name has had;
 - `confirm_unlock` (bool), `read_only_from_start` (set of environments), `variants` (map).
 
@@ -504,7 +532,11 @@ against them (§4.4).
   - a label set by hand survives a change of variants;
   - another server of a name goes through first sight, in the guard too, and leaves what was set for
     the first; a timed unlock ends then, and its drain stops; the same server spelled otherwise, or
-    local on another port, keeps all of it (#809);
+    local on another port with the same CA, keeps all of it (#809);
+  - the same URL with another CA is another server; a name that was read-only, or labelled as one that
+    starts so, stays read-only on another server and says why;
+  - another CA, tls-server-name, proxy or plugin refuses a write; a new token, client certificate or
+    password does not;
   - a file with no servers keeps its accesses; an older version's save loses none.
 - **Desktop unit**: the chip and badge in each state; the menu entries per state; the confirmation
   on and off ("Don't ask again" sets the preference); each control of §5.4 with
@@ -550,7 +582,7 @@ Mine, to check:
 7. **Port-forward allowed, shell blocked**, dry-run of resources blocked.
 8. **Open shell at the end of an unlock stays open with input off.**
 9. **State in a backend settings file**, timed unlocks in memory; context identified by name, and
-   by its server since #809.
+   by its server (URL and CA) since #809; a server not seen before never starts less protected.
 10. **No rail menu**: the menu is on the top bar chip and in Preferences.
 11. **Simple confirmation** (no typed name), "Make writable" tonal, focus on Cancel.
 12. **Neutral environment chip**; `warning` only for "writable for a while"; nothing shown for
