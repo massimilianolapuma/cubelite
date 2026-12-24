@@ -7,8 +7,9 @@ pub enum KubeconfigError {
     #[error("kubeconfig file not found: {path}")]
     FileNotFound { path: String },
 
-    /// The YAML content of a kubeconfig file could not be deserialised.
-    #[error("failed to parse kubeconfig: {source}")]
+    /// The YAML content of a kubeconfig file could not be deserialised. The
+    /// text says where and what, not the value found there; the source does.
+    #[error("failed to parse kubeconfig: {}", without_value(&source.to_string()))]
     ParseError {
         #[from]
         source: serde_yaml::Error,
@@ -85,6 +86,31 @@ pub enum KubeconfigError {
         name: String,
         key: String,
     },
+}
+
+/// `problem`, the text of a YAML reader, without the value it quotes from the
+/// file: a token or a password can be there. What was expected, the path of
+/// the entry and the line stay.
+pub(crate) fn without_value(problem: &str) -> String {
+    // Each is followed by the value; the reader's own words come after it.
+    for (found, after) in [
+        ("invalid type: ", ", expected "),
+        ("invalid value: ", ", expected "),
+        ("unknown variant ", ", expected "),
+        ("unknown field ", ", expected "),
+        ("duplicate entry with key ", " at line "),
+        ("duplicate mapping key: ", ", set DuplicateKeyPolicy "),
+    ] {
+        let Some((before, rest)) = problem.split_once(found) else {
+            continue;
+        };
+        let kind = found.trim_end_matches([':', ' ']);
+        // The last one: the value can have the same words.
+        let after = rest.rfind(after).map_or("", |at| &rest[at..]);
+        let after = after.find(", set ").map_or(after, |_| "");
+        return format!("{before}{kind}{after}");
+    }
+    problem.to_string()
 }
 
 /// A failed API call as an error with kube's own text: the API server's

@@ -20,7 +20,7 @@ use tokio::sync::OnceCell;
 
 use crate::{
     cluster_identity::{Cluster, Reached},
-    error::{api_error, KubeconfigError},
+    error::{api_error, without_value, KubeconfigError},
     helm::{latest_releases, HelmReleaseInfo},
     kubeconfig::{split_kubeconfig_spec, supplying_file},
     metrics::{
@@ -1067,7 +1067,7 @@ pub fn merged_kubeconfig(
         let mut file = Kubeconfig::read_from(path).map_err(|e| {
             // The first line has the place and the problem; the others quote
             // the file, where a token or a password can be.
-            let problem = e.to_string();
+            let problem = without_value(&e.to_string());
             let problem = problem.lines().next().unwrap_or_default();
             KubeconfigError::MergeError {
                 reason: format!("{}: {problem}", path.display()),
