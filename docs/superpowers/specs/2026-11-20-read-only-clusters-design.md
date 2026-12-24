@@ -79,15 +79,15 @@ Default variants:
   label was detected, never one set by hand.
 - Only the context name is read: not the cluster name, the server URL or the namespace.
 
-With the user's kubeconfig of 2026-11-20:
+With an example kubeconfig:
 
 | Context | Label | Read-only at first sight |
 |---|---|---|
-| `aks-prod-01-emm` | Production | yes |
-| `aks-test-01-emm` | Test | no |
-| `aks-svil-01-emm` | Development | no |
-| `kub3-dev` | Development | no |
-| `dol-lab-aks` | not set | no |
+| `aks-prod-01-web` | Production | yes |
+| `aks-test-01-web` | Test | no |
+| `aks-svil-01-web` | Development | no |
+| `kube-dev` | Development | no |
+| `web-lab-aks` | not set | no |
 | `minikube` | not set | no |
 
 ### 3.3 Set by hand
@@ -165,7 +165,7 @@ The backend checks the time at every guarded command, so the block holds even if
 It also tells every window when an unlock ends, and the interface follows:
 
 - **Open shell**: stays open, input is refused, one line is written in the terminal
-  "aks-prod-01-emm is read-only again. Input is off." The input field is disabled with the same
+  "aks-prod-01-web is read-only again. Input is off." The input field is disabled with the same
   reason. Closing it works.
 - **YAML being edited**: the text is kept (it can be copied), Apply is disabled with the reason.
 - **Resources editor open**: Review and Apply are disabled with the reason.
@@ -188,7 +188,7 @@ It also tells every window when an unlock ends, and the interface follows:
 - Every registered command is in one table that says read or write. A command missing from the
   table fails a test.
 - The refusal names the cause: `kind = "read_only"`, the context, and the message
-  "aks-prod-01-emm is read-only. Make it writable from the cluster menu." The frontend recognises
+  "aks-prod-01-web is read-only. Make it writable from the cluster menu." The frontend recognises
   `kind`, not the text. Commands return `Result<_, String>` today, so `lib/errors.ts`
   (`errorMessage`) learns to read the message of this object instead of printing raw JSON.
 - The context of each shell session is kept where the guard can read it synchronously (the
@@ -224,11 +224,11 @@ Icons from `@lucide/svelte` (`Lock`, `LockOpen`, `Timer`).
 
 ```
  ┌────┐
- │ AP │  ← avatar of aks-prod-01-emm
+ │ AP │  ← avatar of aks-prod-01-web
  │  🔒│  ← lock badge, bottom right, on surface-container-top, icon text-muted
  └────┘
  ┌────┐
- │ AT │  ← aks-test-01-emm, writable: no badge
+ │ AT │  ← aks-test-01-web, writable: no badge
  └────┘
  ┌────┐
  │ AS │
@@ -237,7 +237,7 @@ Icons from `@lucide/svelte` (`Lock`, `LockOpen`, `Timer`).
 ```
 
 - Read-only: `Lock` badge. Writable for a while: `Timer` badge in `warning`. Writable: nothing.
-- The tooltip adds the label and the state: "aks-prod-01-emm · Production · Read-only".
+- The tooltip adds the label and the state: "aks-prod-01-web · Production · Read-only".
 - The rail gets no menu of its own (my call): the menu is on the top bar chip, for the active
   cluster, and every context is in Preferences.
 
@@ -246,12 +246,12 @@ Icons from `@lucide/svelte` (`Lock`, `LockOpen`, `Timer`).
 ```
 Read-only:
  ┌──────────────────────────────────────────────────────────────────┐
- │ ● aks-prod-01-emm  AKS  1.31   [Production]  🔒 Read-only      ▾ │
+ │ ● aks-prod-01-web  AKS  1.31   [Production]  🔒 Read-only      ▾ │
  └──────────────────────────────────────────────────────────────────┘
 
 Writable for a while:
  ┌──────────────────────────────────────────────────────────────────┐
- │ ● aks-prod-01-emm  AKS  1.31   [Production]  ⏱ Writable · 12 min ▾│
+ │ ● aks-prod-01-web  AKS  1.31   [Production]  ⏱ Writable · 12 min ▾│
  └──────────────────────────────────────────────────────────────────┘
 
 Writable, label not set: nothing added
@@ -294,7 +294,7 @@ Shown after a duration is chosen, unless turned off in Preferences (§6.3). Buil
 
 ```
  ┌────────────────────────────────────────────────────┐
- │ Make aks-prod-01-emm writable?                     │  type-headline
+ │ Make aks-prod-01-web writable?                     │  type-headline
  │                                                    │
  │ Production · for 15 minutes                        │  type-body-sm
  │ Actions in CubeLite will change this cluster:      │
@@ -322,13 +322,13 @@ Every control of §4.1's blocked commands, on a read-only cluster:
 - stays where it is, drawn disabled, with `aria-disabled="true"` (not the native `disabled`, which
   removes it from the tab order and from hover);
 - a press does nothing;
-- its accessible description and its `title` are "aks-prod-01-emm is read-only";
+- its accessible description and its `title` are "aks-prod-01-web is read-only";
 - where the controls sit in a drawer (Pod, Deployment), one line above the actions says it once and
   offers the way out:
 
 ```
  ┌───────────────────────────────────────────────────────────────┐
- │ 🔒 aks-prod-01-emm is read-only            [Make writable ▾]  │  body-sm, text-muted
+ │ 🔒 aks-prod-01-web is read-only            [Make writable ▾]  │  body-sm, text-muted
  ├───────────────────────────────────────────────────────────────┤
  │ [Logs] [YAML] [Shell] [Forward]  [Restart] [Delete]           │
  │                        ↑ shell, restart, delete: aria-disabled │
@@ -358,11 +358,11 @@ A new section **Clusters**, after Connection, reachable as a scroll target (`clu
  Clusters
  ─────────────────────────────────────────────────────────────────────────
  CONTEXT              ENVIRONMENT                  ACCESS
- aks-prod-01-emm      [Production (detected)  ▾]   🔒 Read-only     [Make writable ▾]
- aks-svil-01-emm      [Development (detected) ▾]   Writable         [Make read-only]
- aks-test-01-emm      [Test (detected)        ▾]   Writable         [Make read-only]
- dol-lab-aks          [Not set                ▾]   Writable         [Make read-only]
- kub3-dev             [Development (detected) ▾]   Writable         [Make read-only]
+ aks-prod-01-web      [Production (detected)  ▾]   🔒 Read-only     [Make writable ▾]
+ aks-svil-01-web      [Development (detected) ▾]   Writable         [Make read-only]
+ aks-test-01-web      [Test (detected)        ▾]   Writable         [Make read-only]
+ web-lab-aks          [Not set                ▾]   Writable         [Make read-only]
+ kube-dev             [Development (detected) ▾]   Writable         [Make read-only]
  minikube             [Not set                ▾]   Writable         [Make read-only]
 
  Ask before making a cluster writable                               [ on  ]

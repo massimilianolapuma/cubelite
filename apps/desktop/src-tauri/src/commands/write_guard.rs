@@ -353,7 +353,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    const PROD: &str = "aks-prod-01-emm";
+    const PROD: &str = "aks-prod-01-web";
 
     const WRITES: [&str; 10] = [
         "apply_resource_yaml",
@@ -422,8 +422,8 @@ mod tests {
                 serde_json::to_value(&refused).expect("json"),
                 json!({
                     "kind": "read_only",
-                    "context": "aks-prod-01-emm",
-                    "message": "aks-prod-01-emm is read-only. Make it writable from the cluster menu."
+                    "context": "aks-prod-01-web",
+                    "message": "aks-prod-01-web is read-only. Make it writable from the cluster menu."
                 }),
                 "{command}"
             );
@@ -779,12 +779,12 @@ mod invoke_tests {
         assert_eq!(
             call(
                 "scale_deployment",
-                json!({ "context": "aks-prod-01-emm" }).into()
+                json!({ "context": "aks-prod-01-web" }).into()
             ),
             Err(json!({
                 "kind": "read_only",
-                "context": "aks-prod-01-emm",
-                "message": "aks-prod-01-emm is read-only. Make it writable from the cluster menu."
+                "context": "aks-prod-01-web",
+                "message": "aks-prod-01-web is read-only. Make it writable from the cluster menu."
             }))
         );
         assert_eq!(
@@ -808,7 +808,7 @@ mod invoke_tests {
             "a body that is not JSON"
         );
         assert_eq!(
-            call("list_pods", json!({ "context": "aks-prod-01-emm" }).into()),
+            call("list_pods", json!({ "context": "aks-prod-01-web" }).into()),
             Ok(json!("listed"))
         );
     }

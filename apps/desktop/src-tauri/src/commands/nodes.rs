@@ -644,7 +644,7 @@ mod tests {
             .expect("stop");
     }
 
-    const PROD: &str = "aks-prod-01-emm";
+    const PROD: &str = "aks-prod-01-web";
 
     /// A mock app with its cluster settings in `dir`, at a time set by hand.
     fn app_with_access(dir: &tempfile::TempDir) -> (tauri::App<MockRuntime>, TestClock) {

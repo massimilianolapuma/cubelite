@@ -26,7 +26,7 @@ describe("keepTogether (#662)", () => {
   });
 
   it("puts the parts back to the same text", () => {
-    const text = "aks-prod-01-emm is read-only. Make it writable from the cluster menu.";
+    const text = "aks-prod-01-web is read-only. Make it writable from the cluster menu.";
     expect(keepTogether(text).map((p) => p.text).join("")).toBe(text);
   });
 });

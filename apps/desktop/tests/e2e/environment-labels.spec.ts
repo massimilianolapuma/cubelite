@@ -7,7 +7,7 @@ import { FIXTURES, tauriMockScript } from "./tauri-mock";
 // Preferences → Clusters.
 
 const CONTEXTS = [
-  { ...FIXTURES.contexts[0], name: "aks-prod-01-emm", is_active: true },
+  { ...FIXTURES.contexts[0], name: "aks-prod-01-web", is_active: true },
   { ...FIXTURES.contexts[1], name: "minikube", is_active: false },
 ];
 
@@ -21,7 +21,7 @@ async function boot(page: Page, theme: "dark" | "light" = "dark") {
 }
 
 const header = (page: Page) => page.locator("header").first();
-const chip = (page: Page) => header(page).getByRole("button", { name: /^aks-prod-01-emm|^minikube/ });
+const chip = (page: Page) => header(page).getByRole("button", { name: /^aks-prod-01-web|^minikube/ });
 const tag = (page: Page) => header(page).getByTestId("environment-tag");
 
 async function switchTo(page: Page, name: string) {
@@ -34,7 +34,7 @@ for (const theme of ["dark", "light"] as const) {
     await boot(page, theme);
     await expect(tag(page)).toHaveText("Production");
     await expect(
-      page.getByRole("navigation", { name: "Clusters" }).getByTitle("aks-prod-01-emm · Production"),
+      page.getByRole("navigation", { name: "Clusters" }).getByTitle("aks-prod-01-web · Production"),
     ).toBeAttached();
 
     // minikube has no environment word: nothing shown.
@@ -91,7 +91,7 @@ test("Preferences → Clusters lists every context and sets one", async ({ page 
   await section.scrollIntoViewIfNeeded();
   const table = section.getByRole("table", { name: "Cluster environments" });
   await expect(table.getByRole("row")).toHaveCount(3);
-  const prod = section.getByRole("combobox", { name: "Environment of aks-prod-01-emm" });
+  const prod = section.getByRole("combobox", { name: "Environment of aks-prod-01-web" });
   const mini = section.getByRole("combobox", { name: "Environment of minikube" });
   await expect(prod.locator("option:checked")).toHaveText("Production (detected)");
   await expect(mini.locator("option:checked")).toHaveText("Not set (detected)");

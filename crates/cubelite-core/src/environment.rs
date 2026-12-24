@@ -226,11 +226,11 @@ mod tests {
 
     #[test]
     fn detects_user_contexts() {
-        assert_eq!(d("aks-prod-01-emm"), Some(Production));
-        assert_eq!(d("aks-test-01-emm"), Some(Test));
-        assert_eq!(d("aks-svil-01-emm"), Some(Development));
-        assert_eq!(d("kub3-dev"), Some(Development));
-        assert_eq!(d("dol-lab-aks"), None);
+        assert_eq!(d("aks-prod-01-web"), Some(Production));
+        assert_eq!(d("aks-test-01-web"), Some(Test));
+        assert_eq!(d("aks-svil-01-web"), Some(Development));
+        assert_eq!(d("kube-dev"), Some(Development));
+        assert_eq!(d("web-lab-aks"), None);
         assert_eq!(d("minikube"), None);
     }
 

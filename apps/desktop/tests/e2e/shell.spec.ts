@@ -226,12 +226,12 @@ test("then the access word goes, its icon keeping the state and the warning look
 test("a short context name with room for it all keeps every extra", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 700 });
   await boot(page, {
-    contexts: [{ ...FIXTURES.contexts[0], name: "aks-prod-01-emm" }, ...FIXTURES.contexts.slice(1)],
+    contexts: [{ ...FIXTURES.contexts[0], name: "aks-prod-01-web" }, ...FIXTURES.contexts.slice(1)],
     clusterAccess: {},
   });
   const header = page.locator("header").first();
   await expect(header.getByTestId("access-state")).toHaveText("Read-only");
-  const name = header.getByText("aks-prod-01-emm", { exact: true });
+  const name = header.getByText("aks-prod-01-web", { exact: true });
   // Whole: nothing cut.
   expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await shown(header.getByTestId("connection-state").getByText("Connected"))).toBe(true);

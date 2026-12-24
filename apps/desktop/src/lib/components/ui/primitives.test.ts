@@ -118,16 +118,16 @@ describe("Button", () => {
   it("with blockedReason stays focusable, says why and ignores presses (#662)", async () => {
     const onclick = vi.fn();
     render(Button, {
-      props: { blockedReason: "aks-prod-01-emm is read-only", onclick, children: text("Restart") },
+      props: { blockedReason: "aks-prod-01-web is read-only", onclick, children: text("Restart") },
     });
     const button = screen.getByRole("button", { name: "Restart" });
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).not.toBeDisabled();
     expect(button).not.toHaveAttribute("aria-busy");
-    expect(button).toHaveAttribute("title", "aks-prod-01-emm is read-only");
-    expect(button).toHaveAccessibleDescription("aks-prod-01-emm is read-only");
+    expect(button).toHaveAttribute("title", "aks-prod-01-web is read-only");
+    expect(button).toHaveAccessibleDescription("aks-prod-01-web is read-only");
     const described = document.getElementById(button.getAttribute("aria-describedby")!.split(" ").at(-1)!);
-    expect(described).toHaveTextContent("aks-prod-01-emm is read-only");
+    expect(described).toHaveTextContent("aks-prod-01-web is read-only");
     // The reason is a description, not part of the name.
     expect(button).toHaveAccessibleName("Restart");
     // Drawn as a disabled button is, and without the hover of an enabled one.

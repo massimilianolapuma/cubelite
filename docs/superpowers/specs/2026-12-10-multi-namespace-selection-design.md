@@ -364,7 +364,7 @@ The footer names the two main keys, so they are found without a manual.
 ### 5.5 Several selected, closed: what the user sees in the app
 
 ```
-Top bar   ( ● aks-test-01-emm  AKS  1.31 ▾ )  ( Namespaces  shop-api +2 ▾ )        ( ▲ 3 warnings )
+Top bar   ( ● aks-test-01-web  AKS  1.31 ▾ )  ( Namespaces  shop-api +2 ▾ )        ( ▲ 3 warnings )
 
 Pods  12 · 1 needs attention                         [≡ group]  [Filter pods…        ]
 ┌───────────────────────────────────────────────────────────────────────────────────┐
@@ -393,9 +393,9 @@ At restore (decision 4), the menu carries one line above the list for the rest o
 │ ☑  shop-web                               8  │
 ```
 
-and a toast at restore, warn tone: "shop-old is no longer on aks-test-01-emm, so it was left out.
+and a toast at restore, warn tone: "shop-old is no longer on aks-test-01-web, so it was left out.
 Showing shop-api and shop-web." When nothing is left: "None of the namespaces remembered for
-aks-test-01-emm exist any more (shop-old, shop-tmp). Showing all namespaces."
+aks-test-01-web exist any more (shop-old, shop-tmp). Showing all namespaces."
 
 Deleted during the session: the row stays checked, its count becomes "not on this cluster"
 (`type-body-sm`, `text-subtle`, with the warning glyph), until the user unchecks it.
@@ -411,7 +411,7 @@ selection is restored as it was.
 │ ⌕  Type a namespace                          │
 ├──────────────────────────────────────────────┤
 │ ▲  You are not allowed to list namespaces    │
-│    on aks-prod-01-emm. Type the ones you     │
+│    on aks-prod-01-web. Type the ones you     │
 │    can use.                                  │
 ├──────────────────────────────────────────────┤
 │ ○  All namespaces              not allowed   │  only once a cluster-wide list was refused
@@ -571,7 +571,7 @@ Changes to the connection (delivery 4):
 - **"All namespaces" refused at connect.** When the pod list for "All" is refused and the selection
   was not chosen by the user (the default, not remembered), the app selects the context's
   namespace once and reloads. A notice in the pod list area, and a toast: "You are not allowed to
-  list pods in every namespace of aks-prod-01-emm. Showing team-a, the namespace of this context in
+  list pods in every namespace of aks-prod-01-web. Showing team-a, the namespace of this context in
   the kubeconfig." It happens once per connect; a later explicit "All" is respected and shows the
   forbidden states.
 - With "Remember namespaces" on, that fallback is remembered like any selection, so the next start
@@ -608,7 +608,7 @@ beside `lists`):
 ```json
 "cubelite.namespaces.remember": false
 "cubelite.namespaces.byContext": {
-  "aks-test-01-emm": { "names": ["shop-api", "shop-web", "shop-workers"] },
+  "aks-test-01-web": { "names": ["shop-api", "shop-web", "shop-workers"] },
   "minikube":        { "names": null }
 }
 ```
@@ -667,7 +667,7 @@ Several past bugs showed one cluster's data under another's name. The rules, all
   §5.1. The visible label may be dropped; the name keeps it.
 - Field: `role="combobox"`, `aria-expanded`, `aria-controls` the listbox, `aria-autocomplete="list"`,
   `aria-activedescendant` the highlighted row; label "Filter namespaces" (or "Type a namespace").
-- Listbox: `aria-multiselectable="true"`, name "Namespaces on aks-test-01-emm". Options carry
+- Listbox: `aria-multiselectable="true"`, name "Namespaces on aks-test-01-web". Options carry
   `aria-selected`. "All namespaces" has the description "Clears the others"; the "Check the N
   shown" row is an option with `aria-selected` reflecting whether all shown are checked.
 - A polite live region inside the popover says the count after each change ("3 namespaces
