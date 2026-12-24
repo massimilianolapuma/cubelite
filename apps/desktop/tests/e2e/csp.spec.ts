@@ -37,9 +37,6 @@ test.beforeEach(async ({ page, baseURL }) => {
     window.localStorage.setItem("cubelite.onboardingSeen", "true");
     window.__violations = [];
     document.addEventListener("securitypolicyviolation", (e) => {
-      // The build inlines the smallest font files (a few scripts of JetBrains
-      // Mono) and the policy has never let them load: known, and not of this test.
-      if (e.effectiveDirective === "font-src" && e.blockedURI === "data") return;
       window.__violations?.push(`${e.effectiveDirective} ${e.blockedURI}`);
     });
   });
