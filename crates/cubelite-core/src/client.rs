@@ -1499,7 +1499,7 @@ CjnUjabmjgRKcgIhALdZ06Hhf3NOlS1IOdiv5qwnS64RSrHDbThDzwsDA5C5
             entry(ca, &cert("b25l")),
             entry(&ca.replace("one", "two"), "token: one"),
         ] {
-            assert_eq!(moved_from(&one, &other).await, None, "{other}");
+            assert_eq!(moved_from(&one, &other).await, None);
         }
         // One beside the kubeconfig, which the list and the client both find.
         let beside = entry("", &EXEC.replace("aws", "./aws"));
