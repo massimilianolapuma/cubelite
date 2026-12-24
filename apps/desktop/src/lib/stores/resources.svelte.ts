@@ -69,11 +69,14 @@ const RELOAD_DEBOUNCE_MS = 300;
  */
 const RELOAD_MAX_WAIT_MS = 1000;
 /**
- * A watch reload running longer than this is taken for stalled, and the next
- * one due runs without waiting for it: the normal client waits minutes on a
- * request that hangs, and the lists would stay as they are all that time.
+ * A load running longer than this is taken for stalled: the next timed refresh
+ * or watch reload runs without waiting for it, and a connect stops waiting. The
+ * normal client never gives up on a request that hangs. A little over its
+ * connect timeout (30 s), so that a cluster that is down says so itself, and
+ * one that is only slow is not asked again and again before it answers: each
+ * list runs the context's exec plugin (#796).
  */
-const RELOAD_STALL_MS = 10_000;
+export const LOAD_STALL_MS = 35_000;
 
 /** Resource kinds loaded on demand when their view is opened. */
 export type ExtraKind =
@@ -223,6 +226,8 @@ class ResourcesStore {
 
   /** The load started last, done or not: what an overtaken one is to wait for. Null once cleared. */
   latestLoad: Promise<boolean | null> | null = null;
+  /** When `latestLoad` started, while it runs; null once it is done. */
+  #loadRunningSince: number | null = null;
 
   #loadSeq = 0;
   #extraSeq = 0;
@@ -247,11 +252,13 @@ class ResourcesStore {
    */
   #reloadRunning: number | null = null;
   #reloadTokens = 0;
-  /** Ends the hold of the running reload once RELOAD_STALL_MS has passed. */
+  /** Ends the hold of the running reload once LOAD_STALL_MS has passed. */
   #reloadStall: ReturnType<typeof setTimeout> | null = null;
   /** A reload fell due while one was running: it runs once that one lets go. */
   #reloadQueued = false;
   #refreshTimer: ReturnType<typeof setInterval> | null = null;
+  /** The active cluster has been connected, so the timed refresh runs, if Preferences has it on. */
+  autoRefresh = false;
 
   get runningPods(): number {
     return this.pods.filter((p) => p.phase === "Running").length;
@@ -278,6 +285,11 @@ class ResourcesStore {
   load(): Promise<boolean | null> {
     const load = this.#loadMain();
     this.latestLoad = load;
+    this.#loadRunningSince = Date.now();
+    const done = () => {
+      if (this.latestLoad === load) this.#loadRunningSince = null;
+    };
+    void load.then(done, done);
     return load;
   }
 
@@ -815,6 +827,7 @@ class ResourcesStore {
   clear(): void {
     this.#loadSeq++;
     this.latestLoad = null;
+    this.#loadRunningSince = null;
     this.#extraSeq++;
     this.#overviewSeq++;
     this.dismissNamespaceToasts();
@@ -880,7 +893,7 @@ class ResourcesStore {
    * Run the watch reload. One still running is not overtaken: load() drops
    * the answer of a call a later one overtook, so reloads due every second
    * while each takes longer would never show anything. The due one runs once
-   * the running one is done, or has run for RELOAD_STALL_MS.
+   * the running one is done, or has run for LOAD_STALL_MS.
    */
   #reloadNow(): void {
     this.#cancelReload();
@@ -890,7 +903,7 @@ class ResourcesStore {
     }
     const token = ++this.#reloadTokens;
     this.#reloadRunning = token;
-    this.#reloadStall = setTimeout(() => this.#releaseReload(token), RELOAD_STALL_MS);
+    this.#reloadStall = setTimeout(() => this.#releaseReload(token), LOAD_STALL_MS);
     void this.load().finally(() => this.#releaseReload(token));
   }
 
@@ -965,19 +978,32 @@ class ResourcesStore {
     await Promise.allSettled(ids.map((id) => unwatchResources(id)));
   }
 
-  /** (Re)start the auto-refresh interval from settings; 0 = off. */
+  /** The active cluster has been connected: the timed refresh is on from here to stopAutoRefresh(). */
+  startAutoRefresh(): void {
+    this.autoRefresh = true;
+    this.applyRefreshInterval();
+  }
+
+  /**
+   * (Re)start the interval from settings; 0 = off. Nothing starts on a cluster
+   * that was never connected: its login plugin would run again at each tick (#796).
+   */
   applyRefreshInterval(): void {
     if (this.#refreshTimer) clearInterval(this.#refreshTimer);
     this.#refreshTimer = null;
     const seconds = settings.refreshInterval.value;
-    if (seconds > 0) {
-      this.#refreshTimer = setInterval(() => void this.load(), seconds * 1000);
-    }
+    if (this.autoRefresh && seconds > 0) this.#refreshTimer = setInterval(() => this.#refresh(), seconds * 1000);
+  }
+
+  /** A tick: load again, unless a load still runs. Requests would pile up, and none would get to answer (#796). */
+  #refresh(): void {
+    if (this.#loadRunningSince !== null && Date.now() - this.#loadRunningSince < LOAD_STALL_MS) return;
+    void this.load();
   }
 
   stopAutoRefresh(): void {
-    if (this.#refreshTimer) clearInterval(this.#refreshTimer);
-    this.#refreshTimer = null;
+    this.autoRefresh = false;
+    this.applyRefreshInterval();
   }
 }
 

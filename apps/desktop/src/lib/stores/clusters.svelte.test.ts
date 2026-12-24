@@ -860,7 +860,6 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
 
   it("a switch started while prod's watches restart keeps the return from restarting auto-refresh", async () => {
     settings.refreshInterval.value = 30;
-    const refresh = vi.spyOn(resources, "applyRefreshInterval");
     const probe = hold<Health>();
     vi.mocked(probeCluster).mockReturnValueOnce(probe.promise);
     const prodWatch = hold<void>();
@@ -880,13 +879,13 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
     await vi.waitFor(() => expect(probeCluster).toHaveBeenCalledTimes(2));
     prodWatch.release();
     await returning;
-    expect(refresh).not.toHaveBeenCalled();
+    expect(resources.autoRefresh).toBe(false);
 
     labProbe.release(up);
     probe.release(up);
     await Promise.all([switching, toLab]);
-    // Once, by the switch to lab.
-    expect(refresh).toHaveBeenCalledTimes(1);
+    // By the switch to lab.
+    expect(resources.autoRefresh).toBe(true);
     expect(watchedClusters()).toEqual(["lab-693", "lab-693"]);
   });
 
@@ -1089,7 +1088,7 @@ describe("a cluster shown as unreachable that answers again (#796)", () => {
   it("the timed refresh that was already running ends it", async () => {
     vi.useFakeTimers();
     settings.refreshInterval.value = 10;
-    resources.applyRefreshInterval();
+    resources.startAutoRefresh();
     vi.mocked(listPods).mockRejectedValueOnce(new Error("still down"));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(clusters.connectionState).toBe("unreachable");
@@ -1204,7 +1203,7 @@ describe("a cluster shown as unreachable that answers again (#796)", () => {
     beforeEach(() => {
       vi.useFakeTimers();
       settings.refreshInterval.value = 10;
-      resources.applyRefreshInterval();
+      resources.startAutoRefresh();
     });
 
     /** A cluster that takes `ms` to fail: longer than the interval, each refresh would overtake the load before it. */
@@ -1213,20 +1212,108 @@ describe("a cluster shown as unreachable that answers again (#796)", () => {
         () => new Promise((_, reject) => setTimeout(() => reject(new Error("still down")), ms)),
       );
 
-    it("a Retry on a dead cluster ends, unreachable, with no refresh of its own time in between", async () => {
+    /** A cluster that accepts the request and never answers it: the normal client has no read timeout. */
+    const neverAnswers = () => vi.mocked(listPods).mockImplementation(() => new Promise(() => {}));
+    const NO_ANSWER = "The cluster did not answer within 35 seconds";
+    const answers = () => vi.mocked(listPods).mockReset().mockResolvedValue(scoped([]));
+
+    it("a Retry on a cluster slow to fail ends unreachable, not overtaken by the refresh", async () => {
+      slowToFail(25_000);
+      const retrying = clusters.retry();
+      await vi.advanceTimersByTimeAsync(25_000);
+      await retrying;
+      expect(asked()).toEqual(["prod"]);
+      expect([clusters.connectionState, clusters.unreachableReason, starts()]).toEqual(["unreachable", "still down", 0]);
+      // The refresh was already running: it goes on asking, and finds the cluster when it is back.
+      answers();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([clusters.connectionState, starts()]).toEqual(["connected", 2]);
+    });
+
+    it.each(["unreachable", "connected"] as const)("a Retry never answered ends unreachable, from %s", async (from) => {
+      if (from === "connected") {
+        await clusters.retry();
+        expect(clusters.connectionState).toBe("connected");
+        vi.clearAllMocks();
+      }
+      neverAnswers();
+      let done = false;
+      const retrying = clusters.retry().then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(34_999);
+      expect([done, clusters.connectionState]).toEqual([false, from]);
+      expect(asked()).toEqual(["prod"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(done).toBe(true);
+      await retrying;
+      expect([clusters.connectionState, clusters.unreachableReason]).toEqual(["unreachable", NO_ANSWER]);
+      // The refresh did not stop: once the cluster answers, it is found.
+      answers();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([clusters.connectionState, clusters.unreachableReason]).toEqual(["connected", null]);
+    });
+
+    it("a request never answered is not joined by one at each tick", async () => {
+      neverAnswers();
+      void clusters.retry();
+      // 10 s apart, 12 ticks: only those after the limit ask, at 40 s, 80 s and 120 s.
+      await vi.advanceTimersByTimeAsync(39_999);
+      expect(listPods).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(80_001);
+      expect(listPods).toHaveBeenCalledTimes(4);
+    });
+
+    it("loads that keep overtaking each other do not keep a Retry waiting", async () => {
+      neverAnswers();
+      let done = false;
+      void clusters.retry().then(() => (done = true));
+      for (let i = 0; i < 6; i++) {
+        await vi.advanceTimersByTimeAsync(5000);
+        void resources.load();
+      }
+      await vi.advanceTimersByTimeAsync(5000);
+      expect([done, clusters.connectionState, clusters.unreachableReason]).toEqual([true, "unreachable", NO_ANSWER]);
+    });
+
+    it("the interval changed while a Retry waits: the Retry still ends with what its own load found", async () => {
+      settings.refreshInterval.value = 60;
+      resources.applyRefreshInterval();
       slowToFail(25_000);
       let done = false;
       const retrying = clusters.retry().then(() => (done = true));
-      await vi.advanceTimersByTimeAsync(24_000);
-      expect(asked()).toEqual(["prod"]);
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(3000);
+      settings.refreshInterval.value = 10;
+      resources.applyRefreshInterval();
+      await vi.advanceTimersByTimeAsync(22_000);
       expect(done).toBe(true);
       await retrying;
-      expect([clusters.connectionState, starts()]).toEqual(["unreachable", 0]);
-      // Then the refresh goes on asking, and finds it when it is back.
-      vi.mocked(listPods).mockReset().mockResolvedValue(scoped([]));
-      await vi.advanceTimersByTimeAsync(10_000);
+      expect(asked()).toEqual(["prod"]);
+      expect([clusters.connectionState, clusters.unreachableReason]).toEqual(["unreachable", "still down"]);
+    });
+
+    it.each<[string, () => Promise<void>]>([
+      ["the refresh", async () => void (await vi.advanceTimersByTimeAsync(10_000))],
+      ["a Retry", async () => void clusters.retry()],
+    ])("a living cluster slower than the interval is found by %s", async (_who, ask) => {
+      vi.mocked(listPods).mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(scoped([])), 25_000)));
+      await ask();
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(clusters.connectionState).toBe("unreachable");
+      await vi.advanceTimersByTimeAsync(1);
       expect([clusters.connectionState, starts()]).toEqual(["connected", 2]);
+      expect(listPods).toHaveBeenCalledTimes(1);
+    });
+
+    it("a switch whose lists are never answered ends unreachable, and a late answer still ends that", async () => {
+      const late = hold<ScopedList<PodInfo>>();
+      vi.mocked(listPods).mockReturnValueOnce(late.promise);
+      const switching = clusters.switchCluster("staging");
+      await vi.advanceTimersByTimeAsync(35_000);
+      await switching;
+      expect([app.connecting, clusters.connectionState, clusters.unreachableReason]).toEqual([null, "unreachable", NO_ANSWER]);
+      late.release(scoped([]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect([clusters.connectionState, starts()]).toEqual(["connected", 2]);
+      expect(asked()).toEqual(["staging"]);
     });
 
     it("a switch stops the refresh of the cluster left: a dead target ends unreachable", async () => {
@@ -1242,18 +1329,37 @@ describe("a cluster shown as unreachable that answers again (#796)", () => {
     it.each<[string, () => void]>([
       ["the lists fail", () => vi.mocked(listPods).mockRejectedValueOnce(new Error("down"))],
       ["the probe fails", () => vi.mocked(probeCluster).mockResolvedValueOnce(down)],
-    ])("a switch that lands unreachable is refreshed too, when %s", async (_what, fail) => {
+    ])("a switch that lands unreachable asks nothing more by itself, when %s", async (_what, fail) => {
       fail();
       await clusters.switchCluster("staging");
       expect([clusters.connectionState, clusters.unreachableReason]).toEqual(["unreachable", "down"]);
       vi.clearAllMocks();
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(asked()).toEqual(["staging"]);
-      expect(probeCluster).not.toHaveBeenCalled();
-      expect([clusters.connectionState, starts()]).toEqual(["connected", 2]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(asked()).toEqual([]);
     });
 
-    it("the return after a Cancel on a dead cluster ends unreachable, and is refreshed", async () => {
+    it("a first connect that fails asks nothing more by itself, nor when the interval is changed; a Retry starts the refresh", async () => {
+      resources.stopAutoRefresh();
+      app.activeCluster = null;
+      clusters.connectionState = "unknown";
+      vi.mocked(listPods).mockRejectedValueOnce(new Error("down"));
+      await clusters.connectFirst("staging");
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(asked()).toEqual(["staging"]);
+      // As Preferences does: each load would start the login plugin again.
+      settings.refreshInterval.value = 30;
+      resources.applyRefreshInterval();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(asked()).toEqual(["staging"]);
+      expect(clusters.connectionState).toBe("unreachable");
+      await clusters.retry();
+      expect(clusters.connectionState).toBe("connected");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(asked()).toHaveLength(3);
+    });
+
+    it.each([true, false])("the return after a Cancel gives the cluster its refresh back, if it had one (%s)", async (had) => {
+      if (!had) resources.stopAutoRefresh();
       vi.mocked(probeCluster).mockReturnValueOnce(new Promise(() => {}));
       void clusters.switchCluster("staging");
       await vi.advanceTimersByTimeAsync(0);
@@ -1264,32 +1370,9 @@ describe("a cluster shown as unreachable that answers again (#796)", () => {
       await returning;
       expect(asked()).toEqual(["prod"]);
       expect([app.activeCluster, clusters.connectionState, starts()]).toEqual(["prod", "unreachable", 0]);
-      vi.mocked(listPods).mockReset().mockResolvedValue(scoped([]));
+      answers();
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(clusters.connectionState).toBe("connected");
-    });
-
-    it("a first connect that fails is asked again at the interval, without a probe or a watch", async () => {
-      resources.stopAutoRefresh();
-      app.activeCluster = null;
-      clusters.connectionState = "unknown";
-      vi.mocked(listPods).mockRejectedValueOnce(new Error("down")).mockRejectedValueOnce(new Error("down"));
-      await clusters.connectFirst("staging");
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect([clusters.connectionState, starts()]).toEqual(["unreachable", 0]);
-      expect(asked()).toEqual(["staging", "staging"]);
-      expect(probeCluster).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect([clusters.connectionState, starts()]).toEqual(["connected", 2]);
-    });
-
-    it("with the refresh off, one that fails is not asked again", async () => {
-      settings.refreshInterval.value = 0;
-      vi.mocked(listPods).mockRejectedValueOnce(new Error("down"));
-      await clusters.connectFirst("staging");
-      await vi.advanceTimersByTimeAsync(120_000);
-      expect(asked()).toEqual(["staging"]);
-      expect(clusters.connectionState).toBe("unreachable");
+      expect(clusters.connectionState).toBe(had ? "connected" : "unreachable");
     });
   });
 
