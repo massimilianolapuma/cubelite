@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Logs view offers the StatefulSets of the namespace you change to while the workload lists are still loading (#798). They could be missing from the workload menu for as long as the view stayed on that namespace.
 - When the app opens on the namespace of the kubeconfig context because you may not list every namespace, it says so also if the first load of that namespace got no answer (#804). The message, and what "Remember namespaces" stores, now come with the first load that succeeds; until then nothing said why only that namespace was shown. If you choose a namespace or start a switch before that, nothing is said or stored.
 - Vietnamese and some Cyrillic letters in names, logs and YAML are drawn in the font of the text around them (#810). The page's security policy blocked the smallest font files, so those letters came from a system font.
+- In a contrast theme the edge around a text button such as "Forget all", "Set up" or "Reset to default" no longer cuts its first and last letters (#805). Nothing changes in the other themes.
 
 ### Security
 

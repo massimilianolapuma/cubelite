@@ -63,8 +63,9 @@ export const BUTTON_CLASS =
 /** Borderless link that opens a web UI (Kibana, Grafana). */
 export const UI_LINK_CLASS =
   "focus-ring forced-edge type-body-sm flex items-center gap-1 rounded-full text-text-subtle hover:text-text-muted";
-/** Borderless link in the primary colour ("Set up"). */
-export const ACCENT_LINK_CLASS = "focus-ring forced-edge type-body-sm rounded-full font-semibold text-primary hover:brightness-110";
+/** Borderless link in the primary colour ("Set up"). Forced colours give it an edge: only there, room for it beside the words (#805). */
+export const ACCENT_LINK_CLASS =
+  "focus-ring forced-edge type-body-sm rounded-full font-semibold text-primary hover:brightness-110 forced-colors:px-2";
 
 /**
  * Stores the credentials typed for `endpoint` (or removes them when the
