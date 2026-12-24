@@ -333,6 +333,21 @@ describe.each(["preferences", "file-change"] as const)("the active context means
     expect([clusters.connectionState, clusters.unreachableReason, nodes()]).toEqual(["unreachable", "b is down", []]);
   });
 
+  it("a load of the old server that answers late does not make the new one, unreachable, connected (#796)", async () => {
+    const pods = deferred<ReturnType<typeof scoped<PodInfo>>>();
+    vi.mocked(tauri.listPods).mockReturnValueOnce(pods.promise);
+    const refreshing = resources.load();
+    repoint();
+    vi.mocked(tauri.listPods).mockRejectedValueOnce(new Error("b is down"));
+    await clusters.reloadKubeconfig(reason);
+    pods.resolve(scoped([podOf(A)]));
+    await refreshing;
+    expect([clusters.connectionState, clusters.unreachableReason, nodes()]).toEqual(["unreachable", "b is down", []]);
+    // Its own next answer does.
+    await resources.load();
+    expect([clusters.connectionState, nodes()]).toEqual(["connected", [B]]);
+  });
+
   it("says so", async () => {
     repoint();
     await clusters.reloadKubeconfig(reason);

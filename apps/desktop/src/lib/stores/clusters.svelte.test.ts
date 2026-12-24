@@ -1014,6 +1014,180 @@ describe("cancelSwitch returns to the cluster you came from (#693)", () => {
   });
 });
 
+describe("a cluster shown as unreachable that answers again (#796)", () => {
+  /** Watches the backend holds: started and not stopped yet. */
+  let live: Set<string>;
+  const watchedClusters = () => [...live].map((id) => id.split("/")[0]).sort();
+  const starts = () => vi.mocked(watchResources).mock.calls.length;
+
+  function hold<T>() {
+    let release!: (value: T) => void;
+    let fail!: (reason: Error) => void;
+    const promise = new Promise<T>((resolve, reject) => {
+      release = resolve;
+      fail = reject;
+    });
+    return { promise, release, fail };
+  }
+
+  /** What follows an answer has run: its state, its watches, its refresh timer. */
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  beforeEach(async () => {
+    await resources.stopWatching();
+    resources.stopAutoRefresh();
+    live = new Set();
+    let seq = 0;
+    vi.mocked(setContext).mockReset().mockResolvedValue(undefined);
+    vi.mocked(listPods).mockReset().mockResolvedValue(scoped([]));
+    vi.mocked(listNamespaces).mockReset().mockResolvedValue([]);
+    vi.mocked(listDeployments).mockReset().mockResolvedValue(scoped([]));
+    vi.mocked(watchResources).mockReset().mockImplementation(async (_kc, kind, _ns, cluster) => {
+      const id = `${cluster}/${kind}/${++seq}`;
+      live.add(id);
+      return id;
+    });
+    vi.mocked(unwatchResources).mockReset().mockImplementation(async (id) => void live.delete(id));
+    clusters.contexts = [...contexts];
+    app.view = "pods";
+    app.resetForClusterSwitch();
+    // prod does not answer.
+    vi.mocked(listPods).mockRejectedValueOnce(new Error("connection timed out"));
+    await clusters.retry();
+    expect([clusters.connectionState, clusters.unreachableReason]).toEqual(["unreachable", "connection timed out"]);
+    expect(live.size).toBe(0);
+    vi.clearAllMocks();
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    settings.refreshInterval.value = 0;
+    resources.stopAutoRefresh();
+    await resources.stopWatching();
+  });
+
+  it("any load that succeeds ends it, and starts the watches and the refresh once, as Retry does", async () => {
+    const refresh = vi.spyOn(resources, "applyRefreshInterval");
+    const discover = vi.spyOn(dynamic, "discover");
+    await resources.load();
+    expect([clusters.connectionState, clusters.unreachableReason]).toEqual(["connected", null]);
+    await settled();
+    expect(watchedClusters()).toEqual(["prod", "prod"]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(integrationsDetect).toHaveBeenCalledTimes(1);
+    expect(discover.mock.calls).toEqual([["prod"]]);
+    // One load, and the next ones find nothing to end: no loop, no second watch.
+    expect(listPods).toHaveBeenCalledTimes(1);
+    await resources.load();
+    await settled();
+    expect(starts()).toBe(2);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    refresh.mockRestore();
+    discover.mockRestore();
+  });
+
+  it("the timed refresh that was already running ends it", async () => {
+    vi.useFakeTimers();
+    settings.refreshInterval.value = 10;
+    resources.applyRefreshInterval();
+    vi.mocked(listPods).mockRejectedValueOnce(new Error("still down"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(clusters.connectionState).toBe("unreachable");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(clusters.connectionState).toBe("connected");
+    expect(watchedClusters()).toEqual(["prod", "prod"]);
+    expect(listPods).toHaveBeenCalledTimes(2);
+  });
+
+  it("a load that fails leaves it, and asks nothing again by itself", async () => {
+    vi.mocked(listPods).mockRejectedValueOnce(new Error("still down"));
+    await resources.load();
+    await settled();
+    expect(clusters.connectionState).toBe("unreachable");
+    expect(listPods).toHaveBeenCalledTimes(1);
+    expect(starts()).toBe(0);
+  });
+
+  it("Retry starts the watches once", async () => {
+    await clusters.retry();
+    await settled();
+    expect(clusters.connectionState).toBe("connected");
+    expect(starts()).toBe(2);
+    expect(watchedClusters()).toEqual(["prod", "prod"]);
+    expect(integrationsDetect).toHaveBeenCalledTimes(1);
+  });
+
+  it("a load that answers while a Retry still waits ends it, and the Retry adds nothing", async () => {
+    const waiting = hold<ScopedList<PodInfo>>();
+    vi.mocked(listPods).mockReturnValueOnce(waiting.promise);
+    const retrying = clusters.retry();
+    await resources.load();
+    await settled();
+    expect(clusters.connectionState).toBe("connected");
+    waiting.fail(new Error("too late"));
+    await retrying;
+    await settled();
+    expect(clusters.connectionState).toBe("connected");
+    expect(starts()).toBe(2);
+    expect(watchedClusters()).toEqual(["prod", "prod"]);
+  });
+
+  it("a late answer of the cluster left does not end the state of the one on screen", async () => {
+    const late = hold<ScopedList<PodInfo>>();
+    vi.mocked(listPods).mockReturnValueOnce(late.promise);
+    const loading = resources.load();
+    vi.mocked(probeCluster).mockResolvedValueOnce({
+      context: "staging", reachable: false, version: null, node_count: null, pod_count: null, issue_pod_count: null, capacity: null, error: "down",
+    });
+    await clusters.switchCluster("staging");
+    expect(clusters.connectionState).toBe("unreachable");
+    late.release(scoped([]));
+    await loading;
+    await settled();
+    expect([clusters.connectionState, clusters.unreachableReason]).toEqual(["unreachable", "down"]);
+    expect(starts()).toBe(0);
+  });
+
+  it("nor does an answer that comes while a switch away connects, or the one its Cancel dropped", async () => {
+    const late = hold<ScopedList<PodInfo>>();
+    vi.mocked(listPods).mockReturnValueOnce(late.promise);
+    const loading = resources.load();
+    const stopping = hold<void>();
+    const stop = vi.spyOn(resources, "stopWatching").mockReturnValueOnce(stopping.promise);
+    const switching = clusters.switchCluster("staging");
+    late.release(scoped([]));
+    await loading;
+    await settled();
+    expect([clusters.connectionState, starts()]).toEqual(["unreachable", 0]);
+    // The Cancel's own load answers: prod is back, watched once.
+    const refresh = vi.spyOn(resources, "applyRefreshInterval");
+    await clusters.cancelSwitch();
+    stopping.release();
+    await switching;
+    await settled();
+    expect(clusters.connectionState).toBe("connected");
+    expect(starts()).toBe(2);
+    expect(watchedClusters()).toEqual(["prod", "prod"]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    refresh.mockRestore();
+    stop.mockRestore();
+  });
+
+  it("a first connect that was cancelled stays so when the lists it had asked for arrive", async () => {
+    app.activeCluster = null;
+    const late = hold<ScopedList<PodInfo>>();
+    vi.mocked(listPods).mockReturnValueOnce(late.promise);
+    const switching = clusters.switchCluster("staging");
+    await vi.waitFor(() => expect(listPods).toHaveBeenCalled());
+    await clusters.cancelSwitch();
+    late.release(scoped([]));
+    await switching;
+    await settled();
+    expect([clusters.connectionState, clusters.unreachableReason]).toEqual(["unreachable", "Connection cancelled"]);
+    expect(starts()).toBe(0);
+  });
+});
+
 describe("a scale held in the debounce on a cluster switch (#682)", () => {
   beforeEach(() => {
     mutations.cancelDrafts();

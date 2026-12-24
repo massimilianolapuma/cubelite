@@ -137,6 +137,12 @@ class ClustersStore {
   #known: ReadonlyMap<string, ContextInfo> = new Map();
   /** The last context write sent, settled or not: each write waits for the one before. */
   #contextWrites: Promise<unknown> = Promise.resolve();
+  /** The last time a load ended "unreachable" (`#answered`), another promise each time. */
+  #recovery: Promise<void> | null = null;
+
+  constructor() {
+    resources.onAnswer = () => this.#answered();
+  }
 
   /**
    * Write `name` as the kubeconfig's current-context once the write sent
@@ -676,8 +682,12 @@ class ClustersStore {
           })
         : Promise.resolve();
     // As retry() does, without waiting for the context write.
+    const recovery = this.#recovery;
     const ok = await resources.load();
-    if (epoch === this.#switchEpoch && app.activeCluster === from) {
+    if (this.#recovery !== recovery) {
+      // Its state was "unreachable", and this load's answer has ended it.
+      await this.#recovery;
+    } else if (epoch === this.#switchEpoch && app.activeCluster === from) {
       this.connectionState = ok ? "connected" : "unreachable";
       this.unreachableReason = ok ? null : resources.error;
       if (ok) {
@@ -713,6 +723,8 @@ class ClustersStore {
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === stay }));
     }
     resources.stopAutoRefresh();
+    // The lists the switch asked for would end the state below when they arrive (#796).
+    resources.clear();
     this.connectionState = "unreachable";
     this.unreachableReason = CONNECTION_CANCELLED;
     await resources.stopWatching();
@@ -735,16 +747,37 @@ class ClustersStore {
     // Fresh discovery first: the loads below wait for it.
     if (app.activeCluster) void dynamic.discover(app.activeCluster, true);
     const epoch = this.#switchEpoch;
+    const recovery = this.#recovery;
     const ok = await resources.load();
     // A switch started meanwhile: the state and the watches are its own.
     if (epoch !== this.#switchEpoch) return;
-    this.connectionState = ok ? "connected" : "unreachable";
-    this.unreachableReason = ok ? null : resources.error;
-    if (ok) {
-      await resources.startWatching();
-      resources.applyRefreshInterval();
-      if (app.activeCluster) void integrations.detect(app.activeCluster);
-    }
+    // This load, or another one meanwhile, has ended "unreachable" already.
+    if (this.#recovery !== recovery) return void (await this.#recovery);
+    if (ok) return this.#connected(epoch);
+    this.connectionState = "unreachable";
+    this.unreachableReason = resources.error;
+  }
+
+  /**
+   * A load of the cluster on screen was answered (#796). Shown as unreachable,
+   * it no longer is, whoever asked: a namespace choice, the timed refresh, a
+   * Retry. While a switch runs the state is the switch's to say.
+   */
+  #answered(): void {
+    if (this.connectionState !== "unreachable" || app.connecting !== null || app.activeCluster === null) return;
+    // Its kinds, if it never told them; a Retry has asked already.
+    void dynamic.discover(app.activeCluster);
+    this.#recovery = this.#connected(this.#switchEpoch);
+  }
+
+  /** The active cluster answered a Retry, or by itself: connected, watched and refreshed. */
+  async #connected(epoch: number): Promise<void> {
+    this.connectionState = "connected";
+    this.unreachableReason = null;
+    await resources.startWatching();
+    if (epoch !== this.#switchEpoch) return;
+    resources.applyRefreshInterval();
+    if (app.activeCluster) void integrations.detect(app.activeCluster);
   }
 }
 

@@ -215,6 +215,12 @@ class ResourcesStore {
   /** Pods per namespace from the last all-namespaces load (drives the ns menu); 0 for those listed then without pods. */
   #allNsPodCounts = $state.raw<Record<string, number> | null>(null);
 
+  /**
+   * Told of each load the cluster on screen answered, for what is shown. Set by
+   * `clusters`, which imports this store: a load ends "unreachable" (#796).
+   */
+  onAnswer: (() => void) | null = null;
+
   #loadSeq = 0;
   #extraSeq = 0;
   #overviewSeq = 0;
@@ -322,6 +328,7 @@ class ResourcesStore {
       const gone = this.#goneSinceRestore(cluster, nsRefused);
       if (gone.length > 0) return await this.#leaveOut(cluster, gone);
       this.#settleRestore(cluster);
+      this.onAnswer?.();
       void this.#loadMetrics(kc, selected, cluster, current);
       // Keep the currently open extra view in sync with refresh/watch cycles.
       if (isExtraKind(app.view)) void this.loadKind(app.view);
