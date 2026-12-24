@@ -5,6 +5,7 @@
  * while it runs stays on that cluster.
  */
 
+import type { ExpectedCluster } from "#lib/tauri.ts";
 import { app } from "./app.svelte";
 
 export interface ClusterRef {
@@ -17,12 +18,18 @@ export interface ClusterRef {
    * the same context another server. Absent while it never did.
    */
   repoint?: number;
+  /**
+   * What the context meant when this was taken, as the lists showed it (#808).
+   * It goes with every change, and the backend refuses one whose context means
+   * something else by then. Null for a context the kubeconfig does not have.
+   */
+  expected: ExpectedCluster | null;
 }
 
 /** The context `cluster` of the active kubeconfig, as it is now. */
 export function clusterRef(cluster: string): ClusterRef {
   const repoint = app.repointsOf(cluster);
-  const ref: ClusterRef = { kubeconfig: app.kubeconfigPath, cluster };
+  const ref: ClusterRef = { kubeconfig: app.kubeconfigPath, cluster, expected: app.expectedOf(cluster) };
   return repoint === undefined ? ref : { ...ref, repoint };
 }
 
@@ -41,6 +48,11 @@ export function contextKey(cluster: string | null): string | null {
 /** A kubeconfig reload has made `ref`'s context another server since it was taken. */
 export function isRepointed(ref: ClusterRef): boolean {
   return ref.repoint !== app.repointsOf(ref.cluster);
+}
+
+/** The cluster of `ref` in words: a context that has changed names another server now. */
+export function clusterName(ref: ClusterRef): string {
+  return isRepointed(ref) ? `the previous server of ${ref.cluster}` : ref.cluster;
 }
 
 /**
@@ -67,6 +79,6 @@ export function refKey(ref: ClusterRef, namespace: string, name: string): string
  * context that has changed would say the wrong server: it says the previous one.
  */
 export function elsewhere(ref: ClusterRef): string {
-  if (isRepointed(ref)) return ` on the previous server of ${ref.cluster}`;
+  if (isRepointed(ref)) return ` on ${clusterName(ref)}`;
   return onScreen(ref) ? "" : ` on ${ref.cluster}`;
 }

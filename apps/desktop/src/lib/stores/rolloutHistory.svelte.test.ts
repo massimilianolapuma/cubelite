@@ -454,7 +454,7 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     await rolloutHistory.startReview();
     expect(history).toHaveBeenCalledTimes(2);
     expect(compare).toHaveBeenLastCalledWith(KC, "default", "api", 7, 5, "prod");
-    expect(rollback).toHaveBeenCalledWith(KC, "default", "api", 5, 4, true, "prod");
+    expect(rollback).toHaveBeenCalledWith(KC, "default", "api", 5, 4, true, "prod", null);
     expect(rolloutHistory.step).toBe("review");
     expect(rolloutHistory.review).toEqual(BACK);
     expect(rolloutHistory.dryRun).toBe("ok");
@@ -490,7 +490,7 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     rollback.mockResolvedValueOnce(written());
     history.mockResolvedValueOnce(MOVED);
     expect(await rolloutHistory.rollBack()).toBe(true);
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 3, false, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 3, false, "prod", null);
     expect(rolloutHistory.opened).toBeNull();
     expect(rolloutHistory.step).toBe("compare");
     // On screen: the toast does not name the cluster (#685).
@@ -535,7 +535,7 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     rollback.mockRejectedValueOnce(CHANGED).mockResolvedValueOnce({ ...dryRun() });
     history.mockResolvedValueOnce(HISTORY).mockResolvedValueOnce(MOVED);
     await rolloutHistory.startReview();
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod", null);
     expect(rolloutHistory.dryRun).toBe("ok");
     // Nothing was reviewed yet: nothing to say.
     expect(rolloutHistory.changed).toBe(false);
@@ -551,12 +551,12 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     expect(rolloutHistory.changed).toBe(true);
     expect(rolloutHistory.rollingBack).toBe(false);
     expect(rolloutHistory.dryRun).toBe("ok");
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod", null);
     expect(toasts.items).toEqual([]);
     // Confirmed again: the write carries the new generation.
     rollback.mockResolvedValueOnce(written());
     expect(await rolloutHistory.rollBack()).toBe(true);
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, false, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, false, "prod", null);
   });
 
   it("changed twice: Try again instead of a dead end", async () => {
@@ -571,7 +571,7 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     await rolloutHistory.retryReview();
     expect(rolloutHistory.dryRun).toBe("ok");
     expect(rolloutHistory.retryable).toBe(false);
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod", null);
   });
 
   it("a history that cannot be read inside the rebuild says why, with Try again", async () => {
@@ -604,7 +604,7 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     await showing;
     await writing;
     expect(rolloutHistory.dryRun).toBe("ok");
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 4, true, "prod", null);
   });
 
   it("shows a refused write in the review, and stays open", async () => {
@@ -668,7 +668,7 @@ describe("rolloutHistory: the rollback (#663 §3.3)", () => {
     app.namespaces = ["payments"];
     write.resolve(written());
     expect(await writing).toBe(true);
-    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 3, false, "prod");
+    expect(rollback).toHaveBeenLastCalledWith(KC, "default", "api", 5, 3, false, "prod", null);
     expect(toasts.items.map((t) => t.message)).toEqual(["api rolled back to revision 5 (now revision 8)"]);
     expect(rolloutHistory.opened).toBeNull();
     expect(history).toHaveBeenCalledTimes(reads);

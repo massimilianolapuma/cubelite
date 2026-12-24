@@ -190,6 +190,22 @@ pub struct ContextInfo {
     /// context authenticates as, found like `cluster_source`.
     #[serde(default)]
     pub user_source: Option<String>,
+
+    /// SHA-256 of the CA certificates the server is checked against, the same
+    /// whether they are inline or in a file. Public, so it can be kept. `None`
+    /// when the kubeconfig names no CA, or the certificate is not checked;
+    /// [`crate::CA_UNREADABLE`] when it names one that cannot be read.
+    #[serde(default)]
+    pub cluster_ca: Option<String>,
+
+    /// What the kubeconfig says of the connection, as one opaque value: whether
+    /// the certificate is checked, against which CA and name, the proxy, and the
+    /// exec plugin with its arguments and environment. Two are equal when all of
+    /// it is. No tokens, client certificates or passwords in it: those are
+    /// renewed. Keyed with a value made at each start, as the environment can
+    /// hold secrets: it means nothing outside this process and is never kept.
+    #[serde(default)]
+    pub connection_mark: Option<String>,
 }
 
 /// One entry of the resolved kubeconfig file list (`KUBECONFIG` or the

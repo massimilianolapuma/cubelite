@@ -48,7 +48,7 @@ describe("deletePod", () => {
     expect(mutations.isDeleting("default", "api-0")).toBe(true);
     const ok = await promise;
     expect(ok).toBe(true);
-    expect(deletePod).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api-0", "prod");
+    expect(deletePod).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api-0", "prod", null);
     expect(mutations.isDeleting("default", "api-0")).toBe(false);
     expect(toasts.items[0]).toMatchObject({ tone: "ok" });
   });
@@ -67,7 +67,7 @@ describe("restartDeployment", () => {
     const promise = mutations.restartDeployment("default", "api");
     expect(mutations.isRestarting("default", "api")).toBe(true);
     expect(await promise).toBe(true);
-    expect(restartDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", "prod");
+    expect(restartDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", "prod", null);
     expect(mutations.isRestarting("default", "api")).toBe(false);
   });
 });
@@ -77,7 +77,7 @@ describe("scaleDeployment", () => {
     const promise = mutations.scaleDeployment("default", "api", 4);
     expect(mutations.pendingScale("default", "api")).toBe(4);
     expect(await promise).toBe(true);
-    expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod");
+    expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod", null);
     expect(mutations.pendingScale("default", "api")).toBeNull();
   });
 
@@ -96,7 +96,7 @@ describe("a held scale goes to the cluster it was made on (#682)", () => {
     app.kubeconfigPath = "/other/kubeconfig";
     await vi.advanceTimersByTimeAsync(SCALE_DEBOUNCE_MS);
     expect(scaleDeployment).toHaveBeenCalledOnce();
-    expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod");
+    expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod", null);
   });
 
   it("checks the lock of the cluster it was made on, not of the active one", async () => {
@@ -119,7 +119,7 @@ describe("a held scale goes to the cluster it was made on (#682)", () => {
     mutations.nudgeScale("default", "api", 3, 1);
     app.activeCluster = "staging";
     await vi.advanceTimersByTimeAsync(SCALE_DEBOUNCE_MS);
-    expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod");
+    expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod", null);
   });
 
   it("cancelDrafts drops every held scale and sends nothing", async () => {
@@ -141,7 +141,7 @@ describe("a held scale goes to the cluster it was made on (#682)", () => {
     expect(mutations.pendingScale("default", "api")).toBe(4);
     await vi.advanceTimersByTimeAsync(SCALE_DEBOUNCE_MS);
     expect(scaleDeployment).toHaveBeenCalledOnce();
-    expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod");
+    expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 4, "prod", null);
   });
 });
 
@@ -200,7 +200,7 @@ describe("on a read-only cluster (#662)", () => {
 
 describe("an action stays on the cluster it was started on (#685)", () => {
   const KC = "/home/u/.kube/config";
-  const PROD = { kubeconfig: KC, cluster: "prod" };
+  const PROD = { kubeconfig: KC, cluster: "prod", expected: null };
 
   function deferred() {
     let resolve!: () => void;
@@ -220,7 +220,7 @@ describe("an action stays on the cluster it was started on (#685)", () => {
   it("a delete confirmed after a switch goes to the cluster its dialog was opened on, and says where", async () => {
     app.activeCluster = "staging";
     expect(await mutations.deletePod("default", "api-0", PROD)).toBe(true);
-    expect(deletePod).toHaveBeenCalledWith(KC, "default", "api-0", "prod");
+    expect(deletePod).toHaveBeenCalledWith(KC, "default", "api-0", "prod", null);
     expect(toasts.items.at(-1)).toMatchObject({ message: "Pod api-0 deleted on prod", tone: "ok" });
     await settle();
     // The list on screen is staging's: nothing of prod to reload.
@@ -262,7 +262,7 @@ describe("an action stays on the cluster it was started on (#685)", () => {
     expect(mutations.isRestarting("default", "api")).toBe(false);
     request.resolve();
     expect(await pending).toBe(true);
-    expect(restartDeployment).toHaveBeenCalledWith(KC, "default", "api", "prod");
+    expect(restartDeployment).toHaveBeenCalledWith(KC, "default", "api", "prod", null);
     expect(toasts.items.at(-1)).toMatchObject({ message: "Rollout restart of api triggered on prod", tone: "ok" });
     await settle();
     expect(listPods).not.toHaveBeenCalled();
@@ -289,7 +289,7 @@ describe("an action stays on the cluster it was started on (#685)", () => {
 
     request.resolve();
     await vi.advanceTimersByTimeAsync(0);
-    expect(scaleDeployment).toHaveBeenCalledWith(KC, "default", "api", 4, "prod");
+    expect(scaleDeployment).toHaveBeenCalledWith(KC, "default", "api", 4, "prod", null);
     expect(toasts.items.at(-1)).toMatchObject({ message: "api scaled to 4 on prod", tone: "ok" });
     expect(listPods).not.toHaveBeenCalled();
   });
@@ -297,7 +297,7 @@ describe("an action stays on the cluster it was started on (#685)", () => {
   it("an explicit scale goes to the cluster it is given", async () => {
     app.activeCluster = "staging";
     expect(await mutations.scaleDeployment("default", "api", 2, PROD)).toBe(true);
-    expect(scaleDeployment).toHaveBeenCalledWith(KC, "default", "api", 2, "prod");
+    expect(scaleDeployment).toHaveBeenCalledWith(KC, "default", "api", 2, "prod", null);
     expect(toasts.items.at(-1)?.message).toBe("api scaled to 2 on prod");
   });
 

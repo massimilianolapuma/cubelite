@@ -474,3 +474,59 @@ test("forced colours: the badges keep an edge, and every mark takes the text's s
   expect(timed.style).toBe("solid");
   expect(timed.width).toBeGreaterThanOrEqual(1);
 });
+
+// #809: what is set for a server is not another's of the same name.
+test("a name that comes to mean another server: no Always and no unlock of the first, which has its Always when it comes back", async ({ page }) => {
+  await boot(page);
+  const move = (server: string | null) =>
+    page.evaluate((url) => {
+      window.__repointed = url === null ? undefined : { "aks-prod-01-emm": { server: url, pods: [{ name: "lab-0", namespace: "default" }] } };
+      window.__emitTauriEvent?.("kubeconfig-changed", { paths: ["/home/test/.kube/config"] });
+    }, server);
+
+  await unlockFromChip(page, "5 minutes");
+  await page.getByRole("dialog").getByRole("button", { name: "Make writable" }).click();
+  await expect(access(page)).toHaveAttribute("data-access", "timed");
+  await move("https://other:6443");
+  await expect(access(page)).toHaveAttribute("data-access", "read_only");
+  const panel = await openDeployment(page);
+  await expectBlocked(panel.getByRole("button", { name: "Rollout Restart" }));
+  await page.keyboard.press("Escape");
+
+  // The unlock ended with the move: the first server does not have it back.
+  await move(null);
+  await expect(page.getByText(/changed in the kubeconfig/)).toHaveCount(2);
+  await expect(access(page)).toHaveAttribute("data-access", "read_only");
+
+  // Always is kept, for that server alone.
+  await unlockFromChip(page, "Always");
+  await page.getByRole("dialog").getByRole("button", { name: "Make writable" }).click();
+  await expect(access(page)).toHaveCount(0);
+  await move("https://other:6443");
+  await expect(access(page)).toHaveAttribute("data-access", "read_only");
+  await move(null);
+  await expect(access(page)).toHaveCount(0);
+});
+
+test("a read-only name stays read-only on another cluster, and says why", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const contexts = [{ ...FIXTURES.contexts[1], name: "minikube", is_active: true }];
+  await page.addInitScript(tauriMockScript({ contexts, clusterAccess: { minikube: "read_only" } }));
+  await page.addInitScript(() => window.localStorage.setItem("cubelite.onboardingSeen", "true"));
+  await page.goto("/");
+  await expect(access(page)).toHaveAttribute("title", "Read-only");
+  await page.evaluate(() => {
+    window.__repointed = { minikube: { ca: "made again", pods: [] } };
+    window.__emitTauriEvent?.("kubeconfig-changed", { paths: ["/home/test/.kube/config"] });
+  });
+  const why = "Its cluster changed, and the one before was protected.";
+  await expect(access(page)).toHaveAttribute("title", `Read-only. ${why}`);
+  const panel = await openDeployment(page);
+  await expect(panel.getByTestId("read-only-notice")).toContainText(`minikube is read-only. ${why}`);
+  await header(page).getByRole("button", { name: /^minikube/ }).click();
+  await expect(page.getByTestId("access-kept")).toContainText(why);
+  await page.getByRole("menuitem", { name: "Make writable for" }).click();
+  await page.getByRole("menuitem", { name: "Always", exact: true }).click();
+  await page.getByRole("dialog", { name: "Make minikube writable?" }).getByRole("button", { name: "Make writable" }).click();
+  await expect(access(page)).toHaveCount(0);
+});

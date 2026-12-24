@@ -4,10 +4,13 @@ mod stubs;
 
 use std::time::Duration;
 
+use cubelite_core::context::list_context_infos_in;
 use cubelite_core::exec::{start_exec, ExecChannel, ExecLine};
 use cubelite_core::logs::stream_pod_logs;
 use cubelite_core::portforward::forward_pod_port;
-use cubelite_core::{KubeClient, ResourceInfo, ResourceType, ResourceWatcher, WatchEvent};
+use cubelite_core::{
+    ExpectedCluster, KubeClient, ResourceInfo, ResourceType, ResourceWatcher, WatchEvent,
+};
 use futures::StreamExt;
 use serde_json::json;
 use stubs::{api_server, Api, Kind, Kubeconfig, Proxy, Tls, HOST, TOKEN};
@@ -392,4 +395,32 @@ async fn the_certificate_of_an_https_proxy_is_checked() {
         assert_eq!(client.server_version().await.is_ok(), accepted);
         assert_eq!(!proxy.asked().is_empty(), accepted);
     }
+}
+
+/// A change says which cluster it is for (#808): also through a proxy, which is
+/// part of what the context means.
+#[tokio::test]
+async fn a_change_goes_through_the_proxy_the_context_had_and_no_other() {
+    let tls = Tls::new();
+    let api = api_server(Some(tls.clone())).await;
+    let proxy = Proxy::start(Kind::Http(None), api).await;
+    let url = format!("http://127.0.0.1:{}", proxy.addr.port());
+    let file = Kubeconfig::new(&format!("https://{HOST}:6443"), Some(&url), Some(&tls));
+    file.client().await.expect("client");
+    let path = file.path.clone();
+    let seen = list_context_infos_in(Some(&path)).expect("contexts");
+    let expected: ExpectedCluster =
+        serde_json::from_value(serde_json::to_value(&seen[0]).expect("json")).expect("expected");
+
+    let client = KubeClient::new_expecting(&path, &seen[0].name, &expected)
+        .await
+        .expect("the same context");
+    assert_eq!(client.server_version().await.expect("version"), "v1.32.0");
+    assert_eq!(proxy.asked(), [format!("CONNECT {HOST}:6443")]);
+
+    let text = std::fs::read_to_string(&path).expect("read");
+    std::fs::write(&path, text.replace(&url, "http://127.0.0.1:9")).expect("write");
+    let refused = KubeClient::new_expecting(&path, &seen[0].name, &expected).await;
+    let refused = refused.err().expect("another way there").to_string();
+    assert!(refused.contains("connects in another way"), "{refused}");
 }

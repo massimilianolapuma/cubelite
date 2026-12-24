@@ -16,7 +16,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-const PROD: ClusterRef = { kubeconfig: "/home/u/.kube/config", cluster: "prod" };
+const PROD: ClusterRef = { kubeconfig: "/home/u/.kube/config", cluster: "prod", expected: null };
 
 let copy: ReturnType<
   typeof vi.fn<(ns: string, name: string, key: string, seconds: number, on: ClusterRef) => Promise<CopyFormat>>

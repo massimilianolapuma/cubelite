@@ -28,3 +28,11 @@ export function isReadOnlyError(e: unknown): e is ReadOnlyError {
   const { kind, context } = e as { kind?: unknown; context?: unknown };
   return kind === "read_only" && typeof context === "string";
 }
+
+/**
+ * The command was refused because its context means another cluster than the
+ * one it was meant for (#808): the kubeconfig was edited. Matched on `kind`.
+ */
+export function isAnotherServer(e: unknown): boolean {
+  return hasMessage(e) && (e as { kind?: unknown }).kind === "another_server";
+}

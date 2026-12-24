@@ -218,6 +218,8 @@
 	}
 
 	const hint = 'type-body-sm mt-0.5 text-text-muted';
+
+	const ids = $props.id();
 </script>
 
 {#if clusters.contexts.length === 0}
@@ -232,7 +234,7 @@
 			</tr>
 		</thead>
 		<tbody>
-			{#each clusters.contexts as ctx (ctx.name)}
+			{#each clusters.contexts as ctx, i (ctx.name)}
 				{@const access = clusterSettings.accessOf(ctx.name)}
 				{@const until = clusterSettings.writableUntil(ctx.name)}
 				{@const offer = offersLock(ctx.name)}
@@ -275,7 +277,7 @@
 								<DropdownMenu.Root>
 									<DropdownMenu.Trigger>
 										{#snippet child({ props })}
-											<Button {...props} variant="text" size="inline" aria-label="Make writable: {ctx.name}">
+											<Button {...props} variant="text" size="inline" aria-label="Make writable: {ctx.name}" aria-describedby={clusterSettings.keptReason(ctx.name) === null ? undefined : `${ids}-kept-${i}`}>
 												Make writable
 												<ChevronDown class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 											</Button>
@@ -299,6 +301,10 @@
 								</Button>
 							{/if}
 						</div>
+						{#if clusterSettings.keptReason(ctx.name) !== null}
+							<!-- Why it is read-only though nobody made it so: wraps under the state, never widens the column. -->
+							<p id="{ids}-kept-{i}" class="type-body-sm w-0 min-w-full whitespace-normal text-text-muted">{clusterSettings.keptReason(ctx.name)}</p>
+						{/if}
 					</td>
 				</tr>
 				{#if offer}

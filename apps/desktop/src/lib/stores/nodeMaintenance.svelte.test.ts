@@ -27,7 +27,7 @@ import { resources } from "./resources.svelte";
 import { toasts } from "./toasts.svelte";
 
 const KC = "/home/u/.kube/config";
-const PROD = { kubeconfig: KC, cluster: "prod-aks" };
+const PROD = { kubeconfig: KC, cluster: "prod-aks", expected: null };
 
 function deferred() {
   let resolve!: () => void;
@@ -85,7 +85,7 @@ describe("nodeMaintenance.setSchedulable", () => {
     vi.mocked(setNodeSchedulable).mockReturnValueOnce(request.promise);
     const write = nodeMaintenance.setSchedulable("aks-pool1-1", false);
     expect(nodeMaintenance.isPending("aks-pool1-1")).toBe(true);
-    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", false, "prod-aks");
+    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", false, "prod-aks", null);
     request.resolve();
     expect(await write).toBe(true);
     expect(nodeMaintenance.isPending("aks-pool1-1")).toBe(false);
@@ -94,7 +94,7 @@ describe("nodeMaintenance.setSchedulable", () => {
 
   it("uncordons with its own toast", async () => {
     expect(await nodeMaintenance.setSchedulable("aks-pool1-1", true)).toBe(true);
-    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", true, "prod-aks");
+    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", true, "prod-aks", null);
     expect(toasts.items.at(-1)?.message).toBe("aks-pool1-1 uncordoned: it takes new pods again.");
   });
 
@@ -159,7 +159,7 @@ describe("nodeMaintenance: bound to the cluster it was started on (#685)", () =>
     expect(nodeMaintenance.isPending("aks-pool1-1", PROD)).toBe(true);
     request.resolve();
     expect(await write).toBe(true);
-    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", false, "prod-aks");
+    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", false, "prod-aks", null);
     expect(toasts.items.at(-1)?.message).toBe("aks-pool1-1 cordoned on prod-aks: it takes no new pods.");
     expect(listNodes).not.toHaveBeenCalled();
   });
@@ -179,7 +179,7 @@ describe("nodeMaintenance: bound to the cluster it was started on (#685)", () =>
   it("an explicit cluster is written to, whatever is active", async () => {
     app.activeCluster = "staging";
     expect(await nodeMaintenance.setSchedulable("aks-pool1-1", false, PROD)).toBe(true);
-    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", false, "prod-aks");
+    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", false, "prod-aks", null);
   });
 });
 

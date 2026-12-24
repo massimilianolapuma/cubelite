@@ -183,7 +183,8 @@ class ResourceEditorStore {
   async review(): Promise<void> {
     const facts = this.facts;
     const target = this.target;
-    if (facts === null || target === null || this.applying) return;
+    const on = this.#on;
+    if (facts === null || target === null || on === null || this.applying) return;
     if (this.mode === "adjust") {
       if (!this.canReview) return;
       this.step = "review";
@@ -196,13 +197,14 @@ class ResourceEditorStore {
     const seq = ++this.#dryRunSeq;
     try {
       const answer = await applyResources(
-        this.#on?.kubeconfig ?? "",
+        on.kubeconfig,
         target.namespace,
         target.name,
         proposal,
         facts.seen,
         true,
-        this.#on?.cluster,
+        on.cluster,
+        on.expected,
       );
       if (seq !== this.#dryRunSeq) return;
       this.evaluation = answer;
@@ -239,7 +241,7 @@ class ResourceEditorStore {
     this.applyError = null;
     this.#pendingApplies = { ...this.#pendingApplies, [k]: true };
     try {
-      await applyResources(on.kubeconfig, target.namespace, target.name, proposal, facts.seen, false, on.cluster);
+      await applyResources(on.kubeconfig, target.namespace, target.name, proposal, facts.seen, false, on.cluster, on.expected);
       this.applying = false;
       this.close();
       // After a switch the toast names the cluster, and the lists on screen are another cluster's.
@@ -273,7 +275,7 @@ class ResourceEditorStore {
     const on = activeClusterRef();
     if (on === null) return false;
     try {
-      await clearResourcesOverride(on.kubeconfig, deployment.namespace, deployment.name, on.cluster);
+      await clearResourcesOverride(on.kubeconfig, deployment.namespace, deployment.name, on.cluster, on.expected);
       toasts.push(`Override mark removed from ${deployment.name}${elsewhere(on)}`, "ok");
       if (onScreen(on)) void resources.load();
       return true;

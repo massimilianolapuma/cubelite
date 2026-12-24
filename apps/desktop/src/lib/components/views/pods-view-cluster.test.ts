@@ -133,7 +133,7 @@ describe("the Delete pod dialog and a cluster switch", () => {
     request.resolve();
     await settle();
 
-    expect(deletePod).toHaveBeenCalledWith(KC, "default", "api-0", "prod");
+    expect(deletePod).toHaveBeenCalledWith(KC, "default", "api-0", "prod", null);
     expect(toasts.items.at(-1)?.message).toBe("Pod api-0 deleted on prod");
     expect(app.selectedPod).not.toBeNull();
   });
@@ -169,7 +169,7 @@ describe("the panel's Restart of a pod with no controller", () => {
 
     await press("Restart");
     await fireEvent.click(within(deleteDialog()!).getByRole("button", { name: "Delete Pod" }));
-    await vi.waitFor(() => expect(deletePod).toHaveBeenCalledWith(KC, "default", "api-0", "prod"));
+    await vi.waitFor(() => expect(deletePod).toHaveBeenCalledWith(KC, "default", "api-0", "prod", null));
   });
 
   it("its Delete does not speak of a restart", async () => {
@@ -200,7 +200,7 @@ describe("the panel's Restart across a switch", () => {
     request.resolve();
     await settle();
 
-    expect(deletePod).toHaveBeenCalledWith(KC, "default", "api-0", "prod");
+    expect(deletePod).toHaveBeenCalledWith(KC, "default", "api-0", "prod", null);
     expect(app.selectedPod).not.toBeNull();
   });
 });
@@ -225,7 +225,7 @@ describe("a YAML apply that runs through a switch", () => {
     const request = await applying();
     request.resolve();
     await settle();
-    expect(applyResourceYaml).toHaveBeenCalledWith(KC, "pod", "default", "api-0", expect.any(String), "prod");
+    expect(applyResourceYaml).toHaveBeenCalledWith(KC, "pod", "default", "api-0", expect.any(String), "prod", null);
     expect(toasts.items.at(-1)).toMatchObject({ message: "api-0 applied on prod", tone: "ok" });
   });
 

@@ -12,6 +12,7 @@ import {
   unwatchKubeconfig,
   watchKubeconfig,
   type ContextInfo,
+  type ExpectedCluster,
   type KubeconfigLoadError,
   type KubeconfigLoadErrorKind,
   type KubeconfigSources,
@@ -23,6 +24,7 @@ import { isRefusal } from "#lib/overview-summary.ts";
 import { app, type ClusterSession } from "./app.svelte";
 import { clusterSettings } from "./cluster-settings.svelte";
 import { integrations } from "./integrations.svelte";
+import { drains } from "./drains.svelte";
 import { dynamic } from "./dynamic.svelte";
 import { logPanel } from "./logPanel.svelte";
 import { mutations } from "./mutations.svelte";
@@ -103,8 +105,47 @@ interface SwitchOrigin {
   autoRefresh: boolean;
 }
 
+/** One read of the kubeconfig. */
+interface KubeconfigRead {
+  found: KubeconfigSources;
+  contexts: ContextInfo[];
+}
+
+/** An action the backend refused, as its context means another cluster by now. */
+interface Refused {
+  context: string;
+  /** The refusal's words, which the action's own toast ends with. */
+  message: string;
+}
+
+/** What a refused action made the app read. */
+interface CaughtUp {
+  at: number;
+  read: string;
+  /** The load it started, if it did. */
+  loaded: Promise<void> | null;
+}
+
+/**
+ * How late the watch can tell of an edit that a refused action has found: it
+ * waits half a second for the writer, and longer while it goes on.
+ */
+const WATCH_LATE_MS = 5_000;
+
+/** Two reads are alike when this is: all but which context is current, which the app writes too. */
+const meaningOf = ({ found, contexts }: KubeconfigRead): string =>
+  JSON.stringify([found.spec, contexts.map((c) => ({ ...c, is_active: null }))]);
+
 class ClustersStore {
-  contexts = $state<ContextInfo[]>([]);
+  #contexts = $state<ContextInfo[]>([]);
+  get contexts(): ContextInfo[] {
+    return this.#contexts;
+  }
+  /** What each context means changes in the same step: it goes with every action from now on. */
+  set contexts(contexts: ContextInfo[]) {
+    this.#contexts = contexts;
+    app.contextsRead(contexts);
+  }
   /** The kubeconfig has been read once, whether it worked or not. */
   loaded = $state(false);
   error = $state<string | null>(null);
@@ -299,11 +340,16 @@ class ClustersStore {
    * The path and the contexts it holds are taken over together: with the new
    * path alone, an action would go to whatever server it gives the active
    * context, under the old one's rows. Reads that overlap keep the newest.
+   *
+   * `refused`: the action just refused, because the file already said another
+   * cluster for its context. What was open for it goes with the old data, so
+   * the message says that nothing was done: in the action's own toast when it
+   * has one.
    */
-  async reloadKubeconfig(reason: "startup" | "preferences" | "file-change"): Promise<boolean> {
+  async reloadKubeconfig(reason: "startup" | "preferences" | "file-change", refused?: Refused): Promise<boolean> {
     const customPaths = settings.kubeconfigPaths.value;
     const seq = ++this.#reloadSeq;
-    let read: { found: KubeconfigSources; contexts: ContextInfo[] };
+    let read: KubeconfigRead;
     try {
       const found = await kubeconfigSources(customPaths);
       read = { found, contexts: await this.#contextsOf(found) };
@@ -335,20 +381,29 @@ class ClustersStore {
     this.#reloaded = seq;
     const before = this.contexts;
     const moved = this.#takeOver(read.found, read.contexts);
+    // The watch tells of the edit a refused action has already brought here.
+    const told = refused === undefined && reason === "file-change" ? this.#tellsAgain(read) : null;
     const reopening = this.#leaveMoved(moved, before);
+    if (refused !== undefined) {
+      this.#caughtUp = { at: Date.now(), read: meaningOf(read), loaded: reopening?.done ?? null };
+    }
+    // After a reload of the window: the drains the backend still runs (#664 §5.4),
+    // each compared with what its context means now.
+    if (this.contexts.length > 0) void drains.reattach();
 
     // The labels of the contexts now loaded (#662); a vanished one drops out.
     await clusterSettings.load(this.contexts.map((c) => c.name));
     // A file change keeps the list, so its watch stays as it is.
     if (reason !== "file-change") await this.#restartKubeconfigWatch();
     if (reopening !== null && "why" in reopening) {
-      toasts.push(reopening.why, "warn");
+      this.#tellReload(reopening.why, reopening.why, refused);
     } else if (reopening?.told) {
-      toasts.push(
-        `${reopening.name} changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped`,
-        "warn",
-      );
-    } else if (reason === "file-change") {
+      const what = "its data was loaded again, its port forwards and logs were stopped";
+      const after = `I${what.slice(1)}`;
+      this.#tellReload(`${reopening.name} changed in the kubeconfig: ${what}`, after, refused);
+    } else if (refused !== undefined && this.#contextOf(refused.context) === null) {
+      this.#tellReload(`${refused.context} is no longer in the kubeconfig`, null, refused);
+    } else if (reason === "file-change" && told === null && refused === undefined) {
       toasts.push("Kubeconfig updated", "ok");
     }
     if (reason === "startup") return true; // +page.svelte picks the initial cluster
@@ -373,11 +428,76 @@ class ClustersStore {
         // from All Clusters.
         this.#close();
       }
-    } else if (activeSurvives && reason === "file-change" && app.connecting === null) {
+    } else if (activeSurvives && reason === "file-change") {
+      if (told !== null) {
+        // What the edit brought is loaded, or still being loaded. The credentials
+        // may have been written just after the server, which no read here shows:
+        // only a cluster that answered everything had them.
+        await told.loaded;
+        if (seq !== this.#reloaded || this.#allAnswered()) return true;
+      }
       // A switch in flight will load the resources itself.
-      await this.retry();
+      if (app.connecting === null) await this.retry();
     }
     return true;
+  }
+
+  #catchingUp = false;
+  /** What a refused action made the app read, and when, until the watch tells of the same edit. */
+  #caughtUp: CaughtUp | null = null;
+
+  /**
+   * What a refused action has just brought, when `read` is the same: once, and
+   * only for as long as the watch can be late.
+   */
+  #tellsAgain(read: KubeconfigRead): CaughtUp | null {
+    const last = this.#caughtUp;
+    this.#caughtUp = null;
+    return last !== null && Date.now() - last.at < WATCH_LATE_MS && last.read === meaningOf(read) ? last : null;
+  }
+
+  /** The active cluster is connected and none of its lists failed. */
+  #allAnswered(): boolean {
+    const lists = ["pods", "deployments", "events"] as const;
+    return (
+      this.connectionState === "connected" &&
+      lists.every((list) => resources.listError(list) === null && resources.listMissing(list).length === 0) &&
+      resources.extraError === null &&
+      Object.keys(dynamic.errors).length === 0
+    );
+  }
+
+  /**
+   * Say what a reload did. After a refused action its own toast, when it is
+   * still there, goes on with `after` (null: it has said everything); an action
+   * that told its refusal somewhere else gets one that says so.
+   */
+  #tellReload(what: string, after: string | null, refused: Refused | undefined): void {
+    if (refused === undefined) {
+      toasts.push(what, "warn");
+      return;
+    }
+    const own = toasts.items.findLast((t) => t.message.endsWith(refused.message));
+    if (own === undefined) toasts.push(`Your last action was not done. ${what}`, "warn");
+    else if (after !== null) toasts.replace(own.id, `${own.message} ${after}`, own.tone);
+  }
+
+  /**
+   * The backend refused an action on `context`, taken when it meant
+   * `expected`: the kubeconfig says another cluster, and the watch has not told
+   * yet. Read it now, unless a reload has taken it over since. `message` is the
+   * refusal's.
+   */
+  async refusedOn(context: string, expected: ExpectedCluster | null, message: string): Promise<void> {
+    const now = this.#contextOf(context);
+    if (this.#catchingUp || now === null || expected === null) return;
+    if (!sameContext({ name: context, ...expected }, now)) return;
+    this.#catchingUp = true;
+    try {
+      await this.reloadKubeconfig("file-change", { context, message });
+    } finally {
+      this.#catchingUp = false;
+    }
   }
 
   /**
@@ -464,6 +584,9 @@ class ClustersStore {
     const origin = this.#origin;
     if (origin !== null && origin.cluster !== null && moved.includes(origin.cluster)) origin.moved = true;
     const activeMoved = active !== null && moved.includes(active);
+    // Asked for the server its context had: also when that is not the active one.
+    const unlocking = clusterSettings.pendingUnlock;
+    if (unlocking && moved.includes(unlocking.name)) clusterSettings.cancelPendingUnlock();
     if (activeMoved) {
       mutations.cancelDrafts();
       void resources.stopWatching();
@@ -472,7 +595,6 @@ class ClustersStore {
       resources.clear();
       this.connectionState = "unknown";
       this.unreachableReason = null;
-      if (clusterSettings.pendingUnlock?.name === active) clusterSettings.cancelPendingUnlock();
     }
     if (connecting !== null) {
       // The switch goes on, from the start if its target is another server.

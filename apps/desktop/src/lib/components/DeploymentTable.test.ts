@@ -178,7 +178,7 @@ describe("DeploymentTable", () => {
       expect(scaleDeployment).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(SCALE_DEBOUNCE_MS);
       expect(scaleDeployment).toHaveBeenCalledTimes(1);
-      expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 5, "prod");
+      expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 5, "prod", null);
     } finally {
       vi.useRealTimers();
     }
@@ -190,7 +190,7 @@ describe("DeploymentTable", () => {
       render(DeploymentTable, { props: { deployments: [dep()] } });
       await fireEvent.click(screen.getByLabelText("Scale down"));
       await vi.advanceTimersByTimeAsync(SCALE_DEBOUNCE_MS);
-      expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 2, "prod");
+      expect(scaleDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", 2, "prod", null);
     } finally {
       vi.useRealTimers();
     }
@@ -217,7 +217,7 @@ describe("DeploymentTable", () => {
   it("triggers a rollout restart from the row", async () => {
     render(DeploymentTable, { props: { deployments: [dep()] } });
     await fireEvent.click(screen.getByText("Restart"));
-    expect(restartDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", "prod");
+    expect(restartDeployment).toHaveBeenCalledWith("/home/u/.kube/config", "default", "api", "prod", null);
   });
 
   it("Enter on a control inside the row does not also select the row", async () => {

@@ -383,7 +383,7 @@ test("a drain the backend runs when the window loads: its line, its progress, it
     end: null,
   };
   await boot(page, {
-    listedDrains: [{ id: "d9", kubeconfig_path: "/home/test/.kube/config", context: "prod-aks", node: "aks-pool1-0", progress: running }],
+    listedDrains: [{ id: "d9", kubeconfig_path: "/home/test/.kube/config", context: "prod-aks", expected: FIXTURES.contexts[0], node: "aks-pool1-0", progress: running }],
   });
   await row(page, "aks-pool1-0").click();
   const line = panelOf(page, "aks-pool1-0").getByTestId("drain-line");
