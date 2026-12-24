@@ -58,6 +58,7 @@ import {
   copySecretValue,
   exportSecretEnv,
   clusterSettings,
+  elasticUseEckCredentials,
   setClusterEnvironment,
   setEnvironmentVariants,
   makeClusterWritable,
@@ -508,18 +509,18 @@ describe("kubeconfig wrapper arguments", () => {
 describe("cluster settings bindings (#662)", () => {
   it("clusterSettings passes each context with its server", async () => {
     mockedInvoke.mockResolvedValueOnce({ contexts: [], variants: {}, recovered: false });
-    await clusterSettings([{ name: "a", server: "https://a" }, { name: "b", server: null }]);
+    await clusterSettings([{ name: "a", server: "https://a", ca: "c" }, { name: "b", server: null, ca: null }]);
     expect(mockedInvoke).toHaveBeenCalledWith("cluster_settings", {
-      contexts: [{ name: "a", server: "https://a" }, { name: "b", server: null }],
+      contexts: [{ name: "a", server: "https://a", ca: "c" }, { name: "b", server: null, ca: null }],
     });
   });
 
   it("setClusterEnvironment passes the context and the setting as the backend reads it", async () => {
     mockedInvoke.mockResolvedValueOnce({ contexts: [], variants: {}, recovered: false });
-    await setClusterEnvironment("a", "https://a", { source: "manual", value: "test" });
+    await setClusterEnvironment("a", { server: "https://a", ca: null }, { source: "manual", value: "test" });
     expect(mockedInvoke).toHaveBeenCalledWith("set_cluster_environment", {
       context: "a",
-      server: "https://a",
+      server: "https://a", ca: null,
       setting: { source: "manual", value: "test" },
     });
   });
@@ -533,16 +534,16 @@ describe("cluster settings bindings (#662)", () => {
 
   it("makeClusterWritable passes the context and the duration as the backend reads it", async () => {
     mockedInvoke.mockResolvedValueOnce({}).mockResolvedValueOnce({});
-    await makeClusterWritable("a", "https://a", 15);
-    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", server: "https://a", duration: 15 });
-    await makeClusterWritable("a", "https://a", "always");
-    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", server: "https://a", duration: "always" });
+    await makeClusterWritable("a", { server: "https://a", ca: null }, 15);
+    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", server: "https://a", ca: null, duration: 15 });
+    await makeClusterWritable("a", { server: "https://a", ca: null }, "always");
+    expect(mockedInvoke).toHaveBeenLastCalledWith("make_cluster_writable", { context: "a", server: "https://a", ca: null, duration: "always" });
   });
 
   it("makeClusterReadOnly passes the context", async () => {
     mockedInvoke.mockResolvedValueOnce({ contexts: [], variants: {}, recovered: false });
-    await makeClusterReadOnly("a", "https://a");
-    expect(mockedInvoke).toHaveBeenCalledWith("make_cluster_read_only", { context: "a", server: "https://a" });
+    await makeClusterReadOnly("a", { server: "https://a", ca: null });
+    expect(mockedInvoke).toHaveBeenCalledWith("make_cluster_read_only", { context: "a", server: "https://a", ca: null });
   });
 
   it("setClusterAccessPreferences sends only what is set, in the names Tauri maps to snake case", async () => {
@@ -986,6 +987,7 @@ describe("a command bound to the server the user saw (#808)", () => {
     ["reveal_secret_value", () => revealSecretValue("/k", "d", "s", "K", "prod", EXPECTED)],
     ["copy_secret_value", () => copySecretValue("/k", "d", "s", "K", 30, "prod", EXPECTED)],
     ["export_secret_env", () => exportSecretEnv("/k", "d", "s", "prod", EXPECTED)],
+    ["elastic_use_eck_credentials", () => elasticUseEckCredentials("/k", "prod", EXPECTED, {} as never)],
     ["start_exec", () => startExec("/k", "id", "d", "p", "prod", EXPECTED)],
     ["apply_resource_yaml", () => applyResourceYaml("/k", "pod", "d", "p", "kind: Pod", "prod", EXPECTED)],
     ["apply_resources", () => applyResources("/k", "d", "api", { kind: "restore", containers: [] }, {} as never, true, "prod", EXPECTED)],
@@ -1008,7 +1010,7 @@ describe("a command bound to the server the user saw (#808)", () => {
     expect(told).not.toHaveBeenCalled();
     mockedInvoke.mockRejectedValueOnce(refusal);
     await expect(call()).rejects.toBe(refusal);
-    expect(told).toHaveBeenCalledExactlyOnceWith("prod", EXPECTED);
+    expect(told).toHaveBeenCalledExactlyOnceWith("prod", EXPECTED, refusal.message);
     mockedInvoke.mockRejectedValueOnce({ kind: "read_only", context: "prod", message: "prod is read-only." });
     await expect(call()).rejects.toMatchObject({ kind: "read_only" });
     expect(told).toHaveBeenCalledOnce();

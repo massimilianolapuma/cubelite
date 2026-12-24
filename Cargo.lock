@@ -886,6 +886,7 @@ dependencies = [
  "dirs",
  "flate2",
  "futures",
+ "getrandom 0.4.2",
  "http",
  "http-body",
  "http-body-util",
@@ -939,6 +940,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "url",
 ]
 

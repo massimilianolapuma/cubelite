@@ -92,6 +92,7 @@ test("a file found in ~/.kube takes the context: it is closed, and opens on a cl
 
 // #808: the file changed and the app has not been told yet, so the old rows are still on screen.
 const REFUSED = "prod-aks now means another server in the kubeconfig. Nothing was done.";
+const LOADED = "Its data was loaded again, its port forwards and logs were stopped";
 
 test("a delete confirmed after the file changed, before the app was told: refused, said, and the lists reload", async ({ page }) => {
   await boot(page);
@@ -99,9 +100,11 @@ test("a delete confirmed after the file changed, before the app was told: refuse
   await page.getByRole("dialog", { name: "api-0" }).getByRole("button", { name: "Delete" }).click();
   await repoint(page);
   await page.getByRole("dialog", { name: "Delete Pod" }).getByRole("button", { name: "Delete Pod" }).click();
-  await expect(page.getByText(`Delete failed: ${REFUSED}`)).toBeVisible();
-  await expect(page.getByText(`Your last action was not done. ${MOVED}`)).toBeVisible();
+  await expect(page.getByText(`Delete failed: ${REFUSED} ${LOADED}`)).toBeVisible();
   await expect(page.getByText("lab-0", { exact: true })).toBeVisible();
+  // The watch then tells of the same edit: one press, one message.
+  await page.evaluate(() => window.__emitTauriEvent?.("kubeconfig-changed", { paths: ["/home/test/.kube/config"] }));
+  await expect(page.locator("[data-modal-keep] [data-tone]")).toHaveCount(1);
   await expect(page.getByText("api-0", { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => window.__podDeletes ?? [])).toEqual([]);
 
@@ -119,8 +122,7 @@ test("a scale held in the debounce while the file changes is not sent on", async
   await expect(scale).toBeVisible();
   await repoint(page);
   await scale.click();
-  await expect(page.getByText(`Scale failed: ${REFUSED}`)).toBeVisible();
-  await expect(page.getByText(`Your last action was not done. ${MOVED}`)).toBeVisible();
+  await expect(page.getByText(`Scale failed: ${REFUSED} ${LOADED}`)).toBeVisible();
 });
 
 test("a Secret's value is not read from another server", async ({ page }) => {
@@ -132,4 +134,45 @@ test("a Secret's value is not read from another server", async ({ page }) => {
   await page.getByRole("button", { name: /^Reveal/ }).first().click();
   await expect(page.getByText(`Your last action was not done. ${MOVED}`)).toBeVisible();
   expect(await page.evaluate(() => window.__secretReveals ?? [])).toEqual([]);
+});
+
+test("the same address with another CA is another cluster: a delete is refused there too", async ({ page }) => {
+  await boot(page);
+  await page.getByText("api-0", { exact: true }).click();
+  await page.getByRole("dialog", { name: "api-0" }).getByRole("button", { name: "Delete" }).click();
+  await page.evaluate(() => {
+    window.__repointed = { "prod-aks": { ca: "other", pods: [{ name: "lab-0", namespace: "default" }] } };
+  });
+  await page.getByRole("dialog", { name: "Delete Pod" }).getByRole("button", { name: "Delete Pod" }).click();
+  await expect(page.getByText(`Delete failed: ${REFUSED} ${LOADED}`)).toBeVisible();
+  await expect(page.getByText("lab-0", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.__podDeletes ?? [])).toEqual([]);
+});
+
+test("after a reload of the window, a drain on the cluster the name had before is told, shown and stopped", async ({ page }) => {
+  const [context] = FIXTURES.contexts;
+  await boot(page, {
+    listedDrains: [
+      {
+        id: "old",
+        kubeconfig_path: FIXTURES.kubeconfig.spec,
+        context: "prod-aks",
+        expected: { ...context, cluster_server: "https://old:6443" },
+        node: "aks-pool1-1",
+        progress: {
+          node: "aks-pool1-1",
+          cordon: { state: "done" },
+          arrived: [],
+          pods: [{ namespace: "default", name: "api-0", state: "evicting" }],
+          end: null,
+        },
+      },
+    ],
+  });
+  const toast = page.locator("[data-modal-keep] [data-tone]").filter({ hasText: "aks-pool1-1 is still being drained on the previous server of prod-aks" });
+  await toast.getByRole("button", { name: "Show" }).click();
+  const dialog = page.getByRole("dialog", { name: /aks-pool1-1/ });
+  await expect(dialog.getByTestId("drain-context")).toContainText("The previous server of prod-aks");
+  await dialog.getByRole("button", { name: /^Stop/ }).click();
+  await expect.poll(() => page.evaluate(() => window.__drainStops ?? [])).toEqual(["old"]);
 });

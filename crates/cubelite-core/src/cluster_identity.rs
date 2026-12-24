@@ -3,9 +3,13 @@
 
 use base64::Engine;
 use k8s_openapi::api::core::v1::Namespace;
+use kube::config::{AuthInfo, Cluster as ClusterEntry, ExecConfig};
 use kube::{Api, Client, Config};
+use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use std::sync::LazyLock;
 
 use crate::error::{api_error, KubeconfigError};
 use crate::integration::REQUEST_TIMEOUT;
@@ -183,12 +187,15 @@ pub fn same_server(a: &str, b: &str) -> bool {
 
 /// The server at `url`, to keep what the user set for it: equal for two
 /// spellings of one server ([`normalized`]), and for two ports of a server on
-/// this computer, which minikube, kind and k3d change when they start again.
-/// Never a user or a password. `None` for what is not the URL of a server.
-pub fn server_key(url: &str) -> Option<String> {
+/// this computer when it has a CA, which must then be the same for both:
+/// minikube, kind and k3d change the port when they start again. With no CA to
+/// tell it (`None`, also when the certificate is not checked) another port can
+/// be any other cluster. Never a user or a password. `None` for what is not the
+/// URL of a server.
+pub fn server_key(url: &str, ca: Option<&str>) -> Option<String> {
     let mut url = url::Url::parse(&normalized(url)).ok()?;
     url.host()?;
-    if is_local(url.as_str()) {
+    if ca.is_some() && is_local(url.as_str()) {
         url.set_port(None).ok()?;
     }
     Some(url.as_str().trim_end_matches('/').to_string())
@@ -236,6 +243,114 @@ fn sha256<'a>(parts: impl Iterator<Item = &'a [u8]>) -> String {
     base64::engine::general_purpose::STANDARD.encode(digest.finalize())
 }
 
+/// SHA-256 of the certificates of a CA bundle, in no order: that says nothing
+/// about the cluster.
+fn ca_digest(mut certs: Vec<&[u8]>) -> String {
+    certs.sort_unstable();
+    sha256(certs.into_iter())
+}
+
+/// SHA-256 of an exec plugin: command, arguments and the environment written in
+/// the kubeconfig.
+fn exec_digest(exec: &ExecConfig) -> String {
+    // The order of the environment says nothing about the cluster.
+    let mut env: Vec<[&str; 2]> = (exec.env.iter().flatten())
+        .map(|entry| ["name", "value"].map(|key| entry.get(key).map_or("", String::as_str)))
+        .collect();
+    env.sort_unstable();
+    // A digest of each list, so that no argument passes for a part of the
+    // environment.
+    let command = exec.command.as_deref().unwrap_or_default();
+    let args = sha256(exec.args.iter().flatten().map(String::as_bytes));
+    let env = sha256(env.iter().flatten().map(|part| part.as_bytes()));
+    sha256([command, &args, &env].into_iter().map(str::as_bytes))
+}
+
+/// The key of this run's [`Connection::mark`]s. `None` when the system gives no
+/// random value: nothing is told apart then, and no change is made.
+fn mark_key() -> Option<&'static [u8; 32]> {
+    static KEY: LazyLock<Option<[u8; 32]>> = LazyLock::new(|| {
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).ok().map(|()| key)
+    });
+    KEY.as_ref()
+}
+
+/// What a kubeconfig says of the connection of a context, read with the files:
+/// see [`crate::ContextInfo`] for both.
+#[derive(Clone, Default)]
+pub(crate) struct Connection {
+    pub ca: Option<String>,
+    pub mark: Option<String>,
+}
+
+impl Connection {
+    /// Of a context that uses these entries, their paths absolute. The context
+    /// list and the client both ask here, so that what they say can be compared.
+    pub(crate) fn of(cluster: Option<&ClusterEntry>, user: Option<&AuthInfo>) -> Self {
+        let server = cluster
+            .and_then(|c| c.server.as_deref())
+            .unwrap_or_default();
+        let verified = normalized(server).starts_with("https:")
+            && !cluster.is_some_and(|c| c.insecure_skip_tls_verify == Some(true));
+        // Nothing is checked against them otherwise.
+        let checked = cluster.filter(|_| verified);
+        let (ca, unread) = match checked.map(ca_of) {
+            Some(Ok(ca)) => (ca, false),
+            Some(Err(())) => (None, true),
+            None => (None, false),
+        };
+        let name = checked.and_then(|c| c.tls_server_name.as_deref());
+        let proxy = cluster.and_then(|c| c.proxy_url.as_deref());
+        let exec = user.and_then(|u| u.exec.as_ref()).map(exec_digest);
+        let part = |of: Option<&str>| sha256(of.into_iter().map(str::as_bytes));
+        let parts = [
+            format!("{verified} {unread}"),
+            part(ca.as_deref()),
+            part(name),
+            part(proxy.map(without_password).as_deref()),
+            part(exec.as_deref()),
+        ];
+        let mark = mark_key().map(|key| {
+            let parts = parts.iter().map(String::as_bytes);
+            sha256(std::iter::once(key.as_slice()).chain(parts))
+        });
+        Self { ca, mark }
+    }
+}
+
+/// The digest of the CA `cluster` names, inline or in a file; an error when it
+/// cannot be read.
+fn ca_of(cluster: &ClusterEntry) -> Result<Option<String>, ()> {
+    // As kube reads them: inline first.
+    let inline = cluster.certificate_authority_data.as_deref();
+    let pem = match (inline, cluster.certificate_authority.as_deref()) {
+        (Some(inline), _) => base64::engine::general_purpose::STANDARD
+            .decode(inline)
+            .map_err(drop)?,
+        (None, Some(path)) => std::fs::read(path).map_err(drop)?,
+        (None, None) => return Ok(None),
+    };
+    let certs: Vec<_> = CertificateDer::pem_slice_iter(&pem)
+        .collect::<Result<_, _>>()
+        .map_err(drop)?;
+    if certs.is_empty() {
+        return Err(());
+    }
+    Ok(Some(ca_digest(certs.iter().map(|c| &**c).collect())))
+}
+
+/// The proxy at `url` without its password, which is renewed.
+fn without_password(url: &str) -> String {
+    url::Url::parse(url).map_or_else(
+        |_| url.to_string(),
+        |mut url| {
+            let _ = url.set_password(None);
+            url.to_string()
+        },
+    )
+}
+
 impl ClusterIdentity {
     /// What the configuration says, without the UID.
     fn of(config: &Config) -> Self {
@@ -243,25 +358,8 @@ impl ClusterIdentity {
             config.cluster_url.scheme_str() == Some("https") && !config.accept_invalid_certs;
         // A CA that nothing is checked against says nothing.
         let certs = config.root_cert.as_ref().filter(|_| verified);
-        let ca_sha256 = certs.map(|certs| {
-            // The order of a bundle says nothing about the cluster.
-            let mut certs: Vec<&Vec<u8>> = certs.iter().collect();
-            certs.sort();
-            sha256(certs.into_iter().map(Vec::as_slice))
-        });
-        let exec_sha256 = config.auth_info.exec.as_ref().map(|exec| {
-            // The order of the environment says nothing about the cluster.
-            let mut env: Vec<[&str; 2]> = (exec.env.iter().flatten())
-                .map(|entry| ["name", "value"].map(|key| entry.get(key).map_or("", String::as_str)))
-                .collect();
-            env.sort();
-            // A digest of each list, so that no argument passes for a part of
-            // the environment.
-            let command = exec.command.as_deref().unwrap_or_default();
-            let args = sha256(exec.args.iter().flatten().map(String::as_bytes));
-            let env = sha256(env.iter().flatten().map(|part| part.as_bytes()));
-            sha256([command, &args, &env].into_iter().map(str::as_bytes))
-        });
+        let ca_sha256 = certs.map(|certs| ca_digest(certs.iter().map(Vec::as_slice).collect()));
+        let exec_sha256 = config.auth_info.exec.as_ref().map(exec_digest);
         Self {
             server: normalized(&config.cluster_url.to_string()),
             verified,
@@ -521,8 +619,12 @@ mod tests {
             "https://API.Example",
             "https://user:secret@api.example/?token=secret#x",
         ] {
-            assert_eq!(server_key(same).as_deref(), Some("https://api.example"));
+            for ca in [None, Some("ca")] {
+                let key = server_key(same, ca);
+                assert_eq!(key.as_deref(), Some("https://api.example"));
+            }
         }
+        let ca = Some("ca");
         // minikube, kind and k3d come back on another port.
         for (one, other) in [
             ("https://127.0.0.1:32771", "https://127.0.0.1:49153/"),
@@ -530,8 +632,10 @@ mod tests {
             ("https://0.0.0.0:6550", "https://0.0.0.0:6551"),
             ("https://[::1]:1", "https://[::1]:2"),
         ] {
-            assert_eq!(server_key(one), server_key(other), "{one}");
-            assert!(server_key(one).is_some());
+            assert_eq!(server_key(one, ca), server_key(other, ca), "{one}");
+            assert!(server_key(one, ca).is_some());
+            let (one, other) = (server_key(one, None), server_key(other, None));
+            assert_ne!(one, other, "nothing tells that it is the same one");
         }
         for (one, other) in [
             ("https://api.example:6443", "https://api.example"),
@@ -543,10 +647,10 @@ mod tests {
             ),
             ("http://127.0.0.1:1", "https://127.0.0.1:1"),
         ] {
-            assert_ne!(server_key(one), server_key(other), "{one}");
+            assert_ne!(server_key(one, ca), server_key(other, ca), "{one}");
         }
         for none in ["", "not a url", "localhost:6443", "10.0.0.1"] {
-            assert_eq!(server_key(none), None, "{none}");
+            assert_eq!(server_key(none, ca), None, "{none}");
         }
     }
 

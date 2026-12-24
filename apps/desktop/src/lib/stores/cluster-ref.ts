@@ -50,6 +50,11 @@ export function isRepointed(ref: ClusterRef): boolean {
   return ref.repoint !== app.repointsOf(ref.cluster);
 }
 
+/** The cluster of `ref` in words: a context that has changed names another server now. */
+export function clusterName(ref: ClusterRef): string {
+  return isRepointed(ref) ? `the previous server of ${ref.cluster}` : ref.cluster;
+}
+
 /**
  * `ref` is the cluster on screen: the active context, still the same server,
  * with no switch to another one running. A switch keeps the old cluster active
@@ -74,6 +79,6 @@ export function refKey(ref: ClusterRef, namespace: string, name: string): string
  * context that has changed would say the wrong server: it says the previous one.
  */
 export function elsewhere(ref: ClusterRef): string {
-  if (isRepointed(ref)) return ` on the previous server of ${ref.cluster}`;
+  if (isRepointed(ref)) return ` on ${clusterName(ref)}`;
   return onScreen(ref) ? "" : ` on ${ref.cluster}`;
 }

@@ -35,6 +35,7 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => {
 });
 
 import { drainPlan, setNodeSchedulable, startDrain, stopDrain, type DrainPlan, type DrainPod, type DrainProgress, type NodeInfo } from "#lib/tauri.ts";
+import DrainModal from "./DrainModal.svelte";
 import NodeDrawer from "./NodeDrawer.svelte";
 import { app } from "#lib/stores/app.svelte.ts";
 import { setAccess } from "#lib/stores/access-mock.ts";
@@ -169,6 +170,28 @@ describe("Drain… in the node panel", () => {
     expect(drain).toHaveAccessibleDescription("prod-aks is read-only");
     await fireEvent.click(drain);
     expect(drainPlan).not.toHaveBeenCalled();
+  });
+
+  it("a drain on another cluster of the name says so, and what this one allows is not said of it (#808)", async () => {
+    const { listDrains } = await import("#lib/tauri.ts");
+    vi.mocked(listDrains).mockResolvedValue([
+      { id: "d9", kubeconfig_path: KC, context: "prod-aks", expected: { cluster_server: "https://old:443", source: KC, cluster_source: KC, user_source: KC }, node: "aks-pool1-1", progress: running([["api-0", "evicting"]]) },
+    ]);
+    setAccess("prod-aks", "read_only");
+    await drains.reattach();
+    render(NodeDrawer, { props: { name: "aks-pool1-1", info: node, onClose: vi.fn() } });
+    expect(screen.queryByTestId("drain-line")).toBeNull();
+    // The page holds it: no node on screen is the one it drains.
+    toasts.items[0].action?.run();
+    expect(drains.apart).toBe(true);
+    expect(drains.isShown("aks-pool1-1")).toBe(false);
+    render(DrainModal);
+    await vi.waitFor(() => expect(heading()).toHaveTextContent("Draining aks-pool1-1"));
+    expect(within(drainDialog()).getByTestId("drain-context")).toHaveTextContent(/^The previous server of prod-aks · cordoned/);
+    expect(within(drainDialog()).getByTestId("drain-status")).toHaveTextContent("Closing this keeps the drain running: a message tells its end.");
+    handlers.get("drain-progress:d9")?.({ payload: { ...running([["api-0", "gone"]]), end: "stopped" } });
+    await vi.waitFor(() => expect(within(drainDialog()).getByRole("button", { name: /^Uncordon/ })).toBeInTheDocument());
+    expect(within(drainDialog()).queryByTestId("read-only-notice")).toBeNull();
   });
 });
 
@@ -610,7 +633,11 @@ describe("the review's fixes", () => {
     vi.mocked(listDrains).mockResolvedValue([
       { id: "d9", kubeconfig_path: KC, context: "prod-aks", expected: { cluster_server: "https://prod:443", source: KC, cluster_source: KC, user_source: KC }, node: "aks-pool1-1", progress: running([["api-0", "evicting"]]) },
     ]);
+    app.contextsRead([
+      { name: "prod-aks", namespace: "default", is_active: true, cluster_server: "https://prod:443", source: KC, cluster_source: KC, user_source: KC },
+    ]);
     await drains.reattach();
+    app.contextsRead([]);
     render(NodeDrawer, { props: { name: "aks-pool1-1", info: node, onClose: vi.fn() } });
     const line = await screen.findByTestId("drain-line");
     await fireEvent.click(within(line).getByRole("button", { name: "Show the drain of aks-pool1-1" }));

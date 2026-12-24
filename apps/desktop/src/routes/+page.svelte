@@ -7,6 +7,7 @@
 	import ClusterRail from '#lib/components/shell/ClusterRail.svelte';
 	import Sidebar from '#lib/components/shell/Sidebar.svelte';
 	import CommandPalette from '#lib/components/CommandPalette.svelte';
+	import DrainModal from '#lib/components/nodes/DrainModal.svelte';
 	import OnboardingModal from '#lib/components/OnboardingModal.svelte';
 	import PreferencesModal from '#lib/components/PreferencesModal.svelte';
 	import UnlockDialog from '#lib/components/UnlockDialog.svelte';
@@ -93,11 +94,9 @@
 		let unKubeconfigChanged: (() => void) | null = null;
 		void (async () => {
 			try {
-				setAnotherServerHandler((context, expected) => void clusters.refusedOn(context, expected));
+				setAnotherServerHandler((context, expected, message) => void clusters.refusedOn(context, expected, message));
 				// Before the first load, so a change made meanwhile is not missed.
 				await clusterSettings.start();
-				// After a reload of the window: the drains the backend still runs (#664 §5.4).
-				void drains.reattach();
 				await clusters.reloadKubeconfig('startup');
 				unKubeconfigChanged = await listen(KUBECONFIG_CHANGED, () => {
 					void clusters.reloadKubeconfig('file-change');
@@ -274,6 +273,10 @@
 {/if}
 <!-- After Preferences: an unlock asked for there opens above it. -->
 <UnlockDialog />
+<!-- A drain on the cluster a context meant before, shown from its toast: any other is in its node's panel. -->
+{#if drains.apart}
+	<DrainModal />
+{/if}
 <Toaster />
 <ConnectingOverlay />
 {/if}

@@ -122,13 +122,13 @@ describe("ClustersPreferences (#662)", () => {
     });
     render(ClustersPreferences);
     await fireEvent.change(selectOf("aks-prod-01-emm"), { target: { value: "test" } });
-    expect(setClusterEnvironment).toHaveBeenCalledWith("aks-prod-01-emm", "https://aks-prod-01-emm:6443", { source: "manual", value: "test" });
+    expect(setClusterEnvironment).toHaveBeenCalledWith("aks-prod-01-emm", { server: "https://aks-prod-01-emm:6443", ca: null }, { source: "manual", value: "test" });
     await waitFor(() => expect(selectOf("aks-prod-01-emm").value).toBe("test"));
 
     await fireEvent.change(selectOf("minikube"), { target: { value: "none" } });
-    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", "https://minikube:6443", { source: "manual", value: null });
+    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", { server: "https://minikube:6443", ca: null }, { source: "manual", value: null });
     await fireEvent.change(selectOf("minikube"), { target: { value: "detected" } });
-    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", "https://minikube:6443", { source: "detected" });
+    expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", { server: "https://minikube:6443", ca: null }, { source: "detected" });
   });
 
   it("a choice the backend did not save goes back to the stored one", async () => {
@@ -272,6 +272,20 @@ describe("ClustersPreferences access (#662, spec §6.1–6.3)", () => {
 
   afterEach(() => {
     clock.run(false);
+  });
+
+  it("the access of a cluster read-only for the one before it says why (#809)", async () => {
+    vi.mocked(fetchClusterSettings).mockResolvedValue({
+      contexts: [entries[0], { ...entries[1], ...ro, read_only_kept: true }],
+      variants: defaultVariants(),
+      recovered: false,
+      ...PREFS,
+    });
+    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
+    render(ClustersPreferences);
+    const why = await screen.findByTitle("Its cluster changed, and the one before was protected.");
+    expect(why).toHaveTextContent("Read-only");
+    expect(why.closest("tr")).toHaveTextContent("minikube");
   });
 
   it("shows each context's access as the chip does, with its button", () => {

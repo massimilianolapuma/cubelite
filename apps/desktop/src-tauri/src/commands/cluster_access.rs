@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cubelite_core::environment::{detect, validate_variants, Environment, Variants};
-use cubelite_core::server_key;
+use cubelite_core::{server_key, ExpectedCluster};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -73,26 +73,66 @@ fn no_server(name: &str) -> String {
 pub struct ClusterKey {
     /// The context's name.
     pub name: String,
-    /// Its server ([`server_key`]); `None` when the kubeconfig gives none that
-    /// can be reached. Nothing is recorded or allowed then.
-    server: Option<String>,
+    /// Its server; `None` when the kubeconfig gives none that can be reached.
+    /// Nothing is recorded or allowed then.
+    server: Option<Server>,
 }
 
-impl ClusterKey {
-    /// The context `name` on the server at `url`.
-    pub fn new(name: &str, url: Option<&str>) -> Self {
-        ClusterKey {
-            name: name.to_string(),
-            server: url.and_then(server_key),
+/// A server as the settings know it: two at one URL with two CAs are two
+/// clusters.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Server {
+    /// [`server_key`].
+    url: String,
+    /// The digest of its CA, when it is checked against one.
+    ca: Option<String>,
+}
+
+impl Server {
+    /// As the key of [`ContextRecord::other_servers`]: no space is in a URL.
+    fn to_text(&self) -> String {
+        match &self.ca {
+            Some(ca) => format!("{} {ca}", self.url),
+            None => self.url.clone(),
         }
+    }
+
+    fn of_text(text: &str) -> Self {
+        let (url, ca) = text
+            .split_once(' ')
+            .map_or((text, None), |(url, ca)| (url, Some(ca.to_string())));
+        let url = url.to_string();
+        Server { url, ca }
     }
 }
 
-/// A context as the webview names it: with the server it has in the kubeconfig.
+impl ClusterKey {
+    /// The context `name` on the server at `url`, checked against the CA of
+    /// this digest ([`cubelite_core::ContextInfo::cluster_ca`]).
+    pub fn new(name: &str, url: Option<&str>, ca: Option<&str>) -> Self {
+        let server = url.and_then(|url| server_key(url, ca)).map(|url| Server {
+            url,
+            ca: ca.map(str::to_string),
+        });
+        let name = name.to_string();
+        ClusterKey { name, server }
+    }
+
+    /// The context `name` as the caller of a command saw it.
+    pub fn expected(name: &str, expected: &ExpectedCluster) -> Self {
+        let server = expected.cluster_server.as_deref();
+        Self::new(name, server, expected.cluster_ca.as_deref())
+    }
+}
+
+/// A context as the webview names it: with the server it has in the kubeconfig,
+/// and the digest of its CA.
 #[derive(Deserialize, Debug, Clone)]
 pub struct ContextServer {
     name: String,
     server: Option<String>,
+    #[serde(default)]
+    ca: Option<String>,
 }
 
 /// The whole settings file.
@@ -210,7 +250,16 @@ pub struct ContextRecord {
     /// a version that did not keep it, which the first server seen takes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
-    /// The same for the other servers the name has had, by server. Beside, so
+    /// The digest of the CA that server is checked against. Another CA is
+    /// another cluster.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca: Option<String>,
+    /// Read-only at first sight only because the name was so on the server it
+    /// had before: it may be the same cluster at a new address. Until the
+    /// access is set by hand.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_only_kept: bool,
+    /// The same for the other servers the name has had, by server and CA. Beside, so
     /// that a version that does not know it reads the record of the last one
     /// set, and writes these back.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -251,13 +300,21 @@ impl ContextRecord {
             .remove("server")
             .filter(|v| !v.is_null())
             .map(|v| v.as_str().unwrap_or_default().to_string());
+        // Likewise some CA, and none that a server has.
+        let ca = map
+            .remove("ca")
+            .filter(|v| !v.is_null())
+            .map(|v| v.as_str().unwrap_or_default().to_string());
+        let read_only_kept = map
+            .remove("read_only_kept")
+            .is_some_and(|v| v == Value::Bool(true));
         let other_servers = match map.remove("other_servers") {
             Some(Value::Object(records)) => records
                 .into_iter()
                 .map(|(server, record)| {
                     let mut record = ContextRecord::lenient(record);
                     // The key says it.
-                    record.server = Some(server.clone());
+                    record.set_server(&Server::of_text(&server));
                     (server, record)
                 })
                 .collect(),
@@ -267,9 +324,23 @@ impl ContextRecord {
             environment,
             access,
             server,
+            ca,
+            read_only_kept,
             other_servers,
             extra: map,
         }
+    }
+
+    fn server(&self) -> Option<Server> {
+        self.server.clone().map(|url| {
+            let ca = self.ca.clone();
+            Server { url, ca }
+        })
+    }
+
+    fn set_server(&mut self, server: &Server) {
+        self.server = Some(server.url.clone());
+        self.ca = server.ca.clone();
     }
 }
 
@@ -378,6 +449,10 @@ pub struct ContextEnvironmentView {
     pub access: &'static str,
     /// The end of a running timed unlock, in Unix milliseconds.
     pub writable_until: Option<u64>,
+    /// Read-only because the name was so on the server it had before, not
+    /// because of its label. Absent when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_only_kept: bool,
     /// Read-only here, but the file does not say so yet: another instance has
     /// the lock, and quitting before it is saved may lose it. Absent when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -417,6 +492,14 @@ fn stamp_of_meta(meta: &fs::Metadata) -> Stamp {
     (meta.modified().ok(), meta.len())
 }
 
+/// The access of a context on a server never seen.
+#[derive(Clone, Copy)]
+struct FirstSight {
+    access: Access,
+    /// [`ContextRecord::read_only_kept`].
+    kept: bool,
+}
+
 struct Inner {
     file: SettingsFile,
     /// `None`: kept in memory only (no config directory).
@@ -438,10 +521,10 @@ struct Inner {
     unconfirmed: HashSet<ClusterKey>,
     /// The first-sight accesses not saved yet, decided once: a change another
     /// instance makes to the labels meanwhile does not decide them again.
-    first_seen: HashMap<ClusterKey, Access>,
+    first_seen: HashMap<ClusterKey, FirstSight>,
     /// By context, the server that takes a record of no server, until that is
     /// saved: another server of the name does not inherit it meanwhile.
-    adopted: HashMap<String, String>,
+    adopted: HashMap<String, Server>,
     /// Contexts being made read-only, one entry per change under way: they are
     /// read-only from the moment it is asked, while it waits for its turn.
     closing: Vec<ClusterKey>,
@@ -861,8 +944,8 @@ impl Inner {
             }
             let access = self.record(key).and_then(|r| r.access);
             if access.is_none() && !self.first_seen.contains_key(key) {
-                let access = self.initial_access(key);
-                self.first_seen.insert(key.clone(), access);
+                let first = self.first_sight(key);
+                self.first_seen.insert(key.clone(), first);
                 decided = true;
             }
         }
@@ -889,12 +972,38 @@ impl Inner {
     }
 
     /// The access first sight gives `key`: read-only when its current label is
-    /// in `read_only_from_start`, writable otherwise.
-    fn initial_access(&self, key: &ClusterKey) -> Access {
-        match label_of(&key.name, self.environment(key), &self.file.variants) {
-            Some(env) if self.file.read_only_from_start.contains(&env) => Access::ReadOnly,
-            _ => Access::Writable,
-        }
+    /// in `read_only_from_start`, or when the name was read-only, or had such a
+    /// label by hand, on the server it had before; writable otherwise.
+    fn first_sight(&self, key: &ClusterKey) -> FirstSight {
+        let (file, name) = (&self.file, &key.name);
+        let from_start = |setting| {
+            label_of(name, setting, &file.variants)
+                .is_some_and(|env| file.read_only_from_start.contains(&env))
+        };
+        let by_label = from_start(self.environment(key));
+        // One of no server whose label is by hand: it may be another server's.
+        let before = file.contexts.get(name).is_some_and(|last| {
+            last.access == Some(Access::ReadOnly) || from_start(last.environment)
+        });
+        let kept = !by_label && (before || self.held_read_only(name));
+        let access = if by_label || kept {
+            Access::ReadOnly
+        } else {
+            Access::Writable
+        };
+        FirstSight { access, kept }
+    }
+
+    /// Whether `name` is read-only on some server in memory only, not saved
+    /// yet.
+    fn held_read_only(&self, name: &str) -> bool {
+        let made = self.session_read_only.iter().chain(&self.closing);
+        let seen = self.first_seen.iter();
+        made.chain(
+            seen.filter(|(_, f)| f.access == Access::ReadOnly)
+                .map(|(key, _)| key),
+        )
+        .any(|key| key.name == name)
     }
 
     /// End the timed unlocks of the contexts in `keys` on any other server;
@@ -932,13 +1041,15 @@ impl Inner {
             self.refresh();
             let mut next = self.file.clone();
             for (name, server) in &self.adopted {
-                if let Some(record) = next.contexts.get_mut(name) {
-                    record.server.get_or_insert_with(|| server.clone());
+                let record = next.contexts.get_mut(name);
+                if let Some(record) = record.filter(|r| r.server.is_none()) {
+                    record.set_server(server);
                 }
             }
-            for (key, access) in &self.first_seen {
+            for (key, first) in &self.first_seen {
                 if record_of(&next, key).is_none_or(|r| r.access.is_none()) {
-                    set_access(&mut next, key, *access);
+                    set_access(&mut next, key, first.access);
+                    record_mut(&mut next, key).read_only_kept = first.kept;
                 }
             }
             edit(&mut next);
@@ -1013,8 +1124,8 @@ impl Inner {
         } else {
             self.record(key)
                 .and_then(|r| r.access)
-                .or_else(|| self.first_seen.get(key).copied())
-                .unwrap_or_else(|| self.initial_access(key))
+                .or_else(|| self.first_seen.get(key).map(|first| first.access))
+                .unwrap_or_else(|| self.first_sight(key).access)
         };
         match (saved, self.unlocks.get(key)) {
             (Access::ReadOnly, Some(end)) if *end > now => (Access::Writable, Some(*end)),
@@ -1032,6 +1143,12 @@ impl Inner {
                     let setting = self.environment(key);
                     let access = self.effective(key, now);
                     let mut view = view_of(&key.name, setting, variants, access);
+                    let record = self.record(key).filter(|r| r.access.is_some());
+                    let kept = record.map_or_else(
+                        || self.first_seen.get(key).is_some_and(|first| first.kept),
+                        |r| r.read_only_kept,
+                    );
+                    view.read_only_kept = kept && access.0 == Access::ReadOnly;
                     view.not_saved_yet = self.unconfirmed.contains(key)
                         && self.record(key).and_then(|r| r.access) != Some(Access::ReadOnly);
                     view
@@ -1096,10 +1213,10 @@ pub fn close_to_others(dir: &Path) {
 /// no server reads the last one set.
 fn record_of<'a>(file: &'a SettingsFile, key: &ClusterKey) -> Option<&'a ContextRecord> {
     let last = file.contexts.get(&key.name)?;
-    match (&key.server, &last.server) {
+    match (&key.server, last.server()) {
         (None, _) | (_, None) => Some(last),
-        (Some(asked), Some(server)) if asked == server => Some(last),
-        (Some(asked), _) => last.other_servers.get(asked),
+        (Some(asked), Some(server)) if *asked == server => Some(last),
+        (Some(asked), _) => last.other_servers.get(&asked.to_text()),
     }
 }
 
@@ -1111,20 +1228,21 @@ fn record_mut<'a>(file: &'a mut SettingsFile, key: &ClusterKey) -> &'a mut Conte
     let Some(asked) = &key.server else {
         return record;
     };
-    let last = record.server.get_or_insert_with(|| asked.clone()).clone();
-    if last != *asked {
+    if let Some(last) = record.server().filter(|last| last != asked) {
         let mut others = std::mem::take(&mut record.other_servers);
-        let mine = others.remove(asked).unwrap_or_default();
-        others.insert(last, std::mem::replace(record, mine));
-        record.server = Some(asked.clone());
+        let mine = others.remove(&asked.to_text()).unwrap_or_default();
+        others.insert(last.to_text(), std::mem::replace(record, mine));
         record.other_servers = others;
     }
+    record.set_server(asked);
     record
 }
 
 /// Save `access` for `key`.
 fn set_access(file: &mut SettingsFile, key: &ClusterKey, access: Access) {
-    record_mut(file, key).access = Some(access);
+    let record = record_mut(file, key);
+    record.access = Some(access);
+    record.read_only_kept = false;
 }
 
 /// Why a change is not saved.
@@ -1375,6 +1493,7 @@ fn view_of(
         detected: detect(name, variants),
         access: access.as_str(),
         writable_until: until.map(unix_ms),
+        read_only_kept: false,
         not_saved_yet: false,
     }
 }
@@ -1406,7 +1525,7 @@ pub async fn cluster_settings(
 ) -> Result<ClusterSettingsView, String> {
     let keys: Vec<ClusterKey> = contexts
         .iter()
-        .map(|c| ClusterKey::new(&c.name, c.server.as_deref()))
+        .map(|c| ClusterKey::new(&c.name, c.server.as_deref(), c.ca.as_deref()))
         .collect();
     Ok(state.settings(&keys))
 }
@@ -1418,9 +1537,13 @@ pub async fn set_cluster_environment(
     state: tauri::State<'_, ClusterAccessState>,
     context: String,
     server: Option<String>,
+    ca: Option<String>,
     setting: EnvironmentSetting,
 ) -> Result<ClusterSettingsView, String> {
-    let view = state.set_environment(&ClusterKey::new(&context, server.as_deref()), setting)?;
+    let view = state.set_environment(
+        &ClusterKey::new(&context, server.as_deref(), ca.as_deref()),
+        setting,
+    )?;
     changed(&app);
     Ok(view)
 }
@@ -1444,9 +1567,13 @@ pub async fn make_cluster_writable(
     state: tauri::State<'_, ClusterAccessState>,
     context: String,
     server: Option<String>,
+    ca: Option<String>,
     duration: UnlockFor,
 ) -> Result<ClusterSettingsView, String> {
-    let view = state.make_writable(&ClusterKey::new(&context, server.as_deref()), duration)?;
+    let view = state.make_writable(
+        &ClusterKey::new(&context, server.as_deref(), ca.as_deref()),
+        duration,
+    )?;
     changed(&app);
     Ok(view)
 }
@@ -1458,8 +1585,10 @@ pub async fn make_cluster_read_only<R: Runtime>(
     state: tauri::State<'_, ClusterAccessState>,
     context: String,
     server: Option<String>,
+    ca: Option<String>,
 ) -> Result<ClusterSettingsView, String> {
-    let view = state.make_read_only(&ClusterKey::new(&context, server.as_deref()))?;
+    let view =
+        state.make_read_only(&ClusterKey::new(&context, server.as_deref(), ca.as_deref()))?;
     changed(&app);
     Ok(view)
 }
@@ -1546,6 +1675,7 @@ mod tests {
         ClusterKey::new(
             name,
             Some(&format!("https://{}:6443", name.replace(' ', "-"))),
+            None,
         )
     }
 
@@ -2008,6 +2138,7 @@ mod tests {
             detected: None,
             access: "read_only",
             writable_until: None,
+            read_only_kept: false,
             not_saved_yet: false,
         };
         assert_eq!(
@@ -3017,6 +3148,7 @@ mod tests {
             detected: None,
             access: "writable",
             writable_until: Some(1_800_000_300_000),
+            read_only_kept: false,
             not_saved_yet: false,
         };
         assert_eq!(
@@ -3057,7 +3189,12 @@ mod server_tests {
     const PROD: &str = "aks-prod-01-emm";
 
     fn at(name: &str, url: &str) -> ClusterKey {
-        ClusterKey::new(name, Some(url))
+        ClusterKey::new(name, Some(url), None)
+    }
+
+    /// The same, checked against the CA of this digest.
+    fn with_ca(name: &str, url: &str, ca: &str) -> ClusterKey {
+        ClusterKey::new(name, Some(url), Some(ca))
     }
 
     fn state_in(dir: &tempfile::TempDir) -> ClusterAccessState {
@@ -3086,20 +3223,88 @@ mod server_tests {
         state
             .make_writable(&at(PROD, A), UnlockFor::Always)
             .expect("by hand");
-        state.make_read_only(&at("lab", A)).expect("by hand");
 
         // Asked by the guard before any window tells the change.
         assert!(!state.write_allowed(&at(PROD, B)), "not A's Always");
-        assert!(state.write_allowed(&at("lab", B)), "not A's read-only");
-        assert_eq!(seen(&state, at(PROD, B)).access, "read_only");
+        assert!(state.write_allowed(&at("lab", B)));
+        let b = seen(&state, at(PROD, B));
+        assert_eq!((b.access, b.read_only_kept), ("read_only", false));
         assert_eq!(seen(&state, at("lab", B)).access, "writable");
+        state.make_read_only(&at("lab", B)).expect("by hand");
 
         // A comes back, also after a restart, as it was left.
         for state in [&state, &state_in(&dir)] {
             assert!(state.write_allowed(&at(PROD, A)));
-            assert!(!state.write_allowed(&at("lab", A)));
+            assert!(state.write_allowed(&at("lab", A)));
+            assert!(!state.write_allowed(&at("lab", B)));
             assert!(!state.write_allowed(&at(PROD, B)));
         }
+    }
+
+    #[test]
+    fn a_name_that_is_read_only_stays_so_on_another_server_and_says_why() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = state_in(&dir);
+        state.make_read_only(&at("lab", A)).expect("by hand");
+        state
+            .make_writable(&at("dev", A), UnlockFor::Minutes(5))
+            .expect("unlock");
+        for state in [&state, &state_in(&dir)] {
+            for name in ["lab", "dev"] {
+                let b = seen(state, at(name, B));
+                assert_eq!((b.access, b.read_only_kept), ("read_only", true));
+                let a = seen(state, at(name, A));
+                assert!(!a.read_only_kept, "by hand there");
+            }
+        }
+        // The user's own word then counts, and what follows it.
+        let b = at("lab", B);
+        state.make_writable(&b, UnlockFor::Minutes(5)).expect("for");
+        assert!(!seen(&state, b.clone()).read_only_kept);
+        let locked = state.make_read_only(&b).expect("by hand");
+        assert!(!locked.contexts[0].read_only_kept);
+        state.make_writable(&b, UnlockFor::Always).expect("always");
+        assert!(state.write_allowed(&at("lab", "https://c.example")));
+    }
+
+    #[test]
+    fn a_name_read_only_in_memory_only_stays_so_on_another_server() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = state_in(&dir).with_lock_wait(Duration::ZERO);
+        state.settings(&[at("lab", A)]);
+        let other = lock_across_instances(&dir.path().join(FILE_NAME), Duration::ZERO);
+        state.make_read_only(&at("lab", A)).expect("in memory");
+        assert!(!state.write_allowed(&at("lab", B)));
+        assert!(seen(&state, at("lab", B)).read_only_kept);
+        // Nor is a third one writable, whose name has it from the second.
+        assert!(!state.write_allowed(&at("lab", "https://c.example")));
+        drop(other);
+    }
+
+    #[test]
+    fn another_ca_at_the_same_url_is_another_cluster() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = state_in(&dir);
+        let one = with_ca(PROD, A, "one");
+        state
+            .make_writable(&one, UnlockFor::Always)
+            .expect("by hand");
+        for state in [&state, &state_in(&dir)] {
+            assert!(!state.write_allowed(&with_ca(PROD, A, "two")));
+            assert!(!state.write_allowed(&at(PROD, A)), "with no CA");
+            assert!(state.write_allowed(&one));
+        }
+        state.make_read_only(&at(PROD, A)).expect("by hand");
+        let record = &saved(&dir)["contexts"][PROD];
+        assert_eq!(
+            (&record["server"], &record["ca"]),
+            (&json!(A), &Value::Null)
+        );
+        assert_eq!(
+            record["other_servers"][format!("{A} one")],
+            json!({ "environment": { "source": "detected" }, "access": "writable", "server": A, "ca": "one" })
+        );
+        assert!(state_in(&dir).write_allowed(&one), "from the file");
     }
 
     #[test]
@@ -3114,23 +3319,38 @@ mod server_tests {
             .expect("by hand");
         let b = seen(&state, at("lab", B));
         assert_eq!((b.environment, b.source), (None, "detected"));
-        // Nor does it make the other server read-only at first sight.
-        assert_eq!(b.access, "writable");
+        // The label does not follow, but what it says of the name does: it may
+        // be the same cluster at a new address.
+        assert_eq!((b.access, b.read_only_kept), ("read_only", true));
         let a = seen(&state, at("lab", A));
         assert_eq!((a.environment, a.source), (Some(Production), "manual"));
     }
 
     #[test]
     fn a_server_spelled_otherwise_or_local_on_another_port_is_the_same() {
+        let unlocked = |one: &ClusterKey, other: &ClusterKey| {
+            let state = ClusterAccessState::in_memory();
+            state.make_writable(one, UnlockFor::Always).expect("unlock");
+            state.write_allowed(other)
+        };
         for (one, other) in [
             (A, "https://A.example:6443/"),
             ("https://a.example", "https://a.example:443"),
-            ("https://127.0.0.1:32771", "https://127.0.0.1:49153"),
         ] {
-            let state = ClusterAccessState::in_memory();
-            state.make_read_only(&at("lab", one)).expect("by hand");
-            assert!(!state.write_allowed(&at("lab", other)), "{other}");
+            assert!(unlocked(&at(PROD, one), &at(PROD, other)), "{other}");
         }
+        let (one, other) = ("https://127.0.0.1:32771", "https://127.0.0.1:49153");
+        assert!(unlocked(
+            &with_ca(PROD, one, "a"),
+            &with_ca(PROD, other, "a")
+        ));
+        // Nothing says that these are one cluster.
+        assert!(!unlocked(&at(PROD, one), &at(PROD, other)), "no CA");
+        assert!(!unlocked(
+            &with_ca(PROD, one, "a"),
+            &with_ca(PROD, other, "b")
+        ));
+        assert!(!unlocked(&with_ca(PROD, one, "a"), &at(PROD, one)));
     }
 
     #[test]
@@ -3158,9 +3378,12 @@ mod server_tests {
     fn a_timed_unlock_goes_on_when_only_the_spelling_or_the_local_port_changes() {
         let state = ClusterAccessState::in_memory();
         state
-            .make_writable(&at(PROD, "https://127.0.0.1:1"), UnlockFor::Minutes(5))
+            .make_writable(
+                &with_ca(PROD, "https://127.0.0.1:1", "a"),
+                UnlockFor::Minutes(5),
+            )
             .expect("unlock");
-        let after = seen(&state, at(PROD, "https://127.0.0.1:2/"));
+        let after = seen(&state, with_ca(PROD, "https://127.0.0.1:2/", "a"));
         assert_eq!(after.access, "writable");
         assert!(after.writable_until.is_some());
     }
@@ -3250,10 +3473,11 @@ mod server_tests {
                 PROD: { "access": "writable", "server": { "url": A } },
                 "eu-prod": { "access": "writable", "server": B, "other_servers": 7 },
                 "us-prod": { "access": "writable", "server": B, "other_servers": { A: 7 } },
+                "it-prod": { "access": "writable", "server": A, "ca": 7 },
             }),
         );
         let state = state_in(&dir);
-        for name in [PROD, "eu-prod", "us-prod"] {
+        for name in [PROD, "eu-prod", "us-prod", "it-prod"] {
             assert!(!state.write_allowed(&at(name, A)), "{name}");
         }
         assert!(state.write_allowed(&at("eu-prod", B)));
@@ -3288,7 +3512,7 @@ mod server_tests {
     fn a_context_without_a_server_is_shown_and_nothing_is_set_for_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = state_in(&dir);
-        let none = ClusterKey::new("lab", None);
+        let none = ClusterKey::new("lab", None, None);
         assert_eq!(seen(&state, none.clone()).name, "lab");
         assert!(!dir.path().join(FILE_NAME).exists());
         assert!(!state.write_allowed(&none));

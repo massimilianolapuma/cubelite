@@ -213,7 +213,7 @@ pub async fn start_exec<R: Runtime>(
     // The write guard checks `exec_send` against this cluster (#662). The
     // cluster goes in before the session, under the same lock: no input can
     // reach a session the guard has no context for.
-    let cluster = ClusterKey::new(&context, expected.cluster_server.as_deref());
+    let cluster = ClusterKey::expected(&context, &expected);
     app.state::<ExecContexts>()
         .insert(session_id.clone(), cluster);
     sessions.insert(
@@ -1631,7 +1631,7 @@ mod exec_session_tests {
         let contexts = ExecContexts::default();
         contexts.insert(
             "s1".to_string(),
-            ClusterKey::new("minikube", Some("https://a:6443")),
+            ClusterKey::new("minikube", Some("https://a:6443"), None),
         );
         assert!(forget_session(&sessions, &contexts, "s1").await.is_none());
         assert_eq!(contexts.get("s1"), None);

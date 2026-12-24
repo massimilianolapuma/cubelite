@@ -190,7 +190,7 @@ impl DrainState {
     ) -> Result<DrainStop, String> {
         let mut drains = self.lock();
         Self::prune(&mut drains, now);
-        let cluster = ClusterKey::new(context, expected.cluster_server.as_deref());
+        let cluster = ClusterKey::expected(context, expected);
         let same_node = |d: &RunningDrain| d.node == node && d.cluster == cluster;
         if drains
             .values()
@@ -355,7 +355,7 @@ pub async fn start_drain<R: Runtime>(
             return Err(NodeWriteFailure::no_client(e));
         }
     };
-    let cluster = ClusterKey::new(&context, expected.cluster_server.as_deref());
+    let cluster = ClusterKey::expected(&context, &expected);
     let id = drain_id.clone();
     tauri::async_runtime::spawn(async move {
         let event = format!("drain-progress:{id}");
@@ -711,7 +711,7 @@ mod tests {
 
     /// `context` where these drains run.
     fn on(context: &str) -> ClusterKey {
-        ClusterKey::new(context, there().cluster_server.as_deref())
+        ClusterKey::expected(context, &there())
     }
 
     /// A mock app with its cluster settings in `dir`, at a time set by hand.
@@ -761,6 +761,7 @@ mod tests {
             app.state(),
             "minikube".into(),
             there().cluster_server,
+            None,
         )
         .await
         .expect("read-only");
@@ -796,7 +797,10 @@ mod tests {
         }
         let prod = begin(&app, "d1", PROD);
         let other = begin(&app, "d2", "eu-prod");
-        access.settings(&[ClusterKey::new(PROD, Some("https://b:6443")), on("eu-prod")]);
+        access.settings(&[
+            ClusterKey::new(PROD, Some("https://b:6443"), None),
+            on("eu-prod"),
+        ]);
         tick_once(app.handle());
         assert!(prod.is_stopped());
         assert!(!other.is_stopped());
@@ -891,15 +895,18 @@ mod tests {
         // the first evictions are being answered; each eviction asks first.
         let dir = tempfile::tempdir().expect("tempdir");
         let (app, _) = app_with_access(&dir);
-        // The server below, on whatever port it gets.
-        let here = ClusterKey::new("minikube", Some("http://127.0.0.1"));
-        assert!(app.state::<ClusterAccessState>().write_allowed(&here));
+        // The server below, once it has its port.
+        let here = std::sync::Arc::new(std::sync::OnceLock::new());
+        let locked = here.clone();
         let settings = dir.path().join(FILE_NAME);
         let (url, evictions) = api_server(move || {
             let (other, _) = ClusterAccessState::load(settings.clone());
-            other.make_read_only(&here).expect("locked elsewhere");
+            let here = locked.get().expect("known by the first eviction");
+            other.make_read_only(here).expect("locked elsewhere");
         })
         .await;
+        let cluster = here.get_or_init(|| ClusterKey::new("minikube", Some(&url), None));
+        assert!(app.state::<ClusterAccessState>().write_allowed(cluster));
         let kubeconfig = dir.path().join("config");
         std::fs::write(
             &kubeconfig,

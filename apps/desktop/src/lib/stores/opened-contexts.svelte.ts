@@ -7,53 +7,59 @@
  * or the same one with a plugin of its own. Saved, so that a restart goes on
  * checking what was opened before.
  *
- * An exec command edited inside a file that was opened from is not noticed, and
- * runs as it does for kubectl: who can write that file is already trusted.
+ * Another CA is another cluster at that server. The rest of the connection (its
+ * exec plugin with the environment, the proxy) is not kept, as only an opaque
+ * value of this run stands for it: edited inside a file that was opened from, it
+ * runs as it does for kubectl, since who can write that file is already trusted.
  */
 
-import type { ContextInfo } from "#lib/tauri.ts";
+import type { ContextInfo, ExpectedCluster } from "#lib/tauri.ts";
 import { persisted, settings } from "./settings.svelte";
 
 interface OpenedContext {
   name: string;
   /** Null when its cluster is defined nowhere. */
   server: string | null;
+  /** The digest of its CA; null for none. */
+  ca: string | null;
   /** The files that define it, its cluster and its user; null where none does. */
   source: string | null;
   clusterSource: string | null;
   userSource: string | null;
 }
 
-type Context = Pick<ContextInfo, "name" | "cluster_server" | "source" | "cluster_source" | "user_source">;
+type Context = Pick<ContextInfo, "name" | keyof ExpectedCluster>;
 
 function isOpenedContext(v: unknown): v is OpenedContext {
   if (typeof v !== "object" || v === null) return false;
-  const { name, server, source, clusterSource, userSource } = v as Partial<OpenedContext>;
+  const { name, server, ca, source, clusterSource, userSource } = v as Partial<OpenedContext>;
   return (
     typeof name === "string" &&
-    [server, source, clusterSource, userSource].every((part) => part === null || typeof part === "string")
+    [server, ca, source, clusterSource, userSource].every((part) => part === null || typeof part === "string")
   );
 }
 
-/** What tells one meaning of a context name from another: a change of any of these makes it another cluster. */
+/** What of a context's meaning is kept: a change of any of these makes it another cluster. */
 function entryOf(context: Context): OpenedContext {
   return {
     name: context.name,
     server: context.cluster_server ?? null,
+    ca: context.cluster_ca ?? null,
     source: context.source ?? null,
     clusterSource: context.cluster_source ?? null,
     userSource: context.user_source ?? null,
   };
 }
 
-/** `a` and `b` are the same cluster, reached with the same files' credentials. */
+/** `a` and `b` are the same cluster, reached in the same way with the same files' credentials. */
 export function sameContext(a: Context, b: Context): boolean {
-  return same(entryOf(a), entryOf(b));
+  return same(entryOf(a), entryOf(b)) && (a.connection_mark ?? null) === (b.connection_mark ?? null);
 }
 
 const same = (a: OpenedContext, b: OpenedContext) =>
   a.name === b.name &&
   a.server === b.server &&
+  a.ca === b.ca &&
   a.source === b.source &&
   a.clusterSource === b.clusterSource &&
   a.userSource === b.userSource;
@@ -75,10 +81,10 @@ class OpenedContextsStore {
   record(context: Context): void {
     if (this.has(context)) return;
     const entry = entryOf(context);
-    const { name, server } = entry;
+    const { name, server, ca } = entry;
     // The name was another cluster's: when that one was last seen is not said of this one.
     const before = this.#opened.filter((c) => c.name === name);
-    if (before.length > 0 && !before.some((c) => c.server === server) && Object.hasOwn(settings.lastSeen.value, name)) {
+    if (before.length > 0 && !before.some((c) => c.server === server && c.ca === ca) && Object.hasOwn(settings.lastSeen.value, name)) {
       const seen = { ...settings.lastSeen.value };
       delete seen[name];
       settings.lastSeen.value = seen;

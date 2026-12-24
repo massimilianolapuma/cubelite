@@ -84,7 +84,7 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("elastic_close_cursor", Kind::Read),
     ("elastic_save_auth", Kind::Read),
     ("elastic_auth_method", Kind::Read),
-    ("elastic_use_eck_credentials", Kind::Read),
+    ("elastic_use_eck_credentials", Kind::SecretRead),
     ("elastic_disconnect", Kind::Read),
     ("kibana_discover_url", Kind::Read),
     ("open_kibana_discover", Kind::Read),
@@ -357,7 +357,7 @@ pub fn check(
             if kind == Kind::SecretRead {
                 return Ok(());
             }
-            ClusterKey::new(context, expected.cluster_server.as_deref())
+            ClusterKey::expected(context, &expected)
         }
         Some(Kind::WriteBySession) => {
             let id = string_arg(args, "sessionId").ok_or_else(Refusal::no_context)?;
@@ -449,7 +449,8 @@ mod tests {
         "start_exec",
     ];
 
-    const SECRET_READS: [&str; 3] = [
+    const SECRET_READS: [&str; 4] = [
+        "elastic_use_eck_credentials",
         "reveal_secret_value",
         "copy_secret_value",
         "export_secret_env",
@@ -503,7 +504,7 @@ mod tests {
 
     /// `context` there.
     fn on(context: &str) -> ClusterKey {
-        ClusterKey::new(context, Some("https://api.example"))
+        ClusterKey::new(context, Some("https://api.example"), None)
     }
 
     fn no_server() -> Refusal {
@@ -747,7 +748,14 @@ mod tests {
             write("minikube", "https://api.example"),
             Err(read_only("minikube"))
         );
-        assert_eq!(write("minikube", "https://other.example"), Ok(()));
+        // It may be the same cluster at a new address.
+        let elsewhere = write("minikube", "https://other.example");
+        assert_eq!(elsewhere, Err(read_only("minikube")));
+        assert_eq!(write("lab", "https://other.example"), Ok(()));
+        // The same address with another CA is another cluster.
+        let expected = json!({ "cluster_server": "https://api.example", "cluster_ca": "b" });
+        let other_ca = json!({ "context": PROD, "expected": expected });
+        assert_eq!(f.check("delete_pod", Some(&other_ca)), Err(read_only(PROD)));
         // An open shell types on the server it was started on.
         let send = json!({ "sessionId": "s1", "data": "ls\n" });
         f.exec.insert("s1".to_string(), on("minikube"));
@@ -1100,6 +1108,7 @@ mod another_server_tests {
     use std::time::Duration;
 
     use crate::commands::cluster_access::FILE_NAME;
+    use crate::commands::elastic::ElasticState;
     use crate::commands::kubernetes::ExecState;
     use crate::commands::nodes::DrainState;
     use crate::commands::test_cluster::{expected_in, ApiServer};
@@ -1118,6 +1127,11 @@ mod another_server_tests {
             "scale_deployment" => json!({ "replicas": 0 }),
             "restart_deployment" | "delete_pod" | "clear_resources_override" => json!({}),
             "export_secret_env" => json!({}),
+            "elastic_use_eck_credentials" => json!({ "endpoint": {
+                "target": { "kind": "in-cluster", "namespace": "logging", "service": "es-es-http",
+                            "port": 9200, "https": true },
+                "indexPattern": "logs-*",
+            } }),
             "reveal_secret_value" => json!({ "key": "password" }),
             "copy_secret_value" => json!({ "key": "password", "clearAfterSecs": 0 }),
             "apply_resource_yaml" => json!({
@@ -1164,8 +1178,10 @@ mod another_server_tests {
             .manage(ExecContexts::default())
             .manage(ExecState::default())
             .manage(DrainState::default())
+            .manage(ElasticState::default())
             .manage(crate::clipboard::ClipboardState::default())
             .invoke_handler(guarded(tauri::generate_handler![
+                commands::elastic::elastic_use_eck_credentials,
                 commands::kubernetes::apply_resource_yaml,
                 commands::kubernetes::delete_pod,
                 commands::kubernetes::restart_deployment,
@@ -1231,5 +1247,53 @@ mod another_server_tests {
             assert_eq!(call(command).err(), Some(refusal.clone()), "{command}");
             assert_eq!(now.requests(), Vec::<String>::new(), "{command}");
         }
+    }
+
+    /// #808: what is typed in a shell goes to the server it was started on, so
+    /// that server's access counts, whatever the name means by then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shell_follows_the_access_of_the_server_it_was_started_on() {
+        let server = ApiServer::start().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kubeconfig = dir.path().join("config");
+        let text = format!(
+            "contexts: [{{name: dev, context: {{cluster: c, user: u}}}}]\n\
+             clusters: [{{name: c, cluster: {{server: '{}'}}}}]\n\
+             users: [{{name: u, user: {{token: t}}}}]\n",
+            server.url
+        );
+        std::fs::write(&kubeconfig, text).expect("kubeconfig");
+        let app = mock_builder()
+            .manage(ExecContexts::default())
+            .manage(ExecState::default())
+            .build(mock_context(noop_assets()))
+            .expect("app");
+        let expected = expected_in(&kubeconfig, "dev");
+        commands::kubernetes::start_exec(
+            app.handle().clone(),
+            kubeconfig.to_string_lossy().into_owned(),
+            "s1".to_string(),
+            "logging".to_string(),
+            "web-0".to_string(),
+            None,
+            "dev".to_string(),
+            expected.clone(),
+        )
+        .await
+        .expect("a shell");
+
+        let exec = app.state::<ExecContexts>();
+        let send = json!({ "sessionId": "s1", "data": "ls\n" });
+        let access = ClusterAccessState::in_memory();
+        let elsewhere = ClusterKey::new("dev", Some("https://other.example"), None);
+        access.settings(std::slice::from_ref(&elsewhere));
+        let send = || check("exec_send", Some(&send), &access, &exec);
+        assert_eq!(send(), Ok(()));
+        access.make_read_only(&elsewhere).expect("by hand");
+        assert_eq!(send(), Ok(()), "not where the shell is");
+        access
+            .make_read_only(&ClusterKey::expected("dev", &expected))
+            .expect("by hand");
+        assert_eq!(send(), Err(Refusal::read_only("dev")));
     }
 }

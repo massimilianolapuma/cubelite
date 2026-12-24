@@ -27,6 +27,7 @@ import {
   type Environment,
   type EnvironmentSetting,
   type EnvironmentVariants,
+  type ServerRef,
   type UnlockFor,
 } from "#lib/tauri.ts";
 import { defaultVariants } from "#lib/environment.ts";
@@ -39,8 +40,11 @@ import { toasts } from "./toasts.svelte";
 /** A context's access as shown: `timed` is writable until its unlock ends. */
 export type AccessState = "read_only" | "writable" | "timed";
 
-/** The server the context `name` has in the kubeconfig as the app shows it. */
-const serverOf = (name: string): string | null => app.expectedOf(name)?.cluster_server ?? null;
+/** The server the context `name` has in the kubeconfig as the app shows it, with its CA. */
+function serverOf(name: string): ServerRef {
+  const expected = app.expectedOf(name);
+  return { server: expected?.cluster_server ?? null, ca: expected?.cluster_ca ?? null };
+}
 
 class ClusterSettingsStore {
   byName = $state<Record<string, ContextEnvironment>>({});
@@ -56,7 +60,7 @@ class ClusterSettingsStore {
    */
   pendingUnlock = $state<{
     name: string;
-    server: string | null;
+    on: ServerRef;
     duration: UnlockFor;
     returnFocus?: HTMLElement | null;
   } | null>(null);
@@ -103,6 +107,16 @@ class ClusterSettingsStore {
     return this.accessOf(name) === "read_only" ? `${name} is read-only` : null;
   }
 
+  /**
+   * Why `name` is read-only when nobody made it so and its label does not say
+   * it: null otherwise. Its cluster is another one than before, and may be the
+   * same at a new address.
+   */
+  keptReason(name: string | null): string | null {
+    if (name === null || !this.byName[name]?.read_only_kept || this.accessOf(name) !== "read_only") return null;
+    return "Its cluster changed, and the one before was protected.";
+  }
+
   /** The label of every context in `names`; the backend records new ones. */
   async load(names: string[]): Promise<void> {
     this.#names = [...names];
@@ -111,7 +125,7 @@ class ClusterSettingsStore {
     const notSaved = new Map(this.#notSaved);
     let answer: ClusterSettings;
     try {
-      answer = await fetchClusterSettings(this.#names.map((name) => ({ name, server: serverOf(name) })));
+      answer = await fetchClusterSettings(this.#names.map((name) => ({ name, ...serverOf(name) })));
     } catch {
       // Labels are an aid: without them the app works as before.
       return;
@@ -149,7 +163,7 @@ class ClusterSettingsStore {
    */
   async requestUnlock(name: string, duration: UnlockFor): Promise<void> {
     if (this.confirmUnlock) {
-      this.pendingUnlock = { name, server: serverOf(name), duration, returnFocus: focusOrigin() };
+      this.pendingUnlock = { name, on: serverOf(name), duration, returnFocus: focusOrigin() };
       return;
     }
     await this.#makeWritable(name, serverOf(name), duration);
@@ -160,7 +174,7 @@ class ClusterSettingsStore {
     const pending = this.pendingUnlock;
     if (!pending) return;
     this.pendingUnlock = null;
-    await this.#makeWritable(pending.name, pending.server, pending.duration);
+    await this.#makeWritable(pending.name, pending.on, pending.duration);
     if (dontAskAgain) await this.setAccessPreferences({ confirmUnlock: false });
   }
 
@@ -228,11 +242,11 @@ class ClusterSettingsStore {
     return true;
   }
 
-  async #makeWritable(name: string, server: string | null, duration: UnlockFor): Promise<boolean> {
+  async #makeWritable(name: string, on: ServerRef, duration: UnlockFor): Promise<boolean> {
     const seq = ++this.#seq;
     let answer: ClusterSettings;
     try {
-      answer = await makeClusterWritable(name, server, duration);
+      answer = await makeClusterWritable(name, on, duration);
     } catch (e) {
       toasts.push(`Could not make ${name} writable: ${errorMessage(e)}`, "err");
       return false;

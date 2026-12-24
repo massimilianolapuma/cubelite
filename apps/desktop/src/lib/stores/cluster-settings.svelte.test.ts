@@ -56,11 +56,12 @@ const mini: ContextEnvironment = {
 };
 
 /** The kubeconfig gives each name this server. */
-const serverOf = (name: string) => `https://${name}:6443`;
-const on = (name: string) => ({ name, server: serverOf(name) });
-const givenBy = (servers: Record<string, string>) =>
+const urlOf = (name: string) => `https://${name}:6443`;
+const serverOf = (name: string) => ({ server: urlOf(name), ca: null });
+const on = (name: string) => ({ name, ...serverOf(name) });
+const givenBy = (servers: Record<string, string>, cluster_ca: string | null = null) =>
   app.contextsRead(
-    Object.entries(servers).map(([name, cluster_server]) => ({ name, cluster_server, namespace: "default", is_active: false })),
+    Object.entries(servers).map(([name, cluster_server]) => ({ name, cluster_server, cluster_ca, namespace: "default", is_active: false })),
   );
 
 /** A promise and the function that resolves it. */
@@ -74,7 +75,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   clusterSettings.reset();
   toasts.items = [];
-  givenBy(Object.fromEntries([prod, mini].map(({ name }) => [name, serverOf(name)])));
+  givenBy(Object.fromEntries([prod, mini].map(({ name }) => [name, urlOf(name)])));
 });
 
 describe("environmentLabel", () => {
@@ -327,7 +328,7 @@ describe("clusterSettings access (#662)", () => {
     // Nothing has the focus here: nowhere to give it back to.
     expect(clusterSettings.pendingUnlock).toEqual({
       name: "aks-prod-01-emm",
-      server: serverOf("aks-prod-01-emm"),
+      on: serverOf("aks-prod-01-emm"),
       duration: 15,
       returnFocus: null,
     });
@@ -556,19 +557,19 @@ describe("a context that means another server (#809)", () => {
       vi.mocked(change as typeof makeClusterReadOnly).mockResolvedValue(answer([mini]));
     }
     clusterSettings.confirmUnlock = false;
-    for (const server of [A, B]) {
-      givenBy({ minikube: server });
+    for (const on of [{ server: A, ca: "one" }, { server: A, ca: "two" }, { server: B, ca: null }]) {
+      givenBy({ minikube: on.server }, on.ca);
       await clusterSettings.load(["minikube"]);
       await clusterSettings.start();
       listeners.get("cluster-settings-changed")?.();
-      expect(vi.mocked(fetchClusterSettings).mock.calls.slice(-2)).toEqual(Array(2).fill([[{ name: "minikube", server }]]));
+      expect(vi.mocked(fetchClusterSettings).mock.calls.slice(-2)).toEqual(Array(2).fill([[{ name: "minikube", ...on }]]));
       await clusterSettings.setEnvironment("minikube", { source: "detected" });
-      expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", server, { source: "detected" });
+      expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", on, { source: "detected" });
       clusterSettings.confirmUnlock = false;
       await clusterSettings.requestUnlock("minikube", 5);
-      expect(makeClusterWritable).toHaveBeenLastCalledWith("minikube", server, 5);
+      expect(makeClusterWritable).toHaveBeenLastCalledWith("minikube", on, 5);
       await clusterSettings.makeReadOnly("minikube");
-      expect(makeClusterReadOnly).toHaveBeenLastCalledWith("minikube", server);
+      expect(makeClusterReadOnly).toHaveBeenLastCalledWith("minikube", on);
     }
   });
 
@@ -578,12 +579,22 @@ describe("a context that means another server (#809)", () => {
     await clusterSettings.requestUnlock("minikube", "always");
     givenBy({ minikube: B });
     await clusterSettings.confirmPendingUnlock(false);
-    expect(makeClusterWritable).toHaveBeenCalledExactlyOnceWith("minikube", A, "always");
+    expect(makeClusterWritable).toHaveBeenCalledExactlyOnceWith("minikube", { server: A, ca: null }, "always");
   });
 
   it("a context with no server says so", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValue(answer([mini]));
     await clusterSettings.load(["ghost"]);
-    expect(fetchClusterSettings).toHaveBeenLastCalledWith([{ name: "ghost", server: null }]);
+    expect(fetchClusterSettings).toHaveBeenLastCalledWith([{ name: "ghost", server: null, ca: null }]);
+  });
+
+  it("says why it is read-only when the cluster before was protected, and only while it is", () => {
+    const why = "Its cluster changed, and the one before was protected.";
+    clusterSettings.byName = { minikube: { ...mini, access: "read_only", read_only_kept: true }, prod };
+    expect(clusterSettings.keptReason("minikube")).toBe(why);
+    expect(clusterSettings.lockReason("minikube")).toBe("minikube is read-only");
+    expect([clusterSettings.keptReason("prod"), clusterSettings.keptReason("ghost"), clusterSettings.keptReason(null)]).toEqual([null, null, null]);
+    clusterSettings.byName = { minikube: { ...mini, writable_until: Date.now() + 60_000 } };
+    expect(clusterSettings.keptReason("minikube")).toBeNull();
   });
 });

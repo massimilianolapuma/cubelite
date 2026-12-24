@@ -138,9 +138,16 @@ class AppState {
   /** The contexts the app shows from now on, and what each means. */
   contextsRead(contexts: readonly ContextInfo[]): void {
     this.#expected = new Map(
-      contexts.map(({ name, cluster_server, source, cluster_source, user_source }) => [
-        name,
-        { cluster_server, source: source ?? null, cluster_source: cluster_source ?? null, user_source: user_source ?? null },
+      contexts.map((c) => [
+        c.name,
+        {
+          cluster_server: c.cluster_server,
+          source: c.source ?? null,
+          cluster_source: c.cluster_source ?? null,
+          user_source: c.user_source ?? null,
+          cluster_ca: c.cluster_ca ?? null,
+          connection_mark: c.connection_mark ?? null,
+        },
       ]),
     );
   }

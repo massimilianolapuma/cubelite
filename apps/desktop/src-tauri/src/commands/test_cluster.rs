@@ -129,6 +129,12 @@ impl ApiServer {
                     held.push(socket);
                     continue;
                 }
+                if let Some(reply) = shell_answer(&head) {
+                    // Open, and silent, until the test ends.
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                    held.push(socket);
+                    continue;
+                }
                 let uid = served.lock().expect("uid").clone();
                 let (status, body) = answer(&path, uid);
                 let body = body.to_string();
@@ -163,6 +169,24 @@ impl ApiServer {
     pub(crate) fn requests(&self) -> Vec<String> {
         std::mem::take(&mut *self.requests.lock().expect("log"))
     }
+}
+
+/// The answer to a request that opens a shell: a WebSocket, as an API server
+/// makes one. `None` for any other request.
+fn shell_answer(head: &str) -> Option<String> {
+    use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+    let header = |name: &str| {
+        head.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    };
+    let accept = derive_accept_key(header("sec-websocket-key")?.as_bytes());
+    let protocol = header("sec-websocket-protocol")?.split(',').next()?;
+    Some(format!(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\
+         sec-websocket-accept: {accept}\r\nsec-websocket-protocol: {protocol}\r\n\r\n"
+    ))
 }
 
 fn answer(path: &str, uid: Option<String>) -> (u16, serde_json::Value) {
@@ -223,6 +247,8 @@ pub(crate) fn expected_in(path: &std::path::Path, context: &str) -> cubelite_cor
         source: info.source,
         cluster_source: info.cluster_source,
         user_source: info.user_source,
+        cluster_ca: info.cluster_ca,
+        connection_mark: info.connection_mark,
     }
 }
 

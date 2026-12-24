@@ -378,7 +378,7 @@ mod exit_tests {
         let held = std::fs::File::create(lock).expect("lock");
         held.lock().expect("held by another instance");
         let view = state
-            .make_read_only(&ClusterKey::new("minikube", Some("https://a:6443")))
+            .make_read_only(&ClusterKey::new("minikube", Some("https://a:6443"), None))
             .expect("in memory");
         assert!(view.contexts[0].not_saved_yet);
         assert!(!path.exists());

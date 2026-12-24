@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::sync::OnceCell;
 
 use crate::{
-    cluster_identity::{Cluster, Reached},
+    cluster_identity::{Cluster, Connection, Reached},
     error::{api_error, KubeconfigError},
     expected::ExpectedCluster,
     helm::{latest_releases, HelmReleaseInfo},
@@ -1079,6 +1079,8 @@ fn prefer_context_file_entries(
     context: &str,
 ) -> ExpectedCluster {
     let mut meaning = ExpectedCluster::default();
+    // Of a context with no cluster and no user, until they are found.
+    let mut entries = (None, None);
     let Some((own, details)) = files.iter().enumerate().find_map(|(i, file)| {
         file.contexts
             .iter()
@@ -1088,8 +1090,14 @@ fn prefer_context_file_entries(
         return meaning;
     };
     meaning.source = names.get(own).cloned();
+    let known = |mut meaning: ExpectedCluster, (cluster, user)| {
+        let connection = Connection::of(cluster, user);
+        meaning.cluster_ca = connection.ca;
+        meaning.connection_mark = connection.mark;
+        meaning
+    };
     let Some(details) = details else {
-        return meaning;
+        return known(meaning, entries);
     };
     let cluster = &details.cluster;
     let supplier = supplying_file(files, own, |f| {
@@ -1098,18 +1106,22 @@ fn prefer_context_file_entries(
     if let Some((i, file)) = supplier.and_then(|i| Some((i, files.get(i)?))) {
         replace_named(&mut merged.clusters, &file.clusters, cluster, |c| &c.name);
         meaning.cluster_source = names.get(i).cloned();
-        meaning.cluster_server = (file.clusters.iter())
+        entries.0 = (file.clusters.iter())
             .find(|c| &c.name == cluster)
-            .and_then(|c| c.cluster.as_ref()?.server.clone());
+            .and_then(|c| c.cluster.as_ref());
+        meaning.cluster_server = entries.0.and_then(|c| c.server.clone());
     }
     if let Some(user) = details.user.as_deref() {
         let supplier = supplying_file(files, own, |f| f.auth_infos.iter().any(|u| u.name == user));
         if let Some((i, file)) = supplier.and_then(|i| Some((i, files.get(i)?))) {
             replace_named(&mut merged.auth_infos, &file.auth_infos, user, |u| &u.name);
             meaning.user_source = names.get(i).cloned();
+            entries.1 = (file.auth_infos.iter())
+                .find(|u| u.name == user)
+                .and_then(|u| u.auth_info.as_ref());
         }
     }
-    meaning
+    known(meaning, entries)
 }
 
 /// Overwrite the entry called `name` in `merged` with the one in `own`, when
@@ -1268,6 +1280,8 @@ users:
             source: info.source,
             cluster_source: info.cluster_source,
             user_source: info.user_source,
+            cluster_ca: info.cluster_ca,
+            connection_mark: info.connection_mark,
         }
     }
 
@@ -1319,6 +1333,157 @@ users:
         assert_eq!(made().await, Some(Gone));
     }
 
+    // Two self-signed certificates (no private key was kept).
+    const CA_A: &str = "-----BEGIN CERTIFICATE-----
+MIICCTCCAa4CCQCNaKaLGcYcADAKBggqhkjOPQQDAjARMQ8wDQYDVQQDDAZ0ZXN0
+LWEwIBcNMjYxMjIzMjAwMDU4WhgPMjEyNjExMjkyMDAwNThaMBExDzANBgNVBAMM
+BnRlc3QtYTCCAUswggEDBgcqhkjOPQIBMIH3AgEBMCwGByqGSM49AQECIQD/////
+AAAAAQAAAAAAAAAAAAAAAP///////////////zBbBCD/////AAAAAQAAAAAAAAAA
+AAAAAP///////////////AQgWsY12Ko6k+ez671VdpiGvGUdBrDMU7D2O848PifS
+YEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+kARBBGsX0fLhLEJH+Lzm5WOkQPJ3A32B
+LeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfUCIQD/
+////AAAAAP//////////vOb6racXnoTzucrC/GMlUQIBAQNCAAS/pWdcSKaXQ14c
+feKC82EgmyD/UP5rpA2pH/6ICGen4Er5P04MG5GCt7bm7pNjCr9ekR4koDHZ32z+
+NA/N3wV1MAoGCCqGSM49BAMCA0kAMEYCIQDrS5futqzDRgqv+UWSOi5brspuKlga
+NviDxfkmUxwQXwIhAKJnmn82NVEUWcSwdMFNoz3DsIfCr5vZnKtUXUrbZkRv
+-----END CERTIFICATE-----
+";
+    const CA_B: &str = "-----BEGIN CERTIFICATE-----
+MIICCTCCAa4CCQD/K3FQVUvqNDAKBggqhkjOPQQDAjARMQ8wDQYDVQQDDAZ0ZXN0
+LWIwIBcNMjYxMjIzMjAwMDU4WhgPMjEyNjExMjkyMDAwNThaMBExDzANBgNVBAMM
+BnRlc3QtYjCCAUswggEDBgcqhkjOPQIBMIH3AgEBMCwGByqGSM49AQECIQD/////
+AAAAAQAAAAAAAAAAAAAAAP///////////////zBbBCD/////AAAAAQAAAAAAAAAA
+AAAAAP///////////////AQgWsY12Ko6k+ez671VdpiGvGUdBrDMU7D2O848PifS
+YEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+kARBBGsX0fLhLEJH+Lzm5WOkQPJ3A32B
+LeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfUCIQD/
+////AAAAAP//////////vOb6racXnoTzucrC/GMlUQIBAQNCAARSa9gAtcvt1sX/
+Ghvgub81v7hfKGsRuKXVramdHqBpzFT34svoIoXC5ZZljospvnB0YKmHZw6quJs/
+vx0jSKBrMAoGCCqGSM49BAMCA0kAMEYCIQDTp8+hpIAotBCpqebBGxUFS+H7gKst
+CjnUjabmjgRKcgIhALdZ06Hhf3NOlS1IOdiv5qwnS64RSrHDbThDzwsDA5C5
+-----END CERTIFICATE-----
+";
+
+    /// One context at one address, which many clusters can share.
+    fn entry(cluster: &str, user: &str) -> String {
+        format!(
+            "contexts: [{{name: dev, context: {{cluster: c, user: u}}}}]\n\
+             clusters: [{{name: c, cluster: {{server: 'https://127.0.0.1:6443'{cluster}}}}}]\n\
+             users: [{{name: u, user: {{{user}}}}}]\n"
+        )
+    }
+
+    /// How the context of `now` moved from what it was in `before`.
+    async fn moved_from(before: &str, now: &str) -> Option<crate::Moved> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (name, ca) in [("ca-a", CA_A), ("ca-b", CA_B)] {
+            std::fs::write(dir.path().join(name), ca).expect("ca");
+        }
+        let path = write_kubeconfig(dir.path(), "config", before);
+        let expected = shown(std::slice::from_ref(&path), "dev");
+        write_kubeconfig(dir.path(), "config", now);
+        let paths = path.to_string_lossy();
+        let read = read_merged(&paths, Some("dev")).await.expect("read").1;
+        let made = KubeClient::new_expecting(&paths, "dev", &expected).await;
+        let refused = matches!(made, Err(KubeconfigError::AnotherServer { .. }));
+        let moved = expected.moved(&read);
+        assert_eq!(refused, moved.is_some());
+        moved
+    }
+
+    const EXEC: &str = "exec: {apiVersion: client.authentication.k8s.io/v1, command: aws, \
+         interactiveMode: Never, args: [get-token, --cluster, a], \
+         env: [{name: AWS_PROFILE, value: one}, {name: X, value: y}]}";
+
+    #[tokio::test]
+    async fn another_cluster_at_the_same_address_is_another_server() {
+        let ca = |name: &str| format!(", certificate-authority: {name}");
+        let user = "token: t";
+        let one = entry(&ca("ca-a"), user);
+        for (what, other) in [
+            ("another CA", ca("ca-b")),
+            ("no CA", String::new()),
+            ("not verified", ", insecure-skip-tls-verify: true".into()),
+        ] {
+            let other = entry(&other, user);
+            for (one, other) in [(&one, &other), (&other, &one)] {
+                let moved = moved_from(one, other).await;
+                assert_eq!(moved, Some(crate::Moved::Server), "{what}");
+            }
+        }
+        use base64::Engine;
+        let inline = base64::engine::general_purpose::STANDARD.encode(CA_A);
+        let inline = entry(&format!(", certificate-authority-data: {inline}"), user);
+        assert_eq!(moved_from(&one, &inline).await, None, "the same CA, inline");
+    }
+
+    #[tokio::test]
+    async fn another_way_to_the_same_address_is_not_the_one_expected() {
+        let ca = ", certificate-authority: ca-a";
+        let one = entry(ca, EXEC);
+        for (what, one, other) in [
+            (
+                "name",
+                &one,
+                entry(&format!("{ca}, tls-server-name: b"), EXEC),
+            ),
+            (
+                "proxy",
+                &one,
+                entry(&format!("{ca}, proxy-url: 'http://p:1'"), EXEC),
+            ),
+            ("command", &one, entry(ca, &EXEC.replace("aws", "gke"))),
+            (
+                "arguments",
+                &one,
+                entry(ca, &EXEC.replace("--cluster, a", "--cluster, b")),
+            ),
+            ("environment", &one, entry(ca, &EXEC.replace("one", "two"))),
+            ("no exec", &one, entry(ca, "token: t")),
+            (
+                "not verified any more",
+                &entry("", EXEC),
+                entry(", insecure-skip-tls-verify: true", EXEC),
+            ),
+        ] {
+            let moved = moved_from(one, &other).await;
+            assert_eq!(moved, Some(crate::Moved::Way), "{what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn new_credentials_move_nothing() {
+        let ca = ", certificate-authority: ca-a, proxy-url: 'http://u:one@p:1'";
+        let cert = |of: &str| format!("client-certificate-data: {of}, client-key-data: {of}");
+        let one = entry(ca, "token: one, username: u, password: one");
+        for other in [
+            entry(ca, "token: two, username: u, password: one"),
+            entry(ca, "token: one, username: v, password: two"),
+            entry(ca, &cert("b25l")),
+            entry(&ca.replace("one", "two"), "token: one"),
+        ] {
+            assert_eq!(moved_from(&one, &other).await, None, "{other}");
+        }
+        // One beside the kubeconfig, which the list and the client both find.
+        let beside = entry("", &EXEC.replace("aws", "./aws"));
+        assert_eq!(moved_from(&beside, &beside).await, None, "its own plugin");
+        let env = "[{name: AWS_PROFILE, value: one}, {name: X, value: y}]";
+        let turned = "[{name: X, value: y}, {name: AWS_PROFILE, value: one}]";
+        let other = entry("", &EXEC.replace(env, turned));
+        assert_ne!(other, entry("", EXEC));
+        assert_eq!(moved_from(&entry("", EXEC), &other).await, None, "order");
+    }
+
+    #[test]
+    fn a_context_whose_connection_is_not_known_is_not_the_one_expected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_kubeconfig(dir.path(), "config", &entry("", "token: t"));
+        let (_, now) = merged_with_meaning(&[path], Some("dev")).expect("merge");
+        let mut unknown = now.clone();
+        unknown.connection_mark = None;
+        assert_eq!(unknown.moved(&unknown), Some(crate::Moved::Way));
+        assert_eq!(now.moved(&now), None);
+    }
+
     #[test]
     fn a_context_that_moved_says_how_and_that_nothing_was_done() {
         let said = |moved| {
@@ -1328,6 +1493,10 @@ users:
         assert_eq!(
             said(crate::Moved::Server),
             "dev now means another server in the kubeconfig. Nothing was done."
+        );
+        assert_eq!(
+            said(crate::Moved::Way),
+            "dev now connects in another way in the kubeconfig. Nothing was done."
         );
         assert_eq!(
             said(crate::Moved::Files),

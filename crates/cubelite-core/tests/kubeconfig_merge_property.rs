@@ -92,7 +92,10 @@ fn render(file: usize, spec: &FileSpec) -> String {
     }
     yaml += "clusters:\n";
     for c in &spec.clusters {
-        yaml += &format!("- name: {c}\n  cluster:\n    server: {}\n", server(file, c));
+        yaml += &format!(
+            "- name: {c}\n  cluster:\n    server: {}\n    tls-server-name: {c}.f{file}\n",
+            server(file, c)
+        );
     }
     yaml += "users:\n";
     for u in &spec.users {
@@ -238,6 +241,8 @@ proptest! {
                 source: info.source,
                 cluster_source: info.cluster_source,
                 user_source: info.user_source,
+                cluster_ca: info.cluster_ca,
+                connection_mark: info.connection_mark,
             };
             let spec = std::env::join_paths(&paths).expect("spec");
             let made = runtime().block_on(KubeClient::new_expecting(

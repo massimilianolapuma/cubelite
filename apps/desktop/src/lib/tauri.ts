@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { isAnotherServer } from "#lib/errors.ts";
+import { errorMessage, isAnotherServer } from "#lib/errors.ts";
 import type { NamespaceSelection } from "#lib/namespace-scope.ts";
 
 // --- Types matching Rust structs ---
@@ -291,6 +291,14 @@ export type ContextInfo = {
    */
   cluster_source?: string | null;
   user_source?: string | null;
+  /** The digest of the CA the server is checked against; null for none, or when it is not checked. */
+  cluster_ca?: string | null;
+  /**
+   * The rest of what the kubeconfig says of the connection, as one opaque
+   * value (proxy, name to check, exec plugin with its environment). Of this run
+   * of the backend only: compare it, never store it.
+   */
+  connection_mark?: string | null;
 };
 
 /** One file of the resolved kubeconfig list, in merge order. */
@@ -457,16 +465,18 @@ export type EnvExport = {
 
 // --- Invoke wrappers ---
 
-/** Resolve the kubeconfig list; a non-empty `customPaths` replaces KUBECONFIG. Rejects with a `KubeconfigLoadError`. */
 /**
- * What a context means (#808): its server and the files it came from. Sent with
+ * What a context means (#808): its cluster and the files it came from. Sent with
  * every change of a cluster and every read of a Secret's value: the backend
  * refuses when the kubeconfig says otherwise by then, or when it is missing.
  */
-export type ExpectedCluster = Pick<ContextInfo, "cluster_server" | "source" | "cluster_source" | "user_source">;
+export type ExpectedCluster = Pick<
+  ContextInfo,
+  "cluster_server" | "source" | "cluster_source" | "user_source" | "cluster_ca" | "connection_mark"
+>;
 
 /** Told when the backend refused a command because its context means another cluster now. */
-let onAnotherServer: ((context: string, expected: ExpectedCluster | null) => void) | null = null;
+let onAnotherServer: ((context: string, expected: ExpectedCluster | null, message: string) => void) | null = null;
 
 /** Who hears of those refusals: the kubeconfig the app holds is out of date. */
 export function setAnotherServerHandler(handler: typeof onAnotherServer): void {
@@ -481,11 +491,12 @@ async function invokeOn<T>(
   try {
     return await invoke<T>(command, args);
   } catch (e) {
-    if (isAnotherServer(e)) onAnotherServer?.(args.context, args.expected);
+    if (isAnotherServer(e)) onAnotherServer?.(args.context, args.expected, errorMessage(e));
     throw e;
   }
 }
 
+/** Resolve the kubeconfig list; a non-empty `customPaths` replaces KUBECONFIG. Rejects with a `KubeconfigLoadError`. */
 export function kubeconfigSources(customPaths: string[] = []): Promise<KubeconfigSources> {
   return invoke<KubeconfigSources>("kubeconfig_sources", { customPaths });
 }
@@ -1742,6 +1753,12 @@ export interface ContextEnvironment {
    * as it can be, and maybe lost if the app quits before that.
    */
   not_saved_yet?: boolean;
+  /**
+   * Read-only because the name was, or was labelled by hand as a cluster that
+   * starts so, on the cluster it had before: this may be the same one at a new
+   * address.
+   */
+  read_only_kept?: boolean;
 }
 export interface ClusterSettings {
   /** In the order of the names asked for (none for a change of the preferences). */
@@ -1771,7 +1788,8 @@ export interface AccessPreferences {
 export const CLUSTER_SETTINGS_CHANGED = "cluster-settings-changed";
 
 /** A context and the server the kubeconfig gives it: its label and access are kept for both (#809). */
-export type ContextServer = { name: string; server: string | null };
+export type ServerRef = { server: string | null; ca: string | null };
+export type ContextServer = { name: string } & ServerRef;
 
 /** The environment of each context; records the names seen for the first time. */
 export function clusterSettings(contexts: ContextServer[]): Promise<ClusterSettings> {
@@ -1781,10 +1799,10 @@ export function clusterSettings(contexts: ContextServer[]): Promise<ClusterSetti
 /** Answers the settings of that one context and the variants. */
 export function setClusterEnvironment(
   context: string,
-  server: string | null,
+  on: ServerRef,
   setting: EnvironmentSetting,
 ): Promise<ClusterSettings> {
-  return invoke<ClusterSettings>("set_cluster_environment", { context, server, setting });
+  return invoke<ClusterSettings>("set_cluster_environment", { context, ...on, setting });
 }
 
 /** Saves the variants (validated by the backend); rejects with the reason as text. */
@@ -1795,15 +1813,15 @@ export function setEnvironmentVariants(variants: EnvironmentVariants): Promise<E
 /** Writable for 5, 15 or 60 minutes (in memory), or always (saved); answers that context. */
 export function makeClusterWritable(
   context: string,
-  server: string | null,
+  on: ServerRef,
   duration: UnlockFor,
 ): Promise<ClusterSettings> {
-  return invoke<ClusterSettings>("make_cluster_writable", { context, server, duration });
+  return invoke<ClusterSettings>("make_cluster_writable", { context, ...on, duration });
 }
 
 /** Read-only (saved), ending a timed unlock; answers that context. */
-export function makeClusterReadOnly(context: string, server: string | null): Promise<ClusterSettings> {
-  return invoke<ClusterSettings>("make_cluster_read_only", { context, server });
+export function makeClusterReadOnly(context: string, on: ServerRef): Promise<ClusterSettings> {
+  return invoke<ClusterSettings>("make_cluster_read_only", { context, ...on });
 }
 
 /** Saves the access preferences; answers the settings with no contexts. */
@@ -2014,9 +2032,10 @@ export function elasticAuthMethod(
 export function elasticUseEckCredentials(
   kubeconfigPath: string,
   context: string,
+  expected: ExpectedCluster | null,
   endpoint: EsEndpoint,
 ): Promise<EsAuthMethod> {
-  return invoke<EsAuthMethod>("elastic_use_eck_credentials", { kubeconfigPath, context, endpoint });
+  return invokeOn<EsAuthMethod>("elastic_use_eck_credentials", { kubeconfigPath, context, expected, endpoint });
 }
 
 /**

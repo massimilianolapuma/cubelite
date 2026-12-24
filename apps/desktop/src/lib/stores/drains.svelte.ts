@@ -21,6 +21,7 @@ import { drainPlan, listDrains, startDrain, stopDrain, type DrainPlan, type Drai
 import { app } from "./app.svelte";
 import { activeClusterRef, clusterRef, elsewhere, isRepointed, onScreen, refKey, type ClusterRef } from "./cluster-ref";
 import { clusterSettings } from "./cluster-settings.svelte";
+import { sameContext } from "./opened-contexts.svelte";
 import { nodeMaintenance } from "./nodeMaintenance.svelte";
 import { resources } from "./resources.svelte";
 import { toasts } from "./toasts.svelte";
@@ -83,10 +84,16 @@ class DrainsStore {
   /** Bumped by every read of a plan, a retry and a close: only the newest read lands. */
   #seq = new Map<string, number>();
   #unlisten = new Map<string, UnlistenFn>();
+  #reattached = false;
 
   /** The entry the modal shows. */
   get current(): DrainEntry | null {
     return this.shown === null ? null : (this.entries[this.shown] ?? null);
+  }
+
+  /** The modal shows a drain on a cluster its context no longer means: no node panel is there to hold it. */
+  get apart(): boolean {
+    return this.current !== null && isRepointed(this.current.on);
   }
 
   /** Drain can be pressed in the modal now: not while a cordon or an uncordon of the node is being written. */
@@ -242,9 +249,14 @@ class DrainsStore {
   /**
    * After a reload of the window: every drain the backend runs, or ended a
    * moment ago, becomes an entry again, listened to. It lists twice, around
-   * the listeners, so an end that came in between is not missed.
+   * the listeners, so an end that came in between is not missed. Once, when the
+   * contexts are first read: one whose context means another cluster by now
+   * is kept apart from the drains of that one, and told, as no node of it shows
+   * it (#808).
    */
   async reattach(): Promise<void> {
+    if (this.#reattached) return;
+    this.#reattached = true;
     let found;
     try {
       found = await listDrains();
@@ -252,14 +264,25 @@ class DrainsStore {
       return;
     }
     const attached: { k: string; id: string }[] = [];
-    for (const d of found) {
+    for (const [index, d] of found.entries()) {
       const on: ClusterRef = { kubeconfig: d.kubeconfig_path, cluster: d.context, expected: d.expected };
+      const now = app.expectedOf(d.context);
+      const same = now !== null && sameContext({ name: d.context, ...d.expected }, { name: d.context, ...now });
+      // No repoint of this window has this count: one of its own for each.
+      if (!same) on.repoint = -1 - index;
       const k = key(on, d.node);
       if (this.entries[k]?.id) continue;
       this.entries[k] = { ...fresh(on, d.node), id: d.id, progress: d.progress };
       if (d.progress?.end != null) {
         this.entries[k].endedAt = Date.now();
+        if (!same) this.#toastEnd(k, d.id, d.progress);
         continue;
+      }
+      if (!same) {
+        toasts.push(`${d.node} is still being drained${elsewhere(on)}`, "warn", {
+          label: "Show",
+          run: () => this.#showEntry(k, d.id),
+        });
       }
       await this.#listen(k, d.id);
       attached.push({ k, id: d.id });
@@ -283,6 +306,7 @@ class DrainsStore {
     this.#seq.clear();
     this.entries = {};
     this.shown = null;
+    this.#reattached = false;
   }
 
   async #listen(k: string, id: string): Promise<void> {
@@ -323,16 +347,20 @@ class DrainsStore {
     e.stopping = false;
     this.#stopListening(k);
     if (nodesShown) void resources.loadKind("nodes");
-    e.endSeen = true;
     // The modal shows the end; the toast is for when it is closed, and shows it on request.
-    if (this.shown !== k || !onScreen(e.on)) {
-      const { message, tone } = drainToast(p, elsewhere(e.on), e.on.cluster);
-      toasts.push(message, tone, { label: "Show", run: () => this.#showEnd(k, id) });
-    }
+    if (this.shown !== k || !onScreen(e.on)) this.#toastEnd(k, id, p);
+    else e.endSeen = true;
   }
 
-  /** Show the end of the drain `id` from its toast, while its entry is there. */
-  #showEnd(k: string, id: string): void {
+  #toastEnd(k: string, id: string, p: DrainProgress): void {
+    const e = this.entries[k];
+    e.endSeen = true;
+    const { message, tone } = drainToast(p, elsewhere(e.on), e.on.cluster);
+    toasts.push(message, tone, { label: "Show", run: () => this.#showEntry(k, id) });
+  }
+
+  /** Show the drain `id` from its toast, while its entry is there. */
+  #showEntry(k: string, id: string): void {
     if (this.entries[k]?.id === id) this.shown = k;
   }
 

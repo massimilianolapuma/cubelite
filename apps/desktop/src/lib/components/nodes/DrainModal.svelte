@@ -28,6 +28,7 @@
 		unlockWarning
 	} from '#lib/node-maintenance.ts';
 	import { clock } from '#lib/stores/clock.svelte.ts';
+	import { clusterName, isRepointed } from '#lib/stores/cluster-ref.ts';
 	import { clusterSettings } from '#lib/stores/cluster-settings.svelte.ts';
 	import { drains } from '#lib/stores/drains.svelte.ts';
 	import { nodeMaintenance } from '#lib/stores/nodeMaintenance.svelte.ts';
@@ -43,7 +44,13 @@
 
 	const entry = $derived(drains.current);
 	const node = $derived(entry?.node ?? '');
-	const cluster = $derived(entry?.on.cluster ?? '');
+	// It starts its line, so the words that say "previous" start with a capital; a context's name stays as it is.
+	const cluster = $derived(
+		entry === null ? '' : isRepointed(entry.on) ? clusterName(entry.on).replace(/^the/, 'The') : clusterName(entry.on)
+	);
+	// Its context means another cluster by now: what that one allows is not said of this one.
+	const apart = $derived(entry !== null && isRepointed(entry.on));
+	const context = $derived(apart ? null : (entry?.on.cluster ?? null));
 	const plan = $derived(entry?.plan ?? null);
 	// Between Drain and its first event, the pods as the run starts them.
 	const progress = $derived.by<DrainProgress | null>(() => {
@@ -61,7 +68,7 @@
 	const step = $derived(progress === null ? 'review' : ended ? 'end' : 'progress');
 	const title = $derived(drainTitle(node, progress));
 
-	const lockReason = $derived(clusterSettings.lockReason(entry?.on.cluster ?? null));
+	const lockReason = $derived(clusterSettings.lockReason(context));
 	const groups = $derived(plan === null ? [] : planGroups(plan));
 	const confirm = $derived(plan === null ? null : confirmSentence(plan));
 	const room = $derived(plan?.room ? roomSentence(plan.room) : null);
@@ -100,7 +107,7 @@
 	);
 	// A timed unlock with less left than a drain may take: a warning, not a block.
 	const unlockShort = $derived.by(() => {
-		const until = clusterSettings.writableUntil(cluster);
+		const until = context === null ? null : clusterSettings.writableUntil(context);
 		return plan === null ? null : unlockWarning(plan, cluster, until === null ? null : until - clock.now);
 	});
 	const warnings = $derived(plan === null ? null : reviewWarnings(plan, unlockShort !== null));
@@ -253,7 +260,7 @@
 					<p class="type-body-sm text-text-muted">Stopping: no new eviction is asked.</p>
 				{:else}
 					<p class="type-body-sm text-text-muted">
-						Closing this keeps the drain running: the node's panel shows its progress.
+						Closing this keeps the drain running: {apart ? 'a message tells its end' : "the node's panel shows its progress"}.
 					</p>
 				{/if}
 			{:else if progress !== null}
@@ -263,8 +270,8 @@
 				)}
 			{/if}
 		</div>
-		{#if step !== 'progress' && lockReason !== null}
-			<ReadOnlyNotice name={cluster} />
+		{#if step !== 'progress' && lockReason !== null && context !== null}
+			<ReadOnlyNotice name={context} />
 		{/if}
 	</div>
 {/snippet}

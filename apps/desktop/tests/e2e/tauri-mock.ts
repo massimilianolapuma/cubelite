@@ -99,10 +99,11 @@ declare global {
     /**
      * Test hook: contexts the kubeconfig makes another server from now on: its
      * address, its pods, and the files it and its user are in when those are
-     * others. The app hears of it on the next `kubeconfig-changed` or change of
+     * others; `ca` and `mark` are another CA and another way to connect at the
+     * same address. The app hears of it on the next `kubeconfig-changed` or change of
      * the list.
      */
-    __repointed?: Record<string, { server: string; source?: string; user_source?: string; pods: { name: string; namespace: string }[] }>;
+    __repointed?: Record<string, { server?: string; ca?: string; mark?: string; source?: string; user_source?: string; pods: { name: string; namespace: string }[] }>;
   }
 }
 
@@ -695,8 +696,13 @@ export const CONFIGMAPS: ConfigMapInfo[] = [
   },
 ];
 
-/** A context whose own file defines its cluster and its user. */
-const suppliedBy = (file: string) => ({ cluster_source: file, user_source: file });
+/** A context whose own file defines its cluster and its user, with no CA. */
+const suppliedBy = (file: string) => ({
+  cluster_source: file,
+  user_source: file,
+  cluster_ca: null as string | null,
+  connection_mark: "as before",
+});
 
 export const FIXTURES = {
   /** `list_configmaps` (#668); empty by default, see CONFIGMAPS. */
@@ -981,7 +987,7 @@ export const FIXTURES = {
  */
 export const stagingOpened = (): void => {
   window.localStorage.setItem("cubelite.openedContexts", JSON.stringify([
-    { name: "staging", server: "https://staging:6443", source: "/home/test/.kube/team.yaml", clusterSource: "/home/test/.kube/team.yaml", userSource: "/home/test/.kube/team.yaml" },
+    { name: "staging", server: "https://staging:6443", ca: null, source: "/home/test/.kube/team.yaml", clusterSource: "/home/test/.kube/team.yaml", userSource: "/home/test/.kube/team.yaml" },
   ]));
 };
 
@@ -1180,9 +1186,9 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
   // The label and the access are of a context on a server (#809): the key is
   // the name alone on the server the fixture gives it, which is what
   // fixtures.clusterAccess speaks of.
-  const keyOf = (name, server) => {
+  const keyOf = (name, server, ca) => {
     const known = [...fixtures.contexts, fixtures.extraContext].find((c) => c.name === name);
-    return !server || known?.cluster_server === server ? name : name + " @@ " + server;
+    return !server || (known?.cluster_server === server && !ca) ? name : name + " @@ " + server + " " + (ca ?? "");
   };
   const nameOf = (key) => key.split(" @@ ")[0];
   const environmentView = (key) => {
@@ -1209,10 +1215,21 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
   let readOnlyFromStart = ["production"];
   const execContexts = {};
   // First sight: a context never recorded starts as its label says.
-  const firstSight = (name) => {
-    if (access[name]) return;
-    const environment = environmentView(name).environment;
-    access[name] = environment !== null && readOnlyFromStart.includes(environment) ? "read_only" : "writable";
+  // One whose name was read-only, or labelled by hand as one that starts so, on
+  // the cluster it had before stays read-only, and says so (#809).
+  const lastSeenKey = {};
+  const kept = {};
+  const startsReadOnly = (key) => {
+    const environment = environmentView(key).environment;
+    return environment !== null && readOnlyFromStart.includes(environment);
+  };
+  const firstSight = (key) => {
+    const before = lastSeenKey[nameOf(key)] ?? nameOf(key);
+    if (access[key]) return;
+    lastSeenKey[nameOf(key)] = key;
+    const byLabel = startsReadOnly(key);
+    kept[key] = !byLabel && before !== key && (access[before] === "read_only" || startsReadOnly(before));
+    access[key] = byLabel || kept[key] ? "read_only" : "writable";
   };
   const unlockRunning = (name) => typeof unlocks[name] === "number" && unlocks[name] > Date.now();
   const writeAllowed = (name) => {
@@ -1229,6 +1246,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       ...environmentView(name),
       access: access[name] === "writable" || timed ? "writable" : "read_only",
       writable_until: timed ? unlocks[name] : null,
+      ...(kept[name] && !timed ? { read_only_kept: true } : {}),
     };
   };
   // A timed unlock of the name on another server ends: it means this one now.
@@ -1262,13 +1280,14 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     "exec_send",
   ];
   // Reads of a Secret's value: allowed on a read-only cluster, bound to the server as the writes are (#808).
-  const SECRET_READS = ["reveal_secret_value", "copy_secret_value", "export_secret_env"];
+  const SECRET_READS = ["reveal_secret_value", "copy_secret_value", "export_secret_env", "elastic_use_eck_credentials"];
   // What a context means now, which __repointed changes under the app as an edited file does.
   const meaning = (c) => {
     const other = window.__repointed?.[c.name];
-    if (!other) return c;
+    if (!other) return { ...c, cluster_ca: null, connection_mark: "as before" };
     const source = other.source ?? c.source;
-    return { ...c, cluster_server: other.server, source, cluster_source: source, user_source: other.user_source ?? source };
+    const connection = { cluster_ca: other.ca ?? null, connection_mark: other.mark ?? "as before" };
+    return { ...c, ...connection, cluster_server: other.server ?? c.cluster_server, source, cluster_source: source, user_source: other.user_source ?? source };
   };
   const checkServer = (context, expected) => {
     if (typeof expected?.cluster_server !== "string") {
@@ -1278,8 +1297,10 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     const now = found && meaning(found);
     const moved = !now
       ? "is no longer in the kubeconfig"
-      : now.cluster_server !== expected.cluster_server
+      : now.cluster_server !== expected.cluster_server || now.cluster_ca !== (expected.cluster_ca ?? null)
         ? "now means another server in the kubeconfig"
+        : now.connection_mark !== expected.connection_mark
+        ? "now connects in another way in the kubeconfig"
         : ["source", "cluster_source", "user_source"].some((k) => (now[k] ?? null) !== (expected[k] ?? null))
           ? "now comes from other kubeconfig files"
           : null;
@@ -1292,7 +1313,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     if (SECRET_READS.includes(cmd)) return checkServer(args.context, args.expected);
     if (!WRITES.includes(cmd)) return;
     let context = args.context;
-    let key = keyOf(context, args.expected?.cluster_server);
+    let key = keyOf(context, args.expected?.cluster_server, args.expected?.cluster_ca);
     if (cmd === "exec_send") {
       context = execContexts[args.sessionId];
       // An ended session: the command answers that itself.
@@ -1422,7 +1443,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
   const responses = (cmd, args) => {
     switch (cmd) {
       case "cluster_settings": {
-        const keys = args.contexts.map((c) => keyOf(c.name, c.server));
+        const keys = args.contexts.map((c) => keyOf(c.name, c.server, c.ca));
         for (const key of keys) {
           envSettings[key] ??= { source: "detected" };
           endElsewhere(key);
@@ -1430,13 +1451,14 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         return settingsAnswer(keys);
       }
       case "set_cluster_environment":
-        envSettings[keyOf(args.context, args.server)] = args.setting;
+        envSettings[keyOf(args.context, args.server, args.ca)] = args.setting;
         settingsChanged();
-        return settingsAnswer([keyOf(args.context, args.server)]);
+        return settingsAnswer([keyOf(args.context, args.server, args.ca)]);
       case "make_cluster_writable": {
-        const name = keyOf(args.context, args.server);
+        const name = keyOf(args.context, args.server, args.ca);
         if (![5, 15, 60, "always"].includes(args.duration)) throw "5, 15 or 60 minutes, or always";
         endUnlock(name);
+        delete kept[name];
         if (args.duration === "always") {
           access[name] = "writable";
         } else {
@@ -1453,10 +1475,11 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         return settingsAnswer([name]);
       }
       case "make_cluster_read_only":
-        endUnlock(keyOf(args.context, args.server));
-        access[keyOf(args.context, args.server)] = "read_only";
+        endUnlock(keyOf(args.context, args.server, args.ca));
+        access[keyOf(args.context, args.server, args.ca)] = "read_only";
+        delete kept[keyOf(args.context, args.server, args.ca)];
         settingsChanged();
-        return settingsAnswer([keyOf(args.context, args.server)]);
+        return settingsAnswer([keyOf(args.context, args.server, args.ca)]);
       case "set_cluster_access_preferences":
         if (typeof args.confirmUnlock === "boolean") confirmUnlock = args.confirmUnlock;
         if (Array.isArray(args.readOnlyFromStart)) readOnlyFromStart = args.readOnlyFromStart;
@@ -1634,7 +1657,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
             return emit();
           }
           // The access is asked again before each eviction, as in the core.
-          if (!writeAllowed(keyOf(args.context, args.expected?.cluster_server))) {
+          if (!writeAllowed(keyOf(args.context, args.expected?.cluster_server, args.expected?.cluster_ca))) {
             progress.end = "read_only";
             return emit();
           }
@@ -1745,7 +1768,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       case "get_resource_yaml": return "kind: Pod\\nmetadata:\\n  name: " + args.name + "\\n";
       case "start_exec": {
         window.__lastExec = args;
-        execContexts[args.sessionId] = keyOf(args.context, args.expected?.cluster_server);
+        execContexts[args.sessionId] = keyOf(args.context, args.expected?.cluster_server, args.expected?.cluster_ca);
         return null;
       }
       case "exec_send": {

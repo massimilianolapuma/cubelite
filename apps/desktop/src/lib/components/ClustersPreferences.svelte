@@ -253,7 +253,7 @@
 					<td class="w-1 py-2 pl-3 whitespace-nowrap">
 						<div class="flex items-center justify-end gap-2">
 							<!-- The state as the top bar chip says it, then the way to change it. -->
-							<span class="mr-auto flex items-center" data-testid="access-state" data-access={access}>
+							<span class="mr-auto flex items-center" data-testid="access-state" data-access={access} title={clusterSettings.keptReason(ctx.name)}>
 								{#if access === 'read_only'}
 									<span class="type-body-sm flex items-center gap-1 text-text-muted">
 										<Lock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />Read-only

@@ -11,6 +11,9 @@ interface File {
   /** The files its cluster and its user come from, when not `source`. */
   cluster?: string;
   user?: string;
+  /** The digest of its CA, and what stands for the rest of the connection. */
+  ca?: string;
+  mark?: string;
 }
 /** What each kubeconfig spec holds: context name → its file and its server. */
 let specs: Record<string, Record<string, File>>;
@@ -100,6 +103,8 @@ const contextsOf = (spec: string): ContextInfo[] =>
     source: file.source,
     cluster_source: file.cluster ?? file.source,
     user_source: file.user ?? file.source,
+    cluster_ca: file.ca ?? null,
+    connection_mark: file.mark ?? "as before",
     is_active: name === "default",
   }));
 
@@ -133,6 +138,7 @@ beforeEach(async () => {
   }));
   vi.mocked(tauri.listContexts).mockImplementation(async (spec) => contextsOf(spec ?? ""));
   vi.mocked(tauri.clusterSettings).mockRejectedValue(new Error("none"));
+  vi.mocked(tauri.listDrains).mockResolvedValue([]);
   vi.mocked(tauri.probeCluster).mockImplementation(async (spec, context) =>
     ask("probe", spec, context, () => ({ context, reachable: true, version: null, node_count: null, pod_count: null, issue_pod_count: null, capacity: null, error: null })),
   );
@@ -268,7 +274,7 @@ describe.each(["preferences", "file-change"] as const)("the active context means
     app.view = "deployments";
     vi.mocked(tauri.resourceFacts).mockReturnValue(new Promise(() => {}));
     void resourceEditor.open(resources.deployments[0]);
-    clusterSettings.pendingUnlock = { name: "default", server: A, duration: "always" };
+    clusterSettings.pendingUnlock = { name: "default", on: { server: A, ca: null }, duration: "always" };
     repoint();
     await clusters.reloadKubeconfig(reason);
     expect(resourceEditor.target).toBeNull();
@@ -756,7 +762,7 @@ describe("connecting by itself", () => {
     app.view = "pods";
     app.selectedPod = resources.pods[0];
     app.podFilter = "db";
-    clusterSettings.pendingUnlock = { name: "default", server: A, duration: "always" };
+    clusterSettings.pendingUnlock = { name: "default", on: { server: A, ca: null }, duration: "always" };
     specs[BOTH].default = dropped;
     sent = [];
     await clusters.reloadKubeconfig("file-change");
@@ -1001,10 +1007,13 @@ describe("an action taken before the app has seen the kubeconfig edited (#808)",
       expected?.cluster_server === now.cluster_server &&
       expected.source === now.source &&
       expected.cluster_source === now.cluster_source &&
-      expected.user_source === now.user_source;
+      expected.user_source === now.user_source &&
+      expected.cluster_ca === now.cluster_ca &&
+      expected.connection_mark === now.connection_mark;
     if (!same) {
-      reloading = clusters.refusedOn(context, expected);
-      throw { kind: "another_server", message: now ? MOVED : `${context} is no longer in the kubeconfig. Nothing was done.` };
+      const message = now ? MOVED : `${context} is no longer in the kubeconfig. Nothing was done.`;
+      reloading = clusters.refusedOn(context, expected, message);
+      throw { kind: "another_server", message };
     }
     sent.push(`${command} ${now.cluster_server}`);
   }
@@ -1027,6 +1036,8 @@ describe("an action taken before the app has seen the kubeconfig edited (#808)",
       source: "/x/a.yaml",
       cluster_source: "/x/a.yaml",
       user_source: "/x/a.yaml",
+      cluster_ca: null,
+      connection_mark: "as before",
     });
   });
 
@@ -1041,9 +1052,60 @@ describe("an action taken before the app has seen the kubeconfig edited (#808)",
     expect(sent.filter((s) => s.startsWith("scale"))).toEqual([]);
     expect(nodes()).toEqual([B]);
     expect(messages()).toEqual([
-      `Scale failed: ${MOVED}`,
+      `Scale failed: ${MOVED} Its data was loaded again, its port forwards and logs were stopped`,
+    ]);
+  });
+
+  it("the watch that then tells of the same edit says nothing more and loads nothing again", async () => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await mutations.restartDeployment("default", "api");
+    await reloading;
+    const [said, loads] = [messages(), sent.length];
+    await clusters.reloadKubeconfig("file-change");
+    expect([messages(), sent.length]).toEqual([said, loads]);
+    // Only that one: the next edit can be of something the list does not show, a token.
+    await clusters.reloadKubeconfig("file-change");
+    expect(messages()).toContain("Kubeconfig updated");
+    expect(sent.length).toBeGreaterThan(loads);
+  });
+
+  it("an edit after the refused action, or told long after it, is loaded and said", async () => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await mutations.restartDeployment("default", "api");
+    await reloading;
+    specs[BOTH].lab = { source: "/x/lab.yaml", server: A };
+    await clusters.reloadKubeconfig("file-change");
+    expect(messages()).toContain("Kubeconfig updated");
+
+    specs[BOTH].default = { source: "/x/a.yaml", server: A };
+    await mutations.restartDeployment("default", "api");
+    await reloading;
+    const loads = sent.length;
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    await clusters.reloadKubeconfig("file-change");
+    vi.mocked(Date.now).mockRestore();
+    expect(sent.length).toBeGreaterThan(loads);
+  });
+
+  it("an action that showed its refusal in its own dialog gets one toast, which says so", async () => {
+    const before = activeClusterRef()!.expected;
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await clusters.refusedOn("default", before, MOVED);
+    expect(messages()).toEqual([
       "Your last action was not done. default changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped",
     ]);
+  });
+
+  it.each([
+    ["another CA", { ca: "other" }],
+    ["another exec plugin, proxy or name to check", { mark: "other" }],
+  ])("the same server and files with %s is another cluster: refused, then loaded again", async (_what, change) => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: A, ...change };
+    const ref = activeClusterRef()!;
+    expect(await mutations.restartDeployment("default", "api")).toBe(false);
+    await reloading;
+    expect(onScreen(ref)).toBe(false);
+    expect(await mutations.restartDeployment("default", "api")).toBe(true);
   });
 
   it("a dialog opened before the reload and confirmed after it is refused, and nothing is read again", async () => {
@@ -1069,7 +1131,7 @@ describe("an action taken before the app has seen the kubeconfig edited (#808)",
   });
 
   it("an unlock asked for a context that is not the active one closes too when that one moves", async () => {
-    clusterSettings.pendingUnlock = { name: "lab", server: LAB, duration: "always" };
+    clusterSettings.pendingUnlock = { name: "lab", on: { server: LAB, ca: null }, duration: "always" };
     await clusters.reloadKubeconfig("file-change");
     expect(clusterSettings.pendingUnlock).not.toBeNull();
     specs[BOTH].lab = { source: "/x/lab.yaml", server: B };
@@ -1077,8 +1139,8 @@ describe("an action taken before the app has seen the kubeconfig edited (#808)",
     expect(clusterSettings.pendingUnlock).toBeNull();
     expect(vi.mocked(tauri.clusterSettings).mock.lastCall).toEqual([
       [
-        { name: "default", server: A },
-        { name: "lab", server: B },
+        { name: "default", server: A, ca: null },
+        { name: "lab", server: B, ca: null },
       ],
     ]);
   });
@@ -1098,7 +1160,6 @@ describe("an action taken before the app has seen the kubeconfig edited (#808)",
     await reloading;
     expect(messages()).toEqual([
       "Restart failed: default is no longer in the kubeconfig. Nothing was done.",
-      "Your last action was not done. default is no longer in the kubeconfig",
     ]);
     expect(app.activeCluster).toBe("lab");
   });

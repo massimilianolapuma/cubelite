@@ -275,7 +275,7 @@ describe("TopBar", () => {
     render(TopBar);
     await openEnvironmentMenu();
     await fireEvent.click(screen.getByRole("menuitemradio", { name: "Test" }));
-    expect(setClusterEnvironment).toHaveBeenCalledWith("prod-aks", "https://prod.azmk8s.io:443", { source: "manual", value: "test" });
+    expect(setClusterEnvironment).toHaveBeenCalledWith("prod-aks", { server: "https://prod.azmk8s.io:443", ca: null }, { source: "manual", value: "test" });
     expect(await screen.findByTestId("environment-tag")).toHaveTextContent("Test");
   });
 
@@ -306,10 +306,10 @@ describe("TopBar", () => {
     render(TopBar);
     await openEnvironmentMenu();
     await fireEvent.click(screen.getByRole("menuitemradio", { name: /Detect from name/ }));
-    expect(setClusterEnvironment).toHaveBeenLastCalledWith("prod-aks", "https://prod.azmk8s.io:443", { source: "detected" });
+    expect(setClusterEnvironment).toHaveBeenLastCalledWith("prod-aks", { server: "https://prod.azmk8s.io:443", ca: null }, { source: "detected" });
     await openEnvironmentMenu();
     await fireEvent.click(screen.getByRole("menuitemradio", { name: "Not set" }));
-    expect(setClusterEnvironment).toHaveBeenLastCalledWith("prod-aks", "https://prod.azmk8s.io:443", { source: "manual", value: null });
+    expect(setClusterEnvironment).toHaveBeenLastCalledWith("prod-aks", { server: "https://prod.azmk8s.io:443", ca: null }, { source: "manual", value: null });
   });
 
   describe("access (#662)", () => {
@@ -446,7 +446,7 @@ describe("TopBar", () => {
       const action = toasts.items[0].action!;
       expect(action.label).toBe("Make read-only");
       action.run();
-      expect(makeClusterReadOnly).toHaveBeenCalledWith("prod-aks", "https://prod.azmk8s.io:443");
+      expect(makeClusterReadOnly).toHaveBeenCalledWith("prod-aks", { server: "https://prod.azmk8s.io:443", ca: null });
       await vi.waitFor(() => expect(clusterSettings.accessOf("prod-aks")).toBe("read_only"));
     });
 
