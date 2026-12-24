@@ -28,7 +28,8 @@ Goals:
 - Drain from the panel through the Eviction API, so PodDisruptionBudgets are honoured, after a
   review of every pod on the node across all namespaces. The drain shows progress pod by pod, can
   be stopped, and ends in a clear state.
-- Refused when the cluster is read-only (#662), with the reason on the buttons.
+- Refused when the cluster is read-only (#662), with the reason on the buttons, and stopped when it
+  becomes read-only while the drain runs.
 
 Non-goals:
 - A grace-period override, `--disable-eviction` (plain deletes that bypass PDBs), pod selectors, or
@@ -247,6 +248,15 @@ prod-aks · cordoned · 12 of 18 evicted · 1 refused · 1 held by a budget · 1
     still on aks-pool1-1", with each pod and its reason, refused first, then held back by a budget,
     then the rest. Offered actions: **Retry** (a new review of what is still there), **Uncordon**
     and Close. The sentence says the node stays cordoned.
+  - Stopped because the cluster became read-only (#662): the end of a timed unlock, Make read-only,
+    or a lock made by another instance. The drain stops before its next eviction: the access is asked
+    again right before the cordon and before each eviction, and the lock also presses the drain's
+    stop, so one that only waits for a budget ends at once. "The drain stopped because prod-aks
+    became read-only: 7 of 18 pods are gone, 2 more are still terminating. aks-pool1-1 is still
+    cordoned." The toast and the panel's line say
+    the same. Offered: Retry, Uncordon with the lock reason, Close, and the notice that offers to
+    make the cluster writable. Read-only before the cordon: "nothing was evicted, and aks-pool1-1 was
+    not cordoned", without Uncordon.
   - Cordon refused: "aks-pool1-1 was not cordoned: … Nothing was evicted." Offered: Retry and Close.
     The toast and the panel's line say the same.
 - A toast on the end state (cluster named via `elsewhere()`) for when the modal is closed, with a
@@ -255,7 +265,9 @@ prod-aks · cordoned · 12 of 18 evicted · 1 refused · 1 held by a budget · 1
   drain.
 - **Review warnings in view.** When a budget allows fewer evictions than it covers, or the room is
   short, the status beside Drain adds one line ("1 budget holds pods back · short by 1.4 CPU
-  (details below)").
+  (details below)"). A timed unlock with less left than the 10 minutes a drain may take adds "the
+  unlock may end before the drain", with the time left and what happens then under What happens. It
+  is a warning, not a block: most drains are quicker, and the unlock can be made longer.
 
 ### 5.4 Where the drain lives
 
@@ -298,7 +310,8 @@ New module `nodes/` (maintenance), tested against the mock API server.
   evicted), then evicts the plan's evictable pods: `POST pods/{name}/eviction` with a `policy/v1` Eviction body
   and a `uid` precondition, so a recreated namesake is not evicted. 429 is retried every 5 s within
   the timeout (10 min). It polls each pod until it is gone or has a new UID. The per-pod state goes
-  to a callback, and a cancellation token stops it.
+  to a callback, and a cancellation token stops it, with its reason: the user, or the cluster made
+  read-only. The caller also gives a check, asked before each write.
 - The grouping and the room sum are pure functions, tested without I/O.
 
 ### 6.2 Tauri and desktop
@@ -307,8 +320,9 @@ New module `nodes/` (maintenance), tested against the mock API server.
   - `set_node_schedulable` (Write), `drain_plan` (Read), `start_drain` (Write; returns the id; no
     cordon flag: the backend decides), `stop_drain` (Read), `list_drains` (Read).
   - Each write takes `context` for the read-only guard of #662. `stop_drain` is classified Read: it
-    writes nothing, so a cluster made read-only mid-drain can still be stopped. `list_drains` changes
-    nothing either.
+    writes nothing, so it is never refused. A cluster made read-only mid-drain stops its drains by
+    itself (§5.3): `start_drain` is checked by the guard when it is called, its evictions by the
+    drain. `list_drains` changes nothing either.
   - Wrappers go in `tauri.ts`.
 - **Stores.**
   - `stores/nodeMaintenance.svelte.ts` holds the pending cordon writes and reads the nodes after
@@ -341,6 +355,8 @@ New module `nodes/` (maintenance), tested against the mock API server.
 | Timeout reached | end state "not finished", pod and reason; Retry / Uncordon |
 | Eviction refused by a webhook | that pod "refused" in the cluster's words; the others continue |
 | User stops | evictions stop; end state lists what is left; node stays cordoned |
+| Cluster becomes read-only mid-drain | evictions stop; the end says so and what was done; node stays cordoned |
+| Unlock left shorter than the drain may take | the review warns; Drain stays possible |
 | Modal closed or cluster switched mid-drain | drain continues; progress line in the panel; toast at the end |
 | AKS / EKS / GKE node | note on the autoscaler in What happens |
 | Node with only DaemonSet pods | review says nothing will be evicted; Drain only cordons |
@@ -353,7 +369,8 @@ New module `nodes/` (maintenance), tested against the mock API server.
   - the merge patch of cordon; the Eviction body with its UID precondition;
   - 429 retry within the timeout; gone by absence and by a new UID; cancellation.
 - **Tauri**: the four commands classified, with `stop_drain` allowed on a read-only cluster; a
-  read-only refusal of `start_drain`.
+  read-only refusal of `start_drain`; a running drain stopped by the end of an unlock, by Make
+  read-only and by another instance, and no eviction asked after the lock.
 - **Desktop unit**:
   - status text and tone; the taint list;
   - every review sentence; the confirmation gating; the progress states;

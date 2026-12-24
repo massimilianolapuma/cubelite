@@ -4,6 +4,8 @@
  * before the app boots, so `@tauri-apps/api` calls resolve without a Rust
  * backend.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import type {
   ConfigMapInfo,
@@ -21,6 +23,13 @@ import type {
   RevisionInfo,
   SecretInfo,
 } from "../../src/lib/tauri.ts";
+
+/** What the backend lets a log pop-out call, read from its guard. */
+const POPOUT_COMMANDS = [
+  ...(readFileSync(resolve(import.meta.dirname, "../../src-tauri/src/commands/write_guard.rs"), "utf8").match(
+    /POPOUT_COMMANDS: &\[&str\] = &\[([\s\S]*?)\];/,
+  )?.[1] ?? "").matchAll(/^\s*"([a-z_]+)"/gm),
+].map((m) => m[1]);
 
 declare global {
   interface Window {
@@ -72,6 +81,8 @@ declare global {
     __nodeWrites?: Record<string, unknown>[];
     /** Test hook: the arguments of every `start_drain` call, in order (#664 §5). */
     __drains?: Record<string, unknown>[];
+    /** Test hook: what a log pop-out called and the backend would refuse to it. */
+    __wrongWindow?: string[];
     /** Test hook: the ids of every `stop_drain` call, in order. */
     __drainStops?: string[];
     /** Test hook: what `kubeconfig_sources` rejects with while set, a `KubeconfigLoadError` (#740). */
@@ -769,6 +780,7 @@ export const FIXTURES = {
       node: "node-1",
       pod_ip: "10.0.0.5",
       qos_class: "Burstable",
+      has_controller: true,
       containers: [
         { name: "worker", image: "ghcr.io/x/worker:2.1", ready: true, sidecar: false, resources: WORKER_RESOURCES },
         { name: "envoy", image: "ghcr.io/x/envoy:1.29", ready: true, sidecar: true, resources: ENVOY_RESOURCES },
@@ -789,6 +801,7 @@ export const FIXTURES = {
       node: null,
       pod_ip: null,
       qos_class: null,
+      has_controller: true,
       containers: [{ name: "worker", image: "ghcr.io/x/worker:2.1", ready: false }] as ContainerFixture[],
       labels: { app: "worker" },
       creation_timestamp: "2026-07-11T08:00:00Z",
@@ -1235,6 +1248,9 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     "start_exec",
     "exec_send",
   ];
+  // A log pop-out may call its own few commands, as in the backend's guard.
+  const popout = new URLSearchParams(window.location.search).has("logWindow");
+  const POPOUT_COMMANDS = ${JSON.stringify(POPOUT_COMMANDS)};
   const guard = (cmd, args) => {
     if (!WRITES.includes(cmd)) return;
     let context = args.context;
@@ -1574,6 +1590,11 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
             progress.end = "stopped";
             return emit();
           }
+          // The access is asked again before each eviction, as in the core.
+          if (!writeAllowed(args.context)) {
+            progress.end = "read_only";
+            return emit();
+          }
           let asking = progress.pods.filter((p) => p.state === "evicting").length;
           for (const p of progress.pods) {
             if (p.state === "waiting" && asking < 5) {
@@ -1895,6 +1916,10 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       return id;
     },
     async invoke(cmd, args) {
+      if (popout && !cmd.startsWith("plugin:event|") && !POPOUT_COMMANDS.includes(cmd)) {
+        (window.__wrongWindow ??= []).push(cmd);
+        throw { kind: "wrong_window", message: "This window cannot do that. Do it in the main window." };
+      }
       if (cmd.startsWith("plugin:path|")) return "/home/test";
       if (cmd === "plugin:dialog|open") return ["/home/test/.kube/extra.yaml"];
       if (cmd === "plugin:app|version") return "0.12.0";

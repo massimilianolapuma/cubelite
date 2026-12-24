@@ -75,7 +75,7 @@ const failed = (namespace: string, message = "connection reset"): NamespaceFailu
 const deployment = (name: string, namespace: string) =>
   ({ name, namespace, replicas: 1, ready_replicas: 1, images: [], selector: {}, strategy: null, conditions: [], creation_timestamp: null }) as unknown as DeploymentInfo;
 const pod = (name: string, namespace: string) =>
-  ({ name, namespace, phase: "Running", ready: true, restarts: 0, ready_containers: 1, total_containers: 1, node: null, pod_ip: null, qos_class: null, containers: [], labels: {}, creation_timestamp: null }) as PodInfo;
+  ({ name, namespace, phase: "Running", ready: true, restarts: 0, ready_containers: 1, total_containers: 1, node: null, pod_ip: null, qos_class: null, has_controller: true, containers: [], labels: {}, creation_timestamp: null }) as PodInfo;
 
 /** Deployments of all namespaces refused cluster-wide, then answered namespace by namespace. */
 function perNamespace(items: DeploymentInfo[], missing: NamespaceFailure[]) {

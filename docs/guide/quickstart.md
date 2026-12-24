@@ -31,7 +31,8 @@ Click a pod to open its detail panel:
 - **Shell** — interactive shell session in the pod's first container
 - **Describe** — full manifest; edit it and **Apply** (kubectl-replace semantics)
 - **Port forward** — map a pod port to localhost
-- **Restart / Delete** — with confirmation; controllers recreate restarted pods
+- **Restart** — deletes the pod at once, and its controller creates it again; for a pod with no controller, which would not come back, CubeLite asks first
+- **Delete** — with confirmation
 
 ## Credentials note
 

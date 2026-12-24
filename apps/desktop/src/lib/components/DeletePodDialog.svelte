@@ -1,9 +1,11 @@
 <script lang="ts">
 	import Button from '#lib/components/ui/Button.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 	import type { PodInfo } from '#lib/tauri.ts';
 
-	// Destructive confirm for the pod drawer's Delete action (wired in PodsView).
+	// Destructive confirm for the pod drawer's Delete action, and for Restart on
+	// a pod no controller would create again (wired in PodsView).
 	// `confirmDisabled` defaults to true so a caller must opt in to enabling it.
 	let {
 		pod,
@@ -12,7 +14,8 @@
 		onConfirm,
 		confirmDisabled = true,
 		pending = false,
-		blockedReason = null
+		blockedReason = null,
+		restart = false
 	}: {
 		pod: PodInfo;
 		/** The cluster the dialog was opened on, where the delete goes (#685): not the active one. */
@@ -24,7 +27,12 @@
 		pending?: boolean;
 		/** Why the delete is off (a read-only cluster, #662): the button says so and does nothing. */
 		blockedReason?: string | null;
+		/** Restart was pressed, not Delete: the dialog says what a restart is. */
+		restart?: boolean;
 	} = $props();
+
+	const ids = $props.id();
+	const whyId = `${ids}-why`;
 
 	// What is deleted, and where (Tonal §8.6): the pod, its namespace and the
 	// cluster, since the same pod name can live on several clusters.
@@ -35,8 +43,22 @@
 	]);
 </script>
 
-<Modal title="Delete Pod" width={420} onClose={onCancel}>
-	<p class="type-body text-text-muted">This deletes the pod. Its workload controller may create it again.</p>
+<Modal title="Delete Pod" width={420} onClose={onCancel} describedBy={whyId}>
+	<div id={whyId} class="type-body flex flex-col gap-2 text-text-muted" data-testid="delete-consequence">
+		{#if pod.has_controller}
+			<p>This deletes the pod. Its workload controller may create it again.</p>
+		{:else}
+			<p>
+				{restart
+					? 'A restart deletes the pod and leaves it to its controller to create it again.'
+					: 'This deletes the pod for good.'}
+			</p>
+			<p class="flex items-start gap-2 text-text">
+				<StatusGlyph state="warn" class="mt-1.5 shrink-0 text-warning" />
+				<span>{restart ? 'This pod' : 'It'} has no controller: it will not come back.</span>
+			</p>
+		{/if}
+	</div>
 	<ul class="mt-4 flex flex-col gap-2" aria-label="Pod to delete">
 		{#each facts as [label, value] (label)}
 			<li class="grid grid-cols-[6rem_minmax(0,1fr)] items-baseline gap-x-4">

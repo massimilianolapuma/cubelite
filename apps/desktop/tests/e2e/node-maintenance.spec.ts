@@ -72,7 +72,7 @@ test("the panel of a cordoned node says it takes no new pods and lists its taint
 });
 
 /** The toast of a write: an alert or a status line at the bottom. */
-const toast = (page: Page, text: string) => page.getByText(text, { exact: true });
+const toast = (page: Page, text: string | RegExp) => page.getByText(text, { exact: true });
 
 test("cordon then uncordon from the panel: pending, the toast, and the list and the panel follow", async ({ page }) => {
   await boot(page, { nodeWriteMs: 600 });
@@ -270,6 +270,55 @@ test("Stop: no new eviction, the pods still there and why, then Retry reviews wh
   await modal.getByRole("button", { name: "Retry" }).click();
   await expect(modal.getByRole("heading", { level: 2 })).toHaveText("Drain aks-pool1-0");
   await expect(modal.getByText(/is cordoned already: it takes no new pods\./)).toBeVisible();
+});
+
+/** The cluster's access changed elsewhere: another instance, or the end of a timed unlock. */
+const changeAccess = (page: Page, cmd: string, args: Record<string, unknown>) =>
+  page.evaluate(
+    ([c, a]) =>
+      (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke(
+        c as string,
+        a,
+      ),
+    [cmd, args] as const,
+  );
+
+test("the cluster made read-only mid-drain: the drain stops, and the toast, the end and the panel say why", async ({ page }) => {
+  await boot(page, { drainBudgetRefusals: { "worker-5d8-qq1": 50 } });
+  const modal = await openDrain(page);
+  await modal.getByRole("checkbox").check();
+  await modal.getByRole("button", { name: "Drain", exact: true }).click();
+  await expect(modal.locator("[data-pod='worker-5d8-qq1'] [data-pod-state]")).toHaveText(/waiting: worker-pdb allows 0/);
+  await modal.locator("footer").getByRole("button", { name: "Close" }).click();
+  await page.locator("header").first().getByRole("button", { name: /^prod-aks/ }).click();
+  await page.getByRole("menuitem", { name: "Make read-only" }).click();
+  await expect(
+    toast(page, /^Drain of aks-pool1-0 stopped: prod-aks became read-only\. \d of 9 pods evicted(, \d still terminating)?; the node is still cordoned\.$/),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Show", exact: true }).click();
+  await expect(drainModal(page).getByRole("heading", { level: 2 })).toHaveText("Drain of aks-pool1-0 not finished");
+  await expect(modal.getByTestId("drain-status")).toHaveText(
+    /The drain stopped because prod-aks became read-only: \d of 9 pods (is|are) gone(, \d (more )?(is|are) still terminating)?\. aks-pool1-0 is still cordoned\.$/,
+  );
+  await expect(modal.getByTestId("read-only-notice")).toContainText("prod-aks is read-only");
+  await expect(modal.locator("footer").getByRole("button", { name: "Uncordon" })).toHaveAttribute("aria-disabled", "true");
+  await expect(modal.getByRole("list", { name: "Still on aks-pool1-0" })).toContainText("held back: worker-pdb allows 0");
+});
+
+test("the review warns of an unlock shorter than the drain may take, without blocking it", async ({ page }) => {
+  await boot(page);
+  await changeAccess(page, "make_cluster_writable", { context: "prod-aks", duration: 5 });
+  const modal = await openDrain(page);
+  await expect(modal.getByTestId("drain-status")).toContainText("the unlock may end before the drain");
+  await expect(modal.getByTestId("drain-unlock")).toHaveText(
+    "prod-aks is writable for 5 min more, and a drain can take up to 10 minutes. If it becomes read-only first, the drain stops: the pods not evicted yet stay, and the node stays cordoned.",
+  );
+  await modal.getByRole("checkbox").check();
+  await expect(modal.getByRole("button", { name: "Drain", exact: true })).not.toHaveAttribute("aria-disabled");
+  await modal.getByRole("button", { name: "Drain", exact: true }).click();
+  await expect(modal.getByRole("heading", { level: 2 })).toHaveText("Draining aks-pool1-0");
+  await changeAccess(page, "make_cluster_read_only", { context: "prod-aks" });
+  await expect(modal.getByTestId("drain-status")).toContainText("The drain stopped because prod-aks became read-only");
 });
 
 test("a refused list of the node's pods: no review, the sentence, no drain", async ({ page }) => {

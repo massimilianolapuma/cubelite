@@ -85,6 +85,7 @@ const podOf = (server: string): PodInfo => ({
   pod_ip: null,
   qos_class: null,
   containers: [],
+  has_controller: true,
   labels: {},
   creation_timestamp: null,
 });

@@ -16,6 +16,7 @@ pub use drain::{
     CordonStep, DrainEnd, DrainProgress, DrainStop, DrainTarget, DrainTiming, PodDrainState,
     PodProgress, PodRef, CONCURRENCY,
 };
+pub(crate) use plan::controller_of;
 pub use plan::{
     drain_group, drain_pod, matching_budgets, node_pool, room, BudgetInfo, DrainGroup, DrainPlan,
     DrainPlanError, DrainPod, NodePool, PlanGap, PlanPart, PodOwner, Room, MIRROR_ANNOTATION,

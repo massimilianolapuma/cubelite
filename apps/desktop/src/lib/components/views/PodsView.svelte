@@ -11,11 +11,11 @@
 	import type { PodInfo } from '#lib/tauri.ts';
 	import { SEARCH_FIELD } from '#lib/ui-classes.ts';
 
-	// The pod to delete and the cluster the dialog was opened on (#685). The
+	// The pod to delete (`restart` when Restart asked) and the cluster the dialog was opened on (#685). The
 	// dialog closes as soon as a switch to another cluster starts; a delete
 	// already confirmed still goes to the cluster it was opened on, never to the
 	// pod of the same name on the cluster switched to.
-	let deleteTarget = $state.raw<{ pod: PodInfo; on: ClusterRef } | null>(null);
+	let deleteTarget = $state.raw<{ pod: PodInfo; on: ClusterRef; restart: boolean } | null>(null);
 	const deleting = $derived(
 		deleteTarget !== null &&
 			mutations.isDeleting(deleteTarget.pod.namespace, deleteTarget.pod.name, deleteTarget.on)
@@ -25,9 +25,9 @@
 		if (deleteTarget !== null && !onScreen(deleteTarget.on)) deleteTarget = null;
 	});
 
-	function askDelete(pod: PodInfo) {
+	function askDelete(pod: PodInfo, restart = false) {
 		const on = activeClusterRef();
-		if (on !== null) deleteTarget = { pod, on };
+		if (on !== null) deleteTarget = { pod, on, restart };
 	}
 
 	async function confirmDelete() {
@@ -103,6 +103,7 @@
 		pod={deleteTarget.pod}
 		cluster={deleteTarget.on.cluster}
 		confirmDisabled={false}
+		restart={deleteTarget.restart}
 		pending={deleting}
 		blockedReason={clusterSettings.lockReason(deleteTarget.on.cluster)}
 		onCancel={() => (deleteTarget = null)}

@@ -29,7 +29,7 @@
 - **Shell (exec)** — line-based interactive session over the Kubernetes WebSocket protocol (`v4.channel.k8s.io`).
 - **Port forward** — local TCP listener bridged to the pod over the Kubernetes port-forward WebSocket; multiple simultaneous sessions with status per session.
 - **Manifest view & edit** — full JSON manifest with apply (kubectl replace semantics).
-- **Restart / Delete** — restart is a delete that lets the controller recreate the pod.
+- **Restart / Delete** — restart is a delete that lets the controller recreate the pod. A pod with no controller would not come back: Restart then asks for the confirmation of Delete.
 
 ## Interface
 

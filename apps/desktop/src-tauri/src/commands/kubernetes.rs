@@ -691,6 +691,7 @@ mod probe_tests {
         use crate::commands::ts_parity::{keys, ts_fields};
         use cubelite_core::TaintInfo;
         assert_eq!(ts_fields("NodeInfo"), keys(&NodeInfo::default()));
+        assert_eq!(ts_fields("PodInfo"), keys(&PodInfo::default()));
         assert_eq!(ts_fields("TaintInfo"), keys(&TaintInfo::default()));
     }
 }

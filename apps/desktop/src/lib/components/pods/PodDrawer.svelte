@@ -39,7 +39,7 @@
 		pod,
 		onClose,
 		onDelete
-	}: { pod: PodInfo; onClose: () => void; onDelete?: (pod: PodInfo) => void } = $props();
+	}: { pod: PodInfo; onClose: () => void; onDelete?: (pod: PodInfo, restart?: boolean) => void } = $props();
 
 	const restarting = $derived(mutations.isDeleting(pod.namespace, pod.name));
 	// Shell, Restart, Delete and the resources editor are writes: off, with the
@@ -70,9 +70,14 @@
 	}
 
 	async function restart() {
-		// A pod "restart" is a delete; the owning controller recreates it. It
-		// goes to the cluster of the click (#685), and closes the panel only if
-		// the panel is still this pod's: after a switch it is another cluster's.
+		// A pod "restart" is a delete; the owning controller recreates it. One
+		// with no controller would be gone for good: the Delete dialog asks.
+		if (!pod.has_controller) {
+			onDelete?.(pod, true);
+			return;
+		}
+		// It goes to the cluster of the click (#685), and closes the panel only
+		// if the panel is still this pod's: after a switch it is another cluster's.
 		const on = activeClusterRef();
 		const { namespace, name } = pod;
 		const ok = await mutations.deletePod(namespace, name, on);

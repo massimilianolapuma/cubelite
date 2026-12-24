@@ -170,6 +170,11 @@ It also tells every window when an unlock ends, and the interface follows:
 - **YAML being edited**: the text is kept (it can be copied), Apply is disabled with the reason.
 - **Resources editor open**: Review and Apply are disabled with the reason.
 - **Scale waiting on its 800 ms debounce**: the backend refuses it; the usual error appears.
+- **Drain that runs** (#664): it stops before its next eviction, whatever made the cluster
+  read-only: the end of the unlock, Make read-only, or another instance. Read-only means no more
+  changes, also from work that began before. The access is asked again right before the cordon and
+  before each eviction; pods already evicted finish terminating, and the node stays cordoned. The end
+  says why it stopped and what was done (node maintenance spec, §5.3).
 
 ### 4.5 The guard
 
@@ -196,6 +201,17 @@ It also tells every window when an unlock ends, and the interface follows:
   watched so the other instance's interface follows. A timed unlock stays per process: it is in
   memory, so an unlock in one instance leaves the other read-only, the safe side. No
   single-instance plugin (my call: a visible behaviour change that this issue does not need).
+  A change to the file holds a lock across the instances, for which it waits two seconds at most;
+  past them nothing is written, since the other instance has read the file and is about to save it.
+  Make read-only is then in force in memory, says that it is not saved yet in a toast that stays
+  until it is ("minikube: read-only saved") or is dismissed, and is saved as soon as
+  the lock is free, or by one short last try when the app exits; so is the access of a cluster seen
+  for the first time, without a word. Any other change, Make writable included, is refused: "Another
+  CubeLite is saving its settings: try again, or quit it if it does not respond."
+  Only the change waits: write checks never do, and a cluster being made read-only refuses its
+  writes from the moment it is asked. On a file system without locks a change goes ahead, and two
+  instances that save in the same instant can lose one of the two.
+- An access this version does not know, written by a newer one, reads as read-only.
 
 ## 5. What the user sees
 
@@ -282,7 +298,8 @@ Shown after a duration is chosen, unless turned off in Preferences (§6.3). Buil
  │                                                    │
  │ Production · for 15 minutes                        │  type-body-sm
  │ Actions in CubeLite will change this cluster:      │
- │ apply, delete, restart, scale, resources, shell.   │
+ │ apply, delete, restart, scale, roll back,          │
+ │ resources, cordon, drain, shell.                   │
  │ It goes back to read-only after 15 minutes or      │
  │ when CubeLite quits.                               │
  │                                                    │
@@ -431,6 +448,8 @@ it (§4.4).
   - timed unlock: allowed before the end, refused after (clock injected), event emitted;
   - a context made read-only by another process (file changed on disk) is refused at the next
     write;
+  - a running drain asks for no eviction after its context becomes read-only, also when the lock
+    lands between the check and the request;
   - a context never seen goes through first sight in the guard;
   - `exec_send` refused after the session's context becomes read-only, `stop_exec` allowed;
   - first sight: production read-only, others writable, a vanished context keeps its record;

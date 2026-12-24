@@ -53,6 +53,8 @@ class ClusterSettingsStore {
   /** Bumped by every load and change: an older answer is dropped. */
   #seq = 0;
   #listening = false;
+  /** The toast that says a context's read-only is not saved yet, by context. */
+  #notSaved = new Map<string, number>();
 
   environmentOf(name: string): Environment | null {
     return this.byName[name]?.environment ?? null;
@@ -92,6 +94,8 @@ class ClusterSettingsStore {
   async load(names: string[]): Promise<void> {
     this.#names = [...names];
     const seq = ++this.#seq;
+    // The warnings this answer can settle: one shown later is about a later click.
+    const notSaved = new Map(this.#notSaved);
     let answer: ClusterSettings;
     try {
       answer = await fetchClusterSettings(this.#names);
@@ -104,7 +108,10 @@ class ClusterSettingsStore {
     if (answer?.recovered) {
       toasts.push("Cluster settings could not be read and were reset", "err");
     }
-    if (seq !== this.#seq || !Array.isArray(answer?.contexts)) return;
+    if (!Array.isArray(answer?.contexts)) return;
+    // Saved is saved, also when a newer call makes the rest of this answer too old.
+    this.#settleNotSaved(answer.contexts, notSaved);
+    if (seq !== this.#seq) return;
     this.byName = Object.fromEntries(answer.contexts.map((c) => [c.name, c]));
     this.#applyRest(answer);
   }
@@ -150,8 +157,8 @@ class ClusterSettingsStore {
 
   /**
    * Make `name` read-only; never asks. Answers whether the backend made it
-   * so: also when it could not save it, which holds for this session and is
-   * told with a warning.
+   * so: also when it could not save it, or not yet, which is told with a
+   * warning.
    */
   async makeReadOnly(name: string): Promise<boolean> {
     const seq = ++this.#seq;
@@ -166,7 +173,32 @@ class ClusterSettingsStore {
       toasts.push(`Made read-only for this session; could not save: ${answer.save_error}`, "warn");
     }
     this.#apply(answer, seq);
+    if (answer?.contexts?.some((c) => c.name === name && c.not_saved_yet)) {
+      const before = this.#notSaved.get(name);
+      if (before !== undefined) toasts.dismiss(before);
+      this.#notSaved.set(
+        name,
+        toasts.keep(
+          `${name} is read-only, but not saved yet: another CubeLite is saving. If you quit now, it may be writable next time.`,
+          "warn",
+        ),
+      );
+      // It may have been saved, and told, before this answer arrived.
+      void this.load(this.#names);
+    }
     return true;
+  }
+
+  /** End the warnings in `shown` whose context no longer waits to be saved. */
+  #settleNotSaved(contexts: ContextEnvironment[], shown: Map<string, number>): void {
+    for (const { name, access, writable_until, not_saved_yet } of contexts) {
+      const toast = shown.get(name);
+      if (toast === undefined || not_saved_yet) continue;
+      if (this.#notSaved.get(name) === toast) this.#notSaved.delete(name);
+      // Made writable meanwhile: there is nothing to say it was saved.
+      if (access === "read_only" && writable_until === null) toasts.replace(toast, `${name}: read-only saved`, "ok");
+      else toasts.dismiss(toast);
+    }
   }
 
   /** Save the confirmation and the read-only-from-the-start preferences. */
@@ -246,6 +278,7 @@ class ClusterSettingsStore {
     this.confirmUnlock = true;
     this.readOnlyFromStart = ["production"];
     this.pendingUnlock = null;
+    this.#notSaved.clear();
     clock.run(false);
     this.#names = [];
     this.#seq++;

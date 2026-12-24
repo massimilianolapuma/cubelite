@@ -6,6 +6,7 @@
  */
 
 import type { GlyphState } from "#lib/components/ui/StatusGlyph.svelte";
+import { remainingText } from "#lib/access.ts";
 import { errorMessage } from "#lib/errors.ts";
 import { nodeTone, type StatusTone } from "#lib/status.ts";
 import {
@@ -213,11 +214,14 @@ export function roomSentence(room: DrainRoom): { text: string; tone: "ok" | "war
 
 /**
  * What the review warns of, in one line for the status beside Drain, so it
- * is in view when Drain can be pressed: the budgets that hold pods back and
- * the room that is short. Null when there is nothing to warn of.
+ * is in view when Drain can be pressed: an unlock that may end first
+ * (`unlockShort`, see `unlockWarning`; no time here, or the status would be
+ * read out again each second), the budgets that hold pods back and the room
+ * that is short. Null when there is nothing to warn of.
  */
-export function reviewWarnings(plan: DrainPlan): string | null {
+export function reviewWarnings(plan: DrainPlan, unlockShort = false): string | null {
   const parts: string[] = [];
+  if (unlockShort) parts.push("the unlock may end before the drain");
   const holding = plan.budgets.filter((b) => budgetWait(b) !== null).length;
   if (holding > 0) parts.push(`${count(holding, "budget")} ${holding === 1 ? "holds" : "hold"} pods back`);
   const room = plan.room;
@@ -233,6 +237,19 @@ export function reviewWarnings(plan: DrainPlan): string | null {
     }
   }
   return parts.length === 0 ? null : `${parts.join(" · ")} (details below)`;
+}
+
+/**
+ * The warning of a timed unlock with less left than a drain may take, `msLeft`
+ * being what is left (null without one). A warning only: most drains are
+ * quicker, and the user may extend the unlock.
+ */
+export function unlockWarning(plan: DrainPlan, cluster: string, msLeft: number | null): string | null {
+  if (msLeft === null || msLeft >= DRAIN_TIMEOUT_MINUTES * 60_000 || evictTargets(plan).length === 0) return null;
+  // Rounded up like the countdown, the last minute before the limit would read
+  // as the limit itself.
+  const left = msLeft > (DRAIN_TIMEOUT_MINUTES - 1) * 60_000 ? `less than ${DRAIN_TIMEOUT_MINUTES} min` : remainingText(msLeft);
+  return `${cluster} is writable for ${left} more, and a drain can take up to ${DRAIN_TIMEOUT_MINUTES} minutes. If it becomes read-only first, the drain stops: the pods not evicted yet stay, and the node stays cordoned.`;
 }
 
 /** A part of the review that could not be read. */
@@ -310,10 +327,27 @@ function goneCount(progress: DrainProgress): number {
   return progress.pods.filter((p) => p.state === "gone").length;
 }
 
+/** The drain left the node as it was: its cordon was refused, or never asked. */
+export function notCordoned(progress: DrainProgress): boolean {
+  const cordon = progress.cordon.state;
+  return cordon === "not_allowed" || cordon === "failed" || (cordon === "pending" && progress.end !== null);
+}
+
+/** The pods evicted that are not gone yet. */
+function terminatingCount(progress: DrainProgress): number {
+  return progress.pods.filter((p) => p.state === "terminating").length;
+}
+
+/** ", 3 still terminating", after a count of the evicted; empty when none is. */
+function stillGoing(progress: DrainProgress): string {
+  const going = terminatingCount(progress);
+  return going === 0 ? "" : `, ${going} still terminating`;
+}
+
 function cordonWord(progress: DrainProgress): string {
   switch (progress.cordon.state) {
     case "pending":
-      return "cordoning";
+      return progress.end === null ? "cordoning" : "not cordoned";
     case "already":
     case "done":
       return "cordoned";
@@ -444,6 +478,15 @@ export function drainEndSentence(plan: DrainPlan | null, progress: DrainProgress
     ].filter((p) => p !== null);
     return `${node} is drained: ${parts.join(", ")}. It stays cordoned.`;
   }
+  if (progress.end === "read_only") {
+    const why = `The drain stopped because ${cluster} became read-only`;
+    if (notCordoned(progress)) return `${why}: nothing was evicted, and ${node} was not cordoned.`;
+    const evicted = goneCount(progress);
+    const total = progress.pods.length;
+    const going = terminatingCount(progress);
+    const leaving = going === 0 ? "" : `, ${going} ${evicted > 0 ? "more " : ""}${going === 1 ? "is" : "are"} still terminating`;
+    return `${why}: ${evicted} of ${count(total, "pod")} ${evicted === 1 || total === 1 ? "is" : "are"} gone${leaving}. ${node} is still cordoned.`;
+  }
   const left = leftOnNode(progress).length;
   const arrived = progress.arrived.length;
   const total = left + arrived;
@@ -478,6 +521,12 @@ export function drainToast(
   if (progress.end === "drained") {
     return { tone: "ok", message: `${node} drained${where}: ${count(goneCount(progress), "pod")} evicted. It stays cordoned.` };
   }
+  if (progress.end === "read_only") {
+    const done = notCordoned(progress)
+      ? "Nothing was evicted, and the node was not cordoned."
+      : `${goneCount(progress)} of ${count(progress.pods.length, "pod")} evicted${stillGoing(progress)}; the node is still cordoned.`;
+    return { tone: "warn", message: `Drain of ${node}${where} stopped: ${cluster} became read-only. ${done}` };
+  }
   const left = leftOnNode(progress).length + progress.arrived.length;
   return {
     tone: "warn",
@@ -497,6 +546,12 @@ export function drainLine(progress: DrainProgress): { text: string; glyph: Glyph
     return { glyph: troubled ? "warn" : "busy", text: `Draining: ${counts(progress)}` };
   }
   if (progress.end === "drained") return { glyph: "ok", text: `Drained: ${counts(progress)}` };
+  if (progress.end === "read_only") {
+    const done = notCordoned(progress)
+      ? "nothing was evicted"
+      : `${goneCount(progress)} of ${progress.pods.length} evicted${stillGoing(progress)}`;
+    return { glyph: "warn", text: `Drain stopped, cluster read-only: ${done}` };
+  }
   const left = leftOnNode(progress).length + progress.arrived.length;
   return { glyph: "err", text: `Drain not finished: ${count(left, "pod")} still there` };
 }

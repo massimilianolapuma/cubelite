@@ -137,6 +137,10 @@ pub struct PodInfo {
     /// it. `None` for a pod of any other owner, or of none.
     #[serde(default)]
     pub deployment: Option<String>,
+    /// A controller owns the pod and creates it again once it is deleted.
+    /// `false` for a pod created by hand: deleting it is for good.
+    #[serde(default)]
+    pub has_controller: bool,
 }
 
 /// Lightweight representation of a Kubernetes Namespace.

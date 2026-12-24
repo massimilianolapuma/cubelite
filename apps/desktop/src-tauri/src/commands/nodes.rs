@@ -6,7 +6,8 @@
 //! A drain runs as a task with an id, as a shell session does: its progress
 //! is emitted whole as `drain-progress:{id}` on every change, and
 //! `stop_drain(id)` stops it. Closing the window does not; quitting the app
-//! does, and the node stays cordoned.
+//! does, and the node stays cordoned. A cluster that becomes read-only stops
+//! its drains, before their next eviction.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -18,6 +19,8 @@ use cubelite_core::nodes::{
 use cubelite_core::{KubeClient, KubeconfigError};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+use super::cluster_access::ClusterAccessState;
 
 /// Why a cordon or an uncordon was not written, as the webview receives it:
 /// it matches `kind`, never the text. `not_allowed`: the sentence names the
@@ -213,6 +216,24 @@ impl DrainState {
         }
     }
 
+    /// Stop the running drains of every cluster that may not be written now,
+    /// as `may_write` answers for its context.
+    fn stop_locked(&self, may_write: impl Fn(&str) -> bool) {
+        // Copied out first: a drain that reports its progress does not wait
+        // for the answers.
+        let running: Vec<(String, DrainStop)> = self
+            .lock()
+            .values()
+            .filter(|d| d.ended_at.is_none())
+            .filter_map(|d| Some((d.context.clone()?, d.stop.clone())))
+            .collect();
+        for (context, stop) in running {
+            if !may_write(&context) {
+                stop.stop_read_only();
+            }
+        }
+    }
+
     /// The task of the drain `id` is over, however it ended. One that
     /// reported its end stays listed for a while; one that did not (its
     /// client could not be built, or it panicked) is forgotten.
@@ -242,6 +263,28 @@ impl DrainState {
     }
 }
 
+/// Stop the drains of every cluster that is read-only now: called after each
+/// change of the cluster settings and once a second, so a drain that only
+/// waits ends too. The drain itself asks before each eviction.
+pub(crate) fn stop_locked_drains<R: Runtime>(app: &AppHandle<R>) {
+    let (Some(drains), Some(access)) = (
+        app.try_state::<DrainState>(),
+        app.try_state::<ClusterAccessState>(),
+    ) else {
+        return;
+    };
+    drains.stop_locked(|context| access.write_allowed(context));
+}
+
+/// Whether `context` may be written now, for a drain about to write: not
+/// without a context, nor before the settings are loaded.
+fn may_write<R: Runtime>(app: &AppHandle<R>, context: Option<&str>) -> bool {
+    match (context, app.try_state::<ClusterAccessState>()) {
+        (Some(context), Some(access)) => access.write_allowed(context),
+        _ => false,
+    }
+}
+
 /// Runs its closure when dropped: at the end of a task, whether it returned
 /// or panicked.
 struct OnDrop<F: FnMut()>(F);
@@ -258,7 +301,7 @@ impl<F: FnMut()> Drop for OnDrop<F> {
 /// `drain-progress:{drain_id}` before the first progress is sent; it is
 /// returned. The id is recorded before anything else, so a Stop sent while
 /// the client is built is not lost. A write: refused on a read-only cluster
-/// (#662).
+/// (#662), and stopped when the cluster becomes read-only while it runs.
 #[tauri::command]
 pub async fn start_drain<R: Runtime>(
     app: AppHandle<R>,
@@ -293,11 +336,18 @@ pub async fn start_drain<R: Runtime>(
         let _finish = OnDrop(move || ended.state::<DrainState>().finish(&ended_id));
         let drains = app.state::<DrainState>();
         client
-            .drain(&name, pods, DrainTiming::default(), &stop, |progress| {
-                drains.record(&id, progress, Instant::now());
-                // Ignore emit errors: the window may have been closed.
-                let _ = app.emit(&event, progress);
-            })
+            .drain(
+                &name,
+                pods,
+                DrainTiming::default(),
+                &stop,
+                || may_write(&app, context.as_deref()),
+                |progress| {
+                    drains.record(&id, progress, Instant::now());
+                    // Ignore emit errors: the window may have been closed.
+                    let _ = app.emit(&event, progress);
+                },
+            )
             .await;
     });
     Ok(drain_id)
@@ -327,7 +377,12 @@ mod tests {
 
     use cubelite_core::nodes::{CordonStep, DrainEnd};
 
+    use tauri::test::MockRuntime;
+
     use super::*;
+    use crate::commands::cluster_access::{
+        make_cluster_read_only, tick_once, TestClock, UnlockFor, FILE_NAME,
+    };
     use crate::commands::ts_parity::{keys, ts_fields, ts_union};
 
     #[test]
@@ -589,6 +644,201 @@ mod tests {
             .expect("stop");
     }
 
+    const PROD: &str = "aks-prod-01-emm";
+
+    /// A mock app with its cluster settings in `dir`, at a time set by hand.
+    fn app_with_access(dir: &tempfile::TempDir) -> (tauri::App<MockRuntime>, TestClock) {
+        let clock = TestClock::at(1_800_000_000);
+        let (access, _) = ClusterAccessState::load(dir.path().join(FILE_NAME));
+        let app = mock_app();
+        app.manage(access.with_clock(clock.reader()));
+        (app, clock)
+    }
+
+    fn begin(app: &tauri::App<MockRuntime>, id: &str, context: &str) -> DrainStop {
+        app.state::<DrainState>()
+            .begin(id, KC, Some(context), "aks-pool1-1", Instant::now())
+            .expect("begin")
+    }
+
+    #[test]
+    fn the_end_of_a_timed_unlock_stops_the_drains_of_its_cluster_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (app, clock) = app_with_access(&dir);
+        app.state::<ClusterAccessState>()
+            .make_writable(PROD, UnlockFor::Minutes(5))
+            .expect("unlock");
+        let prod = begin(&app, "d1", PROD);
+        let other = begin(&app, "d2", "minikube");
+        let start = clock.now();
+
+        clock.set(start + Duration::from_secs(299));
+        tick_once(app.handle());
+        assert!(!prod.is_stopped());
+
+        clock.set(start + Duration::from_secs(301));
+        tick_once(app.handle());
+        assert!(prod.is_stopped());
+        assert!(!other.is_stopped());
+    }
+
+    #[tokio::test]
+    async fn make_read_only_has_stopped_the_drains_when_it_answers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (app, _) = app_with_access(&dir);
+        let minikube = begin(&app, "d1", "minikube");
+        let other = begin(&app, "d2", "kind-dev");
+        make_cluster_read_only(app.handle().clone(), app.state(), "minikube".into())
+            .await
+            .expect("read-only");
+        assert!(minikube.is_stopped());
+        assert!(!other.is_stopped());
+    }
+
+    #[test]
+    fn a_lock_made_by_another_instance_stops_the_drains_at_the_next_tick() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (app, _) = app_with_access(&dir);
+        app.state::<ClusterAccessState>()
+            .make_writable(PROD, UnlockFor::Always)
+            .expect("writable");
+        let prod = begin(&app, "d1", PROD);
+        let (other, _) = ClusterAccessState::load(dir.path().join(FILE_NAME));
+        other.make_read_only(PROD).expect("locked elsewhere");
+        // A write check has read the change already: the tick still acts on it.
+        assert!(!app.state::<ClusterAccessState>().write_allowed(PROD));
+        tick_once(app.handle());
+        assert!(prod.is_stopped());
+    }
+
+    /// An API server on this machine for a node cordoned already: every
+    /// eviction is accepted, after `on_eviction`, and no pod ever goes.
+    async fn api_server(on_eviction: impl Fn() + Send + Sync + 'static) -> (String, Evictions) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let evictions = Evictions::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let (seen, on_eviction) = (evictions.clone(), std::sync::Arc::new(on_eviction));
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (seen, on_eviction) = (seen.clone(), on_eviction.clone());
+                tokio::spawn(async move {
+                    let mut buffer = Vec::new();
+                    loop {
+                        // One request: its head, then its body.
+                        let head = loop {
+                            if let Some(at) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break at + 4;
+                            }
+                            if socket.read_buf(&mut buffer).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                        };
+                        let text = String::from_utf8_lossy(&buffer[..head]).to_lowercase();
+                        let length: usize = text
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .map_or(0, |l| l.trim().parse().expect("length"));
+                        while buffer.len() < head + length {
+                            if socket.read_buf(&mut buffer).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                        }
+                        buffer.drain(..head + length);
+                        let path = text.split_whitespace().nth(1).unwrap_or_default();
+                        let pod = path.split(['/', '?']).nth(6).unwrap_or_default();
+                        let body = if path.contains("/eviction") {
+                            seen.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            on_eviction();
+                            json!({ "kind": "Status", "apiVersion": "v1", "status": "Success", "code": 201 })
+                        } else if path.starts_with("/api/v1/nodes/") {
+                            json!({ "metadata": { "name": "aks-pool1-1" }, "spec": { "unschedulable": true } })
+                        } else if path.starts_with("/api/v1/pods") {
+                            json!({ "kind": "PodList", "apiVersion": "v1", "metadata": {}, "items": [] })
+                        } else {
+                            json!({ "metadata": { "name": pod, "namespace": "default", "uid": format!("uid-{pod}") } })
+                        }
+                        .to_string();
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if socket.write_all(answer.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (url, evictions)
+    }
+
+    /// How many evictions were asked for.
+    #[derive(Clone, Default)]
+    struct Evictions(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drain_asks_for_nothing_more_once_another_instance_locks_its_cluster() {
+        // Nobody presses the stop: no ticker runs here. The lock lands while
+        // the first evictions are being answered; each eviction asks first.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (app, _) = app_with_access(&dir);
+        assert!(app.state::<ClusterAccessState>().write_allowed("minikube"));
+        let settings = dir.path().join(FILE_NAME);
+        let (url, evictions) = api_server(move || {
+            let (other, _) = ClusterAccessState::load(settings.clone());
+            other.make_read_only("minikube").expect("locked elsewhere");
+        })
+        .await;
+        let kubeconfig = dir.path().join("config");
+        std::fs::write(
+            &kubeconfig,
+            json!({
+                "apiVersion": "v1", "kind": "Config", "current-context": "minikube",
+                "clusters": [{ "name": "c", "cluster": { "server": url } }],
+                "users": [{ "name": "u", "user": {} }],
+                "contexts": [{ "name": "minikube", "context": { "cluster": "c", "user": "u" } }],
+            })
+            .to_string(),
+        )
+        .expect("kubeconfig");
+        let pods = (0..30)
+            .map(|i| DrainTarget {
+                namespace: "default".into(),
+                name: format!("p{i}"),
+                uid: format!("uid-p{i}"),
+            })
+            .collect();
+        start_drain(
+            app.handle().clone(),
+            kubeconfig.to_str().expect("utf-8").to_string(),
+            "d1".into(),
+            "aks-pool1-1".into(),
+            pods,
+            Some("minikube".into()),
+        )
+        .await
+        .expect("started");
+        let progress = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let last = app.state::<DrainState>().list(Instant::now());
+                match last.into_iter().next().and_then(|d| d.progress) {
+                    Some(p) if p.end.is_some() => break p,
+                    _ => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await
+        .expect("it ends");
+        assert_eq!(progress.end, Some(DrainEnd::ReadOnly));
+        let asked = evictions.0.load(std::sync::atomic::Ordering::SeqCst);
+        // The ones in flight when the lock landed, and no other.
+        assert!((1..=5).contains(&asked), "{asked} evictions");
+        assert_eq!(progress.cordon, CordonStep::Already);
+    }
+
     #[test]
     fn the_drain_types_have_the_serde_fields() {
         use crate::commands::ts_parity::names;
@@ -704,6 +954,7 @@ mod tests {
                 DrainEnd::Drained,
                 DrainEnd::Arrived,
                 DrainEnd::Stopped,
+                DrainEnd::ReadOnly,
                 DrainEnd::TimedOut,
                 DrainEnd::Refused
             ])

@@ -473,6 +473,54 @@ describe("the end", () => {
   });
 });
 
+describe("a cluster that becomes read-only (#662)", () => {
+  it("ends the drain with the reason, what was done, and the way to unlock it again", async () => {
+    await started();
+    setAccess("prod-aks", "read_only");
+    emit(running([["api-0", "gone"], ["api-1", "terminating"], ["api-2", "waiting"]], "read_only"));
+    await vi.waitFor(() =>
+      expect(status()).toHaveTextContent(
+        "The drain stopped because prod-aks became read-only: 1 of 3 pods is gone, 1 more is still terminating. aks-pool1-1 is still cordoned.",
+      ),
+    );
+    expect(status().querySelector("[data-glyph='warn']")).not.toBeNull();
+    expect(within(drainDialog()).getByTestId("read-only-notice")).toHaveTextContent("prod-aks is read-only");
+    const left = within(drainDialog()).getByRole("list", { name: "Still on aks-pool1-1" });
+    expect(left).toHaveTextContent("api-2");
+    expect(actionsOf().getByRole("button", { name: "Uncordon" })).toHaveAttribute("aria-disabled", "true");
+    expect(actionsOf().getByRole("button", { name: "Retry" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("offers no Uncordon when it became read-only before the cordon", async () => {
+    await started();
+    emit({ ...running([["api-0", "waiting"]], "read_only"), cordon: { state: "pending" } });
+    await vi.waitFor(() => expect(status()).toHaveTextContent("nothing was evicted, and aks-pool1-1 was not cordoned."));
+    expect(actionsOf().queryByRole("button", { name: "Uncordon" })).toBeNull();
+  });
+
+  it("warns in the review when the unlock left is shorter than the drain may take, and lets it start", async () => {
+    setAccess("prod-aks", "timed", 5);
+    await openReview();
+    const warning = within(drainDialog()).getByTestId("drain-unlock");
+    expect(warning).toHaveTextContent(/^prod-aks is writable for 5 min more, and a drain can take up to 10 minutes\./);
+    expect(warning.querySelector("[data-glyph='warn']")).not.toBeNull();
+    expect(status()).toHaveTextContent("the unlock may end before the drain · 1 budget holds pods back (details below)");
+    await fireEvent.click(within(drainDialog()).getByRole("checkbox"));
+    expect(drainButton()).not.toHaveAttribute("aria-disabled");
+    await fireEvent.click(drainButton());
+    await vi.waitFor(() => expect(startDrain).toHaveBeenCalled());
+  });
+
+  it("does not warn with an unlock long enough, nor on a cluster writable for good", async () => {
+    setAccess("prod-aks", "timed", 15);
+    await openReview();
+    expect(within(drainDialog()).queryByTestId("drain-unlock")).toBeNull();
+    expect(status()).not.toHaveTextContent("unlock");
+    setAccess("prod-aks", "writable");
+    await vi.waitFor(() => expect(within(drainDialog()).queryByTestId("drain-unlock")).toBeNull());
+  });
+});
+
 describe("the review's fixes", () => {
   it("marks a pod deleted for good as not recreated, with a shape", async () => {
     await openReview();

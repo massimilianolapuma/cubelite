@@ -10,6 +10,10 @@
 //! command: the promise is rejected with a [`Refusal`] object whose `kind`
 //! the webview matches.
 //!
+//! It also decides which window may ask: a log pop-out is refused every command
+//! but the few its page uses ([`POPOUT_COMMANDS`]), and a window with any other
+//! label but the main one is refused all of them.
+//!
 //! A command missing from [`COMMANDS`] is refused as a write with no context,
 //! and a test fails while one is registered without being classified.
 
@@ -22,6 +26,7 @@ use tauri::ipc::{Invoke, InvokeBody};
 use tauri::{Manager, Runtime};
 
 use super::cluster_access::ClusterAccessState;
+use super::{is_log_popout, is_main_window};
 
 /// What a command does to the cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,8 +109,8 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     // Cordon and uncordon a node (#664).
     ("set_node_schedulable", Kind::Write),
     // A node's drain (#664 §5): its review reads, its start cordons and
-    // evicts. Its stop writes nothing, so a cluster made read-only while a
-    // drain runs can still stop it.
+    // evicts, and asks for this access again before each eviction. Its stop
+    // writes nothing: it is never refused.
     ("drain_plan", Kind::Read),
     ("start_drain", Kind::Write),
     ("stop_drain", Kind::Read),
@@ -143,6 +148,8 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("start_port_forward", Kind::Read),
     ("stop_port_forward", Kind::Read),
     ("export_log", Kind::Read),
+    // Closes the log pop-out that asks.
+    ("close_log_window", Kind::Read),
     // The cluster settings themselves.
     ("cluster_settings", Kind::Read),
     ("set_cluster_environment", Kind::Read),
@@ -151,6 +158,31 @@ pub const COMMANDS: &[(&str, Kind)] = &[
     ("make_cluster_read_only", Kind::Read),
     ("set_cluster_access_preferences", Kind::Read),
 ];
+
+/// What a log pop-out (`logs-…`) may call: the commands its own page uses, and
+/// nothing else. `popout-commands.test.ts` reads this list and follows the
+/// pop-out's code: a command it starts to use, or stops using, fails there.
+pub const POPOUT_COMMANDS: &[&str] = &[
+    // The live log of its pod.
+    "get_pod_containers",
+    "stream_pod_log",
+    "stop_logs",
+    "export_log",
+    // Its history in Elasticsearch, and the link to Kibana.
+    "elastic_search",
+    "elastic_close_cursor",
+    "kibana_port_forward",
+    "open_kibana_discover",
+    // Its own end.
+    "close_log_window",
+];
+
+/// Whether the window labelled `label` may call `command`: the main window
+/// every command, a log pop-out those of [`POPOUT_COMMANDS`], any other label
+/// none.
+pub fn window_may(label: &str, command: &str) -> bool {
+    is_main_window(label) || (is_log_popout(label) && POPOUT_COMMANDS.contains(&command))
+}
 
 /// What `command` does; `None` for a command not in [`COMMANDS`].
 pub fn kind_of(command: &str) -> Option<Kind> {
@@ -198,6 +230,8 @@ pub enum Refusal {
     ReadOnly { context: String, message: String },
     /// The write named no context (or not as a string).
     NoContext { message: String },
+    /// The window that asked may not call this command.
+    WrongWindow { message: String },
 }
 
 impl Refusal {
@@ -211,6 +245,12 @@ impl Refusal {
     fn no_context() -> Self {
         Refusal::NoContext {
             message: "No cluster was named for this change.".to_string(),
+        }
+    }
+
+    fn wrong_window() -> Self {
+        Refusal::WrongWindow {
+            message: "This window cannot do that. Do it in the main window.".to_string(),
         }
     }
 }
@@ -256,7 +296,8 @@ pub fn check(
 /// What a write is refused with before the cluster settings are loaded.
 const NOT_LOADED: &str = "The cluster settings are not loaded yet.";
 
-/// `inner` (the handler of `generate_handler!`) behind the write guard: a
+/// `inner` (the handler of `generate_handler!`) behind the write guard: the
+/// window that asks may call the command ([`window_may`]), then [`check`]. A
 /// refused invoke is rejected with its [`Refusal`] and never reaches the
 /// command.
 pub fn guarded<R: Runtime>(
@@ -266,7 +307,9 @@ pub fn guarded<R: Runtime>(
         let verdict = {
             let message = &invoke.message;
             let command = message.command();
-            if kind_of(command) == Some(Kind::Read) {
+            if !window_may(message.webview_ref().label(), command) {
+                Err(Some(Refusal::wrong_window()))
+            } else if kind_of(command) == Some(Kind::Read) {
                 Ok(())
             } else {
                 let args = match message.payload() {
@@ -621,6 +664,37 @@ mod tests {
     }
 
     #[test]
+    fn the_main_window_may_call_every_command_and_a_pop_out_only_its_own() {
+        for (command, _) in COMMANDS {
+            assert!(window_may("main", command), "{command}");
+            assert_eq!(
+                window_may("logs-shop/api-0", command),
+                POPOUT_COMMANDS.contains(command),
+                "{command}"
+            );
+        }
+        for command in ["start_exec", "make_cluster_writable", "delete_pod"] {
+            assert!(!window_may("logs-shop/api-0", command), "{command}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_window_may_call_nothing() {
+        for label in ["", "logs", "Main", "main-2", "main/child", "settings"] {
+            for (command, _) in COMMANDS {
+                assert!(!window_may(label, command), "{label}: {command}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pop_out_s_commands_are_registered_and_none_of_them_writes() {
+        for command in POPOUT_COMMANDS {
+            assert_eq!(kind_of(command), Some(Kind::Read), "{command}");
+        }
+    }
+
+    #[test]
     fn table_writes_are_the_spec_list() {
         let writes: BTreeSet<&str> = COMMANDS
             .iter()
@@ -657,6 +731,11 @@ mod invoke_tests {
     #[tauri::command]
     fn list_pods() -> String {
         "listed".to_string()
+    }
+
+    #[tauri::command]
+    fn stop_logs() -> String {
+        "stopped".to_string()
     }
 
     fn request(cmd: &str, body: InvokeBody) -> InvokeRequest {
@@ -754,5 +833,43 @@ mod invoke_tests {
             Err(json!(NOT_LOADED))
         );
         assert_eq!(call("list_pods", json!({}).into()), Ok(json!("listed")));
+    }
+    #[test]
+    fn guarded_handler_refuses_another_window_before_the_command_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (access, _) = ClusterAccessState::load(dir.path().join(FILE_NAME));
+        let app = mock_builder()
+            .manage(access)
+            .manage(ExecContexts::default())
+            .invoke_handler(guarded(tauri::generate_handler![
+                scale_deployment,
+                list_pods,
+                stop_logs
+            ]))
+            .build(mock_context(noop_assets()))
+            .expect("app");
+        let call = |label: &str, cmd: &str| {
+            let webview = WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .expect("webview");
+            let body = json!({ "context": "minikube" }).into();
+            answer(get_ipc_response(&webview, request(cmd, body)))
+        };
+        let refused = Err(json!({
+            "kind": "wrong_window",
+            "message": "This window cannot do that. Do it in the main window."
+        }));
+        assert_eq!(
+            call("logs-shop/api-0", "stop_logs"),
+            Ok(json!("stopped")),
+            "a pop-out's own command"
+        );
+        assert_eq!(call("logs-shop/api-1", "list_pods"), refused, "a read");
+        assert_eq!(
+            call("logs-shop/api-2", "scale_deployment"),
+            refused,
+            "a write, on a writable cluster"
+        );
+        assert_eq!(call("other", "stop_logs"), refused, "an unknown window");
     }
 }

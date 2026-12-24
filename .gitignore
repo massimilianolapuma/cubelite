@@ -19,9 +19,16 @@ apps/desktop/src-tauri/target/
 .vscode/settings.json
 *.swp
 
-# Env
-.env.local
-.env.*.local
+# Env, keys and certificates: never in the repository
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+# Made-up keys of the kubeconfig fixtures
+!testdata/kubeconfig/client-cert-files/**/*.key
 
 # Coverage
 coverage/

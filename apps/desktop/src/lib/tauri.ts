@@ -44,6 +44,8 @@ export type PodInfo = {
   creation_timestamp: string | null;
   /** The Deployment whose ReplicaSet controls the pod; null for any other owner or none, absent from an older core. */
   deployment?: string | null;
+  /** A controller creates the pod again once it is deleted; false for one created by hand, gone for good. */
+  has_controller: boolean;
 };
 
 export type NamespaceInfo = {
@@ -1351,7 +1353,7 @@ export type CordonStepKind = "already" | "pending" | "done" | "not_allowed" | "f
 /** The cordon that comes first; `message` with `failed`. */
 export type CordonStep = { state: CordonStepKind; message?: string };
 /** `arrived`: every reviewed pod is gone, but pods that arrived after the review are still there. */
-export type DrainEnd = "drained" | "arrived" | "stopped" | "timed_out" | "refused";
+export type DrainEnd = "drained" | "arrived" | "stopped" | "read_only" | "timed_out" | "refused";
 /**
  * A drain's progress, sent whole as `drain-progress:{id}` on every change;
  * `arrived`: evictable pods found once cordoned that the review did not show
@@ -1530,6 +1532,11 @@ export function stopLogs(streamId: string): Promise<void> {
   return invoke("stop_logs", { streamId });
 }
 
+/** Close the log pop-out this is called from; the backend closes no other window for it. */
+export function closeLogWindow(): Promise<void> {
+  return invoke("close_log_window");
+}
+
 /** Write exported log contents to ~/Downloads; resolves to the written path. */
 export function exportLog(filename: string, contents: string): Promise<string> {
   return invoke<string>("export_log", { filename, contents });
@@ -1672,6 +1679,11 @@ export interface ContextEnvironment {
   access: "read_only" | "writable";
   /** The end of a running timed unlock, in Unix milliseconds; `null` otherwise. */
   writable_until: number | null;
+  /**
+   * Read-only now, but another CubeLite is saving its settings: saved as soon
+   * as it can be, and maybe lost if the app quits before that.
+   */
+  not_saved_yet?: boolean;
 }
 export interface ClusterSettings {
   /** In the order of the names asked for (none for a change of the preferences). */
