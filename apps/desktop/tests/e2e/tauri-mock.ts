@@ -1215,20 +1215,18 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
   let readOnlyFromStart = ["production"];
   const execContexts = {};
   // First sight: a context never recorded starts as its label says.
-  // One whose name was read-only, or labelled by hand as one that starts so, on
-  // the cluster it had before stays read-only, and says so (#809).
-  const lastSeenKey = {};
+  // One never seen is read-only when any other cluster of its name is, or is
+  // labelled by hand as one that starts so, and says so (#809).
   const kept = {};
   const startsReadOnly = (key) => {
     const environment = environmentView(key).environment;
     return environment !== null && readOnlyFromStart.includes(environment);
   };
   const firstSight = (key) => {
-    const before = lastSeenKey[nameOf(key)] ?? nameOf(key);
     if (access[key]) return;
-    lastSeenKey[nameOf(key)] = key;
+    const others = Object.keys(access).filter((k) => nameOf(k) === nameOf(key));
     const byLabel = startsReadOnly(key);
-    kept[key] = !byLabel && before !== key && (access[before] === "read_only" || startsReadOnly(before));
+    kept[key] = !byLabel && others.some((k) => access[k] === "read_only" || startsReadOnly(k));
     access[key] = byLabel || kept[key] ? "read_only" : "writable";
   };
   const unlockRunning = (name) => typeof unlocks[name] === "number" && unlocks[name] > Date.now();

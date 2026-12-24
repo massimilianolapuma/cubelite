@@ -1417,6 +1417,44 @@ CjnUjabmjgRKcgIhALdZ06Hhf3NOlS1IOdiv5qwnS64RSrHDbThDzwsDA5C5
     }
 
     #[tokio::test]
+    async fn a_ca_that_cannot_be_read_is_refused_as_such() {
+        const SAID: &str = "dev has a certificate authority that cannot be read, in its file or in the kubeconfig. Nothing was done.";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = dir.path().join("ca");
+        let config = entry(", certificate-authority: ca", "token: t");
+        let path = write_kubeconfig(dir.path(), "config", &config);
+        let paths = path.to_string_lossy();
+        std::fs::write(&ca, CA_A).expect("ca");
+        let before = shown(std::slice::from_ref(&path), "dev");
+        let unreadable = [None, Some("not a certificate"), Some("")];
+        for content in unreadable {
+            match content {
+                Some(content) => std::fs::write(&ca, content).expect("ca"),
+                None => std::fs::remove_file(&ca).expect("gone"),
+            }
+            let now = shown(std::slice::from_ref(&path), "dev");
+            assert_eq!(now.cluster_ca.as_deref(), Some("unreadable"));
+            // Also when that is all the caller ever saw.
+            for expected in [&before, &now] {
+                let made = KubeClient::new_expecting(&paths, "dev", expected).await;
+                assert_eq!(made.err().expect("refused").to_string(), SAID);
+            }
+        }
+        std::fs::write(&ca, CA_A).expect("ca");
+        assert!(KubeClient::new_expecting(&paths, "dev", &before)
+            .await
+            .is_ok());
+
+        // Nothing is checked against it: not read, so not missed.
+        let config = entry(
+            ", certificate-authority: no, insecure-skip-tls-verify: true",
+            "token: t",
+        );
+        write_kubeconfig(dir.path(), "config", &config);
+        assert_eq!(shown(std::slice::from_ref(&path), "dev").cluster_ca, None);
+    }
+
+    #[tokio::test]
     async fn another_way_to_the_same_address_is_not_the_one_expected() {
         let ca = ", certificate-authority: ca-a";
         let one = entry(ca, EXEC);

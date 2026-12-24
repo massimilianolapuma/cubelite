@@ -96,7 +96,7 @@ From the active cluster's menu (§5.2) and from Preferences (§6.2): a choice of
 "Detect from name" (back to detection) and "Not set". A label set by hand is kept until the user
 changes it; detection never overwrites it. It is of the context on its server (§4.3): when the
 name comes to mean another server, that one is detected from the name until it is set by hand too.
-A label that made the first server read-only still protects: the other one starts read-only (§4.3).
+A label that made one server read-only still protects: one never seen starts read-only (§4.3).
 
 Setting a context to Production by hand while it is writable offers to lock it. Nothing changes on
 its own.
@@ -173,11 +173,16 @@ The server is its URL and its CA:
   certificates not verified, nothing says that it is the same cluster, and the port counts.
 - A cluster that is deleted and created again under its name has a new CA (kind, k3d, minikube after
   a purge), so it is another server and asks for one unlock if it was read-only before.
-- **Nothing is ever loosened by a move**: when the server the name had last is read-only, or its
-  label set by hand is one of "read-only from the start", the new server starts read-only, since it
-  may be the same cluster at a new address. The label does not follow. The interface says why, in the
-  cluster menu, in the line of the panels and in Preferences: "Its cluster changed, and the one
-  before was protected." This goes when the access is set by hand.
+- **A server never seen is not less protected than the others of its name**: when any server the name
+  has had is read-only, or has a label set by hand that is one of "read-only from the start", the new
+  one starts read-only, since it may be that cluster at a new address, also when the name has meant a
+  third one since. A server seen before keeps its own setting. The label does not follow. The
+  interface says why in words, in the cluster menu, in the line of the panels and in Preferences:
+  "Its cluster changed, and the one before was protected." This goes when the access is set by hand.
+- **A CA that is named and cannot be read is not "no CA"**: which cluster it stands for is not known.
+  The context is shown, nothing is recorded or can be set for it, a timed unlock goes on, and a write
+  is refused: "aks-prod-01-emm has a certificate authority that cannot be read, in its file or in the
+  kubeconfig. Nothing was done."
 - What was set for a server is kept while the name means another one, and is there when it comes
   back, except a timed unlock: that ends when the app reads the kubeconfig that moves the name, and
   a drain that ran under it stops. A drain or a shell on the first server goes on under the access of
@@ -251,6 +256,11 @@ It also tells every window when an unlock ends, and the interface follows:
   list of opened clusters keeps the digest of the CA, which is public, beside server and files.
 - **A drain found after a reload of the window** is compared with what its context means now. One for
   another server is told by a message with Show, and is shown as "the previous server of" the context.
+  It can be stopped. Uncordon and Retry are not offered, as they would go to the server of now: the
+  dialog says that the node stays cordoned, to be uncordoned from a context that means that server.
+- **The watch tells of an edit a refusal has already brought**: no second message. The lists load
+  again only when the cluster is not connected or a list failed: its credentials may have been
+  written just after its server.
 - The refusal names the cause: `kind = "read_only"`, the context, and the message
   "aks-prod-01-emm is read-only. Make it writable from the cluster menu." The frontend recognises
   `kind`, not the text. Commands return `Result<_, String>` today, so `lib/errors.ts`
@@ -533,8 +543,9 @@ against them (§4.4).
   - another server of a name goes through first sight, in the guard too, and leaves what was set for
     the first; a timed unlock ends then, and its drain stops; the same server spelled otherwise, or
     local on another port with the same CA, keeps all of it (#809);
-  - the same URL with another CA is another server; a name that was read-only, or labelled as one that
-    starts so, stays read-only on another server and says why;
+  - the same URL with another CA is another server; a name that is read-only on any server, or labelled
+    as one that starts so, is read-only on one never seen, and says why;
+  - a CA that cannot be read refuses a write and says so, records nothing and ends no timed unlock;
   - another CA, tls-server-name, proxy or plugin refuses a write; a new token, client certificate or
     password does not;
   - a file with no servers keeps its accesses; an older version's save loses none.
@@ -582,7 +593,7 @@ Mine, to check:
 7. **Port-forward allowed, shell blocked**, dry-run of resources blocked.
 8. **Open shell at the end of an unlock stays open with input off.**
 9. **State in a backend settings file**, timed unlocks in memory; context identified by name, and
-   by its server (URL and CA) since #809; a server not seen before never starts less protected.
+   by its server (URL and CA) since #809; a server never seen is not less protected than the others of its name.
 10. **No rail menu**: the menu is on the top bar chip and in Preferences.
 11. **Simple confirmation** (no typed name), "Make writable" tonal, focus on Cancel.
 12. **Neutral environment chip**; `warning` only for "writable for a while"; nothing shown for

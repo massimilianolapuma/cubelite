@@ -283,9 +283,10 @@ describe("ClustersPreferences access (#662, spec §6.1–6.3)", () => {
     });
     await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
     render(ClustersPreferences);
-    const why = await screen.findByTitle("Its cluster changed, and the one before was protected.");
-    expect(why).toHaveTextContent("Read-only");
-    expect(why.closest("tr")).toHaveTextContent("minikube");
+    const why = "Its cluster changed, and the one before was protected.";
+    expect((await screen.findByText(why)).closest("tr")).toHaveTextContent("minikube");
+    expect(screen.getByRole("button", { name: "Make writable: minikube" })).toHaveAccessibleDescription(why);
+    expect(screen.getByRole("button", { name: "Make writable: aks-prod-01-emm" })).not.toHaveAccessibleDescription();
   });
 
   it("shows each context's access as the chip does, with its button", () => {

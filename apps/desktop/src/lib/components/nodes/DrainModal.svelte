@@ -44,10 +44,7 @@
 
 	const entry = $derived(drains.current);
 	const node = $derived(entry?.node ?? '');
-	// It starts its line, so the words that say "previous" start with a capital; a context's name stays as it is.
-	const cluster = $derived(
-		entry === null ? '' : isRepointed(entry.on) ? clusterName(entry.on).replace(/^the/, 'The') : clusterName(entry.on)
-	);
+	const cluster = $derived(entry === null ? '' : clusterName(entry.on));
 	// Its context means another cluster by now: what that one allows is not said of this one.
 	const apart = $derived(entry !== null && isRepointed(entry.on));
 	const context = $derived(apart ? null : (entry?.on.cluster ?? null));
@@ -267,7 +264,9 @@
 				{@render line(
 					progress.end === 'drained' ? 'ok' : cordonRefused ? 'err' : 'warn',
 					drainEndSentence(plan, progress, cluster)
-				)}
+				)}{#if apart && !untouched}
+					<p class="type-body-sm text-text-muted">Uncordon it from a context that means that server.</p>
+				{/if}
 			{/if}
 		</div>
 		{#if step !== 'progress' && lockReason !== null && context !== null}
@@ -415,7 +414,7 @@
 				{/if}
 			{:else if progress !== null}
 				<p class="type-body-sm text-text-muted [overflow-wrap:anywhere]" data-testid="drain-context">
-					{progressContext(cluster, progress, elapsed)}
+					{progressContext(apart ? cluster.replace(/^the/, 'The') : cluster, progress, elapsed)}
 				</p>
 				{#if step === 'end' && left.length + arrived.length > 0 && !cordonRefused}
 					<section aria-labelledby="{ids}-left">
@@ -482,11 +481,12 @@
 				<Button variant="tonal" pending={entry.stopping} onclick={() => void drains.stop()}>Stop</Button>
 				<Button variant="text" onclick={() => drains.close()}>Close</Button>
 			{:else}
-				{#if progress?.end !== 'drained'}
+				{#if progress?.end !== 'drained' && !apart}
 					<!-- A new review of what is still there. -->
 					<Button variant="tonal" onclick={() => drains.retry()}>Retry</Button>
 				{/if}
-				{#if !untouched}
+				<!-- Not on a previous server: nothing the context means now reaches it. -->
+				{#if !untouched && !apart}
 					<Button variant="tonal" pending={uncordonPending} blockedReason={lockReason} onclick={() => void uncordon()}>
 						Uncordon
 					</Button>

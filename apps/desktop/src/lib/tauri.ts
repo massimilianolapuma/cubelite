@@ -291,7 +291,7 @@ export type ContextInfo = {
    */
   cluster_source?: string | null;
   user_source?: string | null;
-  /** The digest of the CA the server is checked against; null for none, or when it is not checked. */
+  /** The digest of the CA the server is checked against; null for none, or when it is not checked; "unreadable" for one that cannot be read. */
   cluster_ca?: string | null;
   /**
    * The rest of what the kubeconfig says of the connection, as one opaque

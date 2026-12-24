@@ -190,7 +190,11 @@ describe("Drain… in the node panel", () => {
     expect(within(drainDialog()).getByTestId("drain-context")).toHaveTextContent(/^The previous server of prod-aks · cordoned/);
     expect(within(drainDialog()).getByTestId("drain-status")).toHaveTextContent("Closing this keeps the drain running: a message tells its end.");
     handlers.get("drain-progress:d9")?.({ payload: { ...running([["api-0", "gone"]]), end: "stopped" } });
-    await vi.waitFor(() => expect(within(drainDialog()).getByRole("button", { name: /^Uncordon/ })).toBeInTheDocument());
+    // Uncordon and Retry would go to the cluster the context means now.
+    const status = within(drainDialog()).getByTestId("drain-status");
+    await vi.waitFor(() => expect(status).toHaveTextContent(/stays cordoned\.\s*Uncordon it from a context that means that server\./));
+    expect(within(drainDialog()).queryByRole("button", { name: /^(Uncordon|Retry)/ })).toBeNull();
+    expect(within(drainDialog()).getAllByRole("button", { name: "Close" }).length).toBeGreaterThan(0);
     expect(within(drainDialog()).queryByTestId("read-only-notice")).toBeNull();
   });
 });

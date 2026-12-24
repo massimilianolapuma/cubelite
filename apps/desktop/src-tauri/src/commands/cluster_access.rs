@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cubelite_core::environment::{detect, validate_variants, Environment, Variants};
-use cubelite_core::{server_key, ExpectedCluster};
+use cubelite_core::{server_key, ExpectedCluster, Moved, CA_UNREADABLE};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -62,11 +62,6 @@ pub const CLUSTER_SETTINGS_CHANGED: &str = "cluster-settings-changed";
 /// The version written in a new file.
 const VERSION: u32 = 1;
 
-/// The refusal of a change to a context the kubeconfig gives no server.
-fn no_server(name: &str) -> String {
-    format!("{name} has no server in the kubeconfig.")
-}
-
 /// What the settings of a cluster are kept under: the context's name and its
 /// server, since the kubeconfig can give the same name to another one (#809).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -76,6 +71,9 @@ pub struct ClusterKey {
     /// Its server; `None` when the kubeconfig gives none that can be reached.
     /// Nothing is recorded or allowed then.
     server: Option<Server>,
+    /// It has no `server` because its CA cannot be read: which one it is is not
+    /// known.
+    ca_unreadable: bool,
 }
 
 /// A server as the settings know it: two at one URL with two CAs are two
@@ -110,12 +108,27 @@ impl ClusterKey {
     /// The context `name` on the server at `url`, checked against the CA of
     /// this digest ([`cubelite_core::ContextInfo::cluster_ca`]).
     pub fn new(name: &str, url: Option<&str>, ca: Option<&str>) -> Self {
+        let ca_unreadable = ca == Some(CA_UNREADABLE);
+        let url = url.filter(|_| !ca_unreadable);
         let server = url.and_then(|url| server_key(url, ca)).map(|url| Server {
             url,
             ca: ca.map(str::to_string),
         });
-        let name = name.to_string();
-        ClusterKey { name, server }
+        ClusterKey {
+            name: name.to_string(),
+            server,
+            ca_unreadable,
+        }
+    }
+
+    /// Why nothing can be set for this context, when nothing can.
+    fn usable(&self) -> Result<(), String> {
+        let name = &self.name;
+        match self.server {
+            Some(_) => Ok(()),
+            None if self.ca_unreadable => Err(format!("{name} {}.", Moved::CaUnreadable)),
+            None => Err(format!("{name} has no server in the kubeconfig.")),
+        }
     }
 
     /// The context `name` as the caller of a command saw it.
@@ -694,9 +707,7 @@ impl ClusterAccessState {
         key: &ClusterKey,
         setting: EnvironmentSetting,
     ) -> Result<ClusterSettingsView, String> {
-        if key.server.is_none() {
-            return Err(no_server(&key.name));
-        }
+        key.usable()?;
         let turn = self.turn();
         let mut inner = self.lock();
         let now = self.now();
@@ -735,9 +746,7 @@ impl ClusterAccessState {
         key: &ClusterKey,
         how: UnlockFor,
     ) -> Result<ClusterSettingsView, String> {
-        if key.server.is_none() {
-            return Err(no_server(&key.name));
-        }
+        key.usable()?;
         let until = match how {
             UnlockFor::Always => None,
             UnlockFor::Minutes(m) if DURATIONS.contains(&m) => {
@@ -787,9 +796,7 @@ impl ClusterAccessState {
     /// read-only in memory until [`Self::tick`] saves it, and its view says
     /// `not_saved_yet` unless the file says read-only already.
     pub fn make_read_only(&self, key: &ClusterKey) -> Result<ClusterSettingsView, String> {
-        if key.server.is_none() {
-            return Err(no_server(&key.name));
-        }
+        key.usable()?;
         self.lock().closing.push(key.clone());
         let turn = self.turn();
         let mut inner = self.lock();
@@ -972,8 +979,10 @@ impl Inner {
     }
 
     /// The access first sight gives `key`: read-only when its current label is
-    /// in `read_only_from_start`, or when the name was read-only, or had such a
-    /// label by hand, on the server it had before; writable otherwise.
+    /// in `read_only_from_start`, or when the name is read-only, or has such a
+    /// label by hand, on any other server: this may be that one at a new
+    /// address, also when the name has meant a third one since. Writable
+    /// otherwise.
     fn first_sight(&self, key: &ClusterKey) -> FirstSight {
         let (file, name) = (&self.file, &key.name);
         let from_start = |setting| {
@@ -982,9 +991,12 @@ impl Inner {
         };
         let by_label = from_start(self.environment(key));
         // One of no server whose label is by hand: it may be another server's.
-        let before = file.contexts.get(name).is_some_and(|last| {
-            last.access == Some(Access::ReadOnly) || from_start(last.environment)
-        });
+        let last = file.contexts.get(name);
+        let others = last.into_iter().flat_map(|r| r.other_servers.values());
+        let before = last
+            .into_iter()
+            .chain(others)
+            .any(|r| r.access == Some(Access::ReadOnly) || from_start(r.environment));
         let kept = !by_label && (before || self.held_read_only(name));
         let access = if by_label || kept {
             Access::ReadOnly
@@ -3263,8 +3275,65 @@ mod server_tests {
         assert!(!seen(&state, b.clone()).read_only_kept);
         let locked = state.make_read_only(&b).expect("by hand");
         assert!(!locked.contexts[0].read_only_kept);
-        state.make_writable(&b, UnlockFor::Always).expect("always");
-        assert!(state.write_allowed(&at("lab", "https://c.example")));
+    }
+
+    #[test]
+    fn a_server_never_seen_starts_read_only_when_any_other_of_the_name_is_protected() {
+        let production = EnvironmentSetting::Manual {
+            value: Some(Production),
+        };
+        const C: &str = "https://c.example";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = state_in(&dir);
+        state.make_read_only(&at("lab", A)).expect("by hand");
+        state.settings(&[at("dev", A)]);
+        state.set_environment(&at("dev", A), production).expect("a");
+        for name in ["lab", "dev"] {
+            state
+                .make_writable(&at(name, B), UnlockFor::Always)
+                .expect("the last one set");
+        }
+        for state in [&state, &state_in(&dir)] {
+            for name in ["lab", "dev"] {
+                // A, at a new address or not, is as protected as it was left.
+                assert!(!state.write_allowed(&at(name, C)), "{name}");
+                assert!(seen(state, at(name, C)).read_only_kept, "{name}");
+                assert!(state.write_allowed(&at(name, B)), "{name}: its own");
+            }
+        }
+        assert!(state.write_allowed(&at("dev", A)), "its own");
+
+        state.settings(&[at("free", A), at("free", B)]);
+        assert!(state.write_allowed(&at("free", C)), "none is protected");
+    }
+
+    #[test]
+    fn a_ca_that_cannot_be_read_is_not_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = state_in(&dir);
+        let known = with_ca(PROD, A, "one");
+        state
+            .make_writable(&known, UnlockFor::Minutes(5))
+            .expect("unlock");
+        state
+            .make_writable(&at("lab", A), UnlockFor::Always)
+            .expect("with no CA");
+        let before = saved(&dir);
+        for name in [PROD, "lab", "new"] {
+            let unread = with_ca(name, A, "unreadable");
+            assert!(!state.write_allowed(&unread), "{name}");
+            seen(&state, unread.clone());
+            let said = Some(format!(
+                "{name} has a certificate authority that cannot be read, in its file or in the kubeconfig."
+            ));
+            assert_eq!(state.make_writable(&unread, UnlockFor::Always).err(), said);
+            assert_eq!(state.make_read_only(&unread).err(), said);
+            let set = state.set_environment(&unread, EnvironmentSetting::Detected);
+            assert_eq!(set.err(), said);
+        }
+        assert_eq!(saved(&dir), before, "nothing is recorded for it");
+        assert!(state.write_allowed(&known), "the unlock goes on");
+        assert!(seen(&state, known).writable_until.is_some());
     }
 
     #[test]

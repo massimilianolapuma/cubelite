@@ -109,6 +109,14 @@ interface Refused {
   message: string;
 }
 
+/** What a refused action made the app read. */
+interface CaughtUp {
+  at: number;
+  read: string;
+  /** The load it started, if it did. */
+  loaded: Promise<void> | null;
+}
+
 /**
  * How late the watch can tell of an edit that a refused action has found: it
  * waits half a second for the writer, and longer while it goes on.
@@ -358,9 +366,11 @@ class ClustersStore {
     const before = this.contexts;
     const moved = this.#takeOver(read.found, read.contexts);
     // The watch tells of the edit a refused action has already brought here.
-    const told = refused === undefined && reason === "file-change" && this.#isCaughtUp(read);
-    if (refused !== undefined) this.#caughtUp = { at: Date.now(), read: meaningOf(read) };
+    const told = refused === undefined && reason === "file-change" ? this.#tellsAgain(read) : null;
     const reopening = this.#leaveMoved(moved, before);
+    if (refused !== undefined) {
+      this.#caughtUp = { at: Date.now(), read: meaningOf(read), loaded: reopening?.done ?? null };
+    }
     // After a reload of the window: the drains the backend still runs (#664 §5.4),
     // each compared with what its context means now.
     if (this.contexts.length > 0) void drains.reattach();
@@ -377,7 +387,7 @@ class ClustersStore {
       this.#tellReload(`${reopening.name} changed in the kubeconfig: ${what}`, after, refused);
     } else if (refused !== undefined && this.#contextOf(refused.context) === null) {
       this.#tellReload(`${refused.context} is no longer in the kubeconfig`, null, refused);
-    } else if (reason === "file-change" && !told) {
+    } else if (reason === "file-change" && told === null && refused === undefined) {
       toasts.push("Kubeconfig updated", "ok");
     }
     if (reason === "startup") return true; // +page.svelte picks the initial cluster
@@ -402,22 +412,43 @@ class ClustersStore {
         // from All Clusters.
         this.#close();
       }
-    } else if (activeSurvives && reason === "file-change" && !told && app.connecting === null) {
+    } else if (activeSurvives && reason === "file-change") {
+      if (told !== null) {
+        // What the edit brought is loaded, or still being loaded. The credentials
+        // may have been written just after the server, which no read here shows:
+        // only a cluster that answered everything had them.
+        await told.loaded;
+        if (seq !== this.#reloaded || this.#allAnswered()) return true;
+      }
       // A switch in flight will load the resources itself.
-      await this.retry();
+      if (app.connecting === null) await this.retry();
     }
     return true;
   }
 
   #catchingUp = false;
   /** What a refused action made the app read, and when, until the watch tells of the same edit. */
-  #caughtUp: { at: number; read: string } | null = null;
+  #caughtUp: CaughtUp | null = null;
 
-  /** `read` is what a refused action has just brought: once, and only for as long as the watch can be late. */
-  #isCaughtUp(read: KubeconfigRead): boolean {
+  /**
+   * What a refused action has just brought, when `read` is the same: once, and
+   * only for as long as the watch can be late.
+   */
+  #tellsAgain(read: KubeconfigRead): CaughtUp | null {
     const last = this.#caughtUp;
     this.#caughtUp = null;
-    return last !== null && Date.now() - last.at < WATCH_LATE_MS && last.read === meaningOf(read);
+    return last !== null && Date.now() - last.at < WATCH_LATE_MS && last.read === meaningOf(read) ? last : null;
+  }
+
+  /** The active cluster is connected and none of its lists failed. */
+  #allAnswered(): boolean {
+    const lists = ["pods", "deployments", "events"] as const;
+    return (
+      this.connectionState === "connected" &&
+      lists.every((list) => resources.listError(list) === null && resources.listMissing(list).length === 0) &&
+      resources.extraError === null &&
+      Object.keys(dynamic.errors).length === 0
+    );
   }
 
   /**

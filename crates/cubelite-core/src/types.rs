@@ -193,7 +193,8 @@ pub struct ContextInfo {
 
     /// SHA-256 of the CA certificates the server is checked against, the same
     /// whether they are inline or in a file. Public, so it can be kept. `None`
-    /// when the kubeconfig names no CA, or the certificate is not checked.
+    /// when the kubeconfig names no CA, or the certificate is not checked;
+    /// [`crate::CA_UNREADABLE`] when it names one that cannot be read.
     #[serde(default)]
     pub cluster_ca: Option<String>,
 

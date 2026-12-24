@@ -813,7 +813,7 @@ mod tests {
             cluster_server: Some("https://b:6443".to_string()),
             ..there()
         };
-        let mut begin = |id: &str, on: &ExpectedCluster| {
+        let begin = |id: &str, on: &ExpectedCluster| {
             drains.begin(id, KC, PROD, on, "aks-pool1-1", Instant::now())
         };
         assert!(begin("d1", &there()).is_ok());

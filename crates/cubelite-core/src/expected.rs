@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::cluster_identity::same_server;
+use crate::cluster_identity::{same_server, CA_UNREADABLE};
 
 /// The parts of [`crate::ContextInfo`] that say which cluster a context means,
 /// under the same names.
@@ -24,7 +24,8 @@ pub struct ExpectedCluster {
     /// The file that supplies its user.
     #[serde(default)]
     pub user_source: Option<String>,
-    /// The digest of the CA its server is checked against.
+    /// The digest of the CA its server is checked against
+    /// ([`crate::ContextInfo::cluster_ca`]).
     #[serde(default)]
     pub cluster_ca: Option<String>,
     /// The rest of the connection ([`crate::ContextInfo::connection_mark`]).
@@ -44,6 +45,9 @@ impl std::fmt::Debug for ExpectedCluster {
 pub enum Moved {
     /// It connects to another server.
     Server,
+    /// To the same address, with a CA that cannot be read: it may be another
+    /// server, and no client can be made for it either.
+    CaUnreadable,
     /// To the same address, with another name to check, proxy or exec plugin:
     /// behind one address these can be all that names the cluster.
     Way,
@@ -57,6 +61,9 @@ impl std::fmt::Display for Moved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Moved::Server => "now means another server in the kubeconfig",
+            Moved::CaUnreadable => {
+                "has a certificate authority that cannot be read, in its file or in the kubeconfig"
+            }
             Moved::Way => "now connects in another way in the kubeconfig",
             Moved::Files => "now comes from other kubeconfig files",
             Moved::Gone => "is no longer in the kubeconfig",
@@ -74,7 +81,13 @@ impl ExpectedCluster {
             return Some(Moved::Gone);
         }
         let server = |of: &Self| of.cluster_server.clone().unwrap_or_default();
-        if !same_server(&server(self), &server(now)) || self.cluster_ca != now.cluster_ca {
+        if !same_server(&server(self), &server(now)) {
+            return Some(Moved::Server);
+        }
+        if now.cluster_ca.as_deref() == Some(CA_UNREADABLE) {
+            return Some(Moved::CaUnreadable);
+        }
+        if self.cluster_ca != now.cluster_ca {
             return Some(Moved::Server);
         }
         if self.connection_mark.is_none() || self.connection_mark != now.connection_mark {

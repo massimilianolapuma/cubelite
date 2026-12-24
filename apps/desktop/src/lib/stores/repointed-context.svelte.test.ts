@@ -1069,6 +1069,39 @@ describe("an action taken before the app has seen the kubeconfig edited (#808)",
     expect(sent.length).toBeGreaterThan(loads);
   });
 
+  it.each([
+    ["the cluster did not answer", [tauri.listPods, tauri.listDeployments, tauri.listEvents]],
+    ["one list failed", [tauri.listDeployments]],
+  ])("%s with the credentials of before: the watch says nothing more, but loads again", async (_what, lists) => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    for (const list of lists) vi.mocked(list).mockRejectedValueOnce(new Error("Unauthorized"));
+    await mutations.restartDeployment("default", "api");
+    // The new token is written while that load still runs.
+    await clusters.reloadKubeconfig("file-change");
+    expect(messages()).toHaveLength(1);
+    expect(clusters.connectionState).toBe("connected");
+    for (const list of ["pods", "deployments", "events"] as const) expect(resources.listError(list)).toBeNull();
+  });
+
+  it("the watch that tells of it while its load still runs waits for that one, and starts no other", async () => {
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    const before = vi.mocked(tauri.listDeployments).mock.calls.length;
+    await mutations.restartDeployment("default", "api");
+    await clusters.reloadKubeconfig("file-change");
+    expect(clusters.connectionState).toBe("connected");
+    expect(vi.mocked(tauri.listDeployments).mock.calls.length - before).toBe(1);
+  });
+
+  it("a refusal after which the kubeconfig still says the same loads again, and adds nothing to its words", async () => {
+    // Its CA cannot be read: known only to the backend, or for as long as the file is away.
+    const { expected } = activeClusterRef()!;
+    toasts.push(`Delete failed: ${MOVED}`, "err");
+    const loads = sent.length;
+    await clusters.refusedOn("default", expected, MOVED);
+    expect(messages()).toEqual([`Delete failed: ${MOVED}`]);
+    expect(sent.length).toBeGreaterThan(loads);
+  });
+
   it("an edit after the refused action, or told long after it, is loaded and said", async () => {
     specs[BOTH].default = { source: "/x/a.yaml", server: B };
     await mutations.restartDeployment("default", "api");

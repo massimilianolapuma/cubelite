@@ -295,17 +295,14 @@ impl Connection {
             && !cluster.is_some_and(|c| c.insecure_skip_tls_verify == Some(true));
         // Nothing is checked against them otherwise.
         let checked = cluster.filter(|_| verified);
-        let (ca, unread) = match checked.map(ca_of) {
-            Some(Ok(ca)) => (ca, false),
-            Some(Err(())) => (None, true),
-            None => (None, false),
-        };
+        let ca = checked
+            .and_then(|cluster| ca_of(cluster).unwrap_or_else(|()| Some(CA_UNREADABLE.into())));
         let name = checked.and_then(|c| c.tls_server_name.as_deref());
         let proxy = cluster.and_then(|c| c.proxy_url.as_deref());
         let exec = user.and_then(|u| u.exec.as_ref()).map(exec_digest);
         let part = |of: Option<&str>| sha256(of.into_iter().map(str::as_bytes));
         let parts = [
-            format!("{verified} {unread}"),
+            verified.to_string(),
             part(ca.as_deref()),
             part(name),
             part(proxy.map(without_password).as_deref()),
@@ -318,6 +315,11 @@ impl Connection {
         Self { ca, mark }
     }
 }
+
+/// In place of the digest of a CA that is named and cannot be read: which
+/// cluster it stands for is not known, and that is not the same as no CA. No
+/// digest is this word.
+pub const CA_UNREADABLE: &str = "unreadable";
 
 /// The digest of the CA `cluster` names, inline or in a file; an error when it
 /// cannot be read.

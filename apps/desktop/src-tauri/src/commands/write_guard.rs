@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
-use cubelite_core::{ExpectedCluster, KubeconfigError};
+use cubelite_core::{ExpectedCluster, KubeconfigError, Moved, CA_UNREADABLE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::ipc::{Invoke, InvokeBody};
@@ -277,6 +277,19 @@ impl Refusal {
         }
     }
 
+    /// The CA could not be read when the webview read the kubeconfig. Told as
+    /// the command would tell it, so the webview reads it again: no watch tells
+    /// that a CA's file is there by now.
+    fn ca_unreadable(context: &str) -> Self {
+        let error = KubeconfigError::AnotherServer {
+            context: context.to_string(),
+            moved: Moved::CaUnreadable,
+        };
+        Refusal::AnotherServer {
+            message: error.to_string(),
+        }
+    }
+
     /// `error` as the refusal it is, when the context no longer means what the
     /// command expected; else `error` back.
     pub(crate) fn another_server(error: KubeconfigError) -> Result<Self, KubeconfigError> {
@@ -354,6 +367,9 @@ pub fn check(
         Some(kind @ (Kind::Write | Kind::SecretRead)) => {
             let context = string_arg(args, "context").ok_or_else(Refusal::no_context)?;
             let expected = expected_cluster(args).ok_or_else(Refusal::no_server)?;
+            if expected.cluster_ca.as_deref() == Some(CA_UNREADABLE) {
+                return Err(Refusal::ca_unreadable(context));
+            }
             if kind == Kind::SecretRead {
                 return Ok(());
             }
@@ -619,6 +635,23 @@ mod tests {
             Err(no_context()),
             "raw body"
         );
+    }
+
+    #[test]
+    fn a_ca_that_cannot_be_read_is_what_the_refusal_says() {
+        let f = fixture();
+        let expected =
+            json!({ "cluster_server": "https://api.example", "cluster_ca": "unreadable" });
+        for command in WRITES.into_iter().chain(SECRET_READS) {
+            // As one for another server: the app then reads the kubeconfig again.
+            assert_eq!(
+                f.check(command, Some(&json!({ "context": "minikube", "expected": expected }))),
+                Err(Refusal::AnotherServer {
+                    message: "minikube has a certificate authority that cannot be read, in its file or in the kubeconfig. Nothing was done.".to_string()
+                }),
+                "{command}"
+            );
+        }
     }
 
     #[test]
