@@ -4,7 +4,7 @@
 // src/lib/stores/repointed-context.svelte.test.ts.
 import { type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
-import { FIXTURES, tauriMockScript } from "./tauri-mock";
+import { FIXTURES, SECRETS, tauriMockScript } from "./tauri-mock";
 
 const MOVED =
   "prod-aks changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped";
@@ -88,4 +88,51 @@ test("a file found in ~/.kube takes the context: it is closed, and opens on a cl
   await card.click();
   await page.getByRole("complementary").getByText("Pods", { exact: true }).click();
   await expect(page.getByText("lab-0", { exact: true })).toBeVisible();
+});
+
+// #808: the file changed and the app has not been told yet, so the old rows are still on screen.
+const REFUSED = "prod-aks now means another server in the kubeconfig. Nothing was done.";
+
+test("a delete confirmed after the file changed, before the app was told: refused, said, and the lists reload", async ({ page }) => {
+  await boot(page);
+  await page.getByText("api-0", { exact: true }).click();
+  await page.getByRole("dialog", { name: "api-0" }).getByRole("button", { name: "Delete" }).click();
+  await repoint(page);
+  await page.getByRole("dialog", { name: "Delete Pod" }).getByRole("button", { name: "Delete Pod" }).click();
+  await expect(page.getByText(`Delete failed: ${REFUSED}`)).toBeVisible();
+  await expect(page.getByText(`Your last action was not done. ${MOVED}`)).toBeVisible();
+  await expect(page.getByText("lab-0", { exact: true })).toBeVisible();
+  await expect(page.getByText("api-0", { exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => window.__podDeletes ?? [])).toEqual([]);
+
+  // What is done on the new rows goes to the new server.
+  await page.getByText("lab-0", { exact: true }).click();
+  await page.getByRole("dialog", { name: "lab-0" }).getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("dialog", { name: "Delete Pod" }).getByRole("button", { name: "Delete Pod" }).click();
+  await expect(page.getByText("Pod lab-0 deleted")).toBeVisible();
+  expect(await page.evaluate(() => window.__podDeletes?.map((d) => (d as { expected?: { cluster_server?: string } }).expected?.cluster_server))).toEqual([
+    "https://lab:6443",
+  ]);
+});
+
+test("a scale held in the debounce while the file changes is not sent on", async ({ page }) => {
+  await boot(page);
+  await page.getByRole("complementary").getByText("Deployments", { exact: true }).click();
+  const scale = page.getByRole("button", { name: /^Scale up/ }).first();
+  await expect(scale).toBeVisible();
+  await repoint(page);
+  await scale.click();
+  await expect(page.getByText(`Scale failed: ${REFUSED}`)).toBeVisible();
+  await expect(page.getByText(`Your last action was not done. ${MOVED}`)).toBeVisible();
+});
+
+test("a Secret's value is not read from another server", async ({ page }) => {
+  await boot(page, { secrets: SECRETS });
+  const secrets = page.getByRole("complementary").getByText("Secrets", { exact: true });
+  if (!(await secrets.isVisible())) await page.getByRole("complementary").getByRole("button", { name: /^Config \d+$/ }).click();
+  await secrets.click();
+  await repoint(page);
+  await page.getByRole("button", { name: /^Reveal/ }).first().click();
+  await expect(page.getByText(`Your last action was not done. ${MOVED}`)).toBeVisible();
+  expect(await page.evaluate(() => window.__secretReveals ?? [])).toEqual([]);
 });

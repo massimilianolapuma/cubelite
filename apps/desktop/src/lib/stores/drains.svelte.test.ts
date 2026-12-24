@@ -46,7 +46,8 @@ import { setAccess } from "./access-mock";
 import { toasts } from "./toasts.svelte";
 
 const KC = "/home/u/.kube/config";
-const PROD = { kubeconfig: KC, cluster: "prod-aks" };
+const MEANS = { cluster_server: "https://prod:443", source: KC, cluster_source: KC, user_source: KC };
+const PROD = { kubeconfig: KC, cluster: "prod-aks", expected: null };
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -198,7 +199,7 @@ describe("drains: the run", () => {
   it("leaves the cordon to the backend, whatever the review saw: a node uncordoned since is cordoned again", async () => {
     await reviewed(plan({ cordoned: true, pods: [] }));
     await drains.start();
-    expect(vi.mocked(startDrain).mock.calls[0]).toHaveLength(5);
+    expect(vi.mocked(startDrain).mock.calls[0]).toHaveLength(6);
   });
 
   it("follows its own progress only", async () => {
@@ -349,11 +350,10 @@ describe("drains: the review's fixes", () => {
   it("after a reload, listens again to each drain the backend runs, and toasts its end", async () => {
     vi.mocked(listDrains)
       .mockResolvedValueOnce([
-        { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: progress(null, [["api", "evicting"]]) },
-        { id: "d0", kubeconfig_path: KC, context: null, node: "x", progress: null },
+        { id: "d9", kubeconfig_path: KC, context: "prod-aks", expected: MEANS, node: "aks-pool1-1", progress: progress(null, [["api", "evicting"]]) },
       ])
       .mockResolvedValueOnce([
-        { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: progress(null, [["api", "terminating"]]) },
+        { id: "d9", kubeconfig_path: KC, context: "prod-aks", expected: MEANS, node: "aks-pool1-1", progress: progress(null, [["api", "terminating"]]) },
       ]);
     await drains.reattach();
     const entry = drains.entry("aks-pool1-1");
@@ -373,10 +373,10 @@ describe("drains: the review's fixes", () => {
   it("after a reload, a drain that ended between the two lists shows its end", async () => {
     vi.mocked(listDrains)
       .mockResolvedValueOnce([
-        { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: progress(null, [["api", "evicting"]]) },
+        { id: "d9", kubeconfig_path: KC, context: "prod-aks", expected: MEANS, node: "aks-pool1-1", progress: progress(null, [["api", "evicting"]]) },
       ])
       .mockResolvedValueOnce([
-        { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: progress("drained") },
+        { id: "d9", kubeconfig_path: KC, context: "prod-aks", expected: MEANS, node: "aks-pool1-1", progress: progress("drained") },
       ]);
     await drains.reattach();
     expect(drains.entry("aks-pool1-1")?.progress?.end).toBe("drained");
@@ -410,11 +410,13 @@ describe("drains: the review's fixes", () => {
 
   it("the panel's line shows a drain that runs or whose end is not seen, not one already toasted", async () => {
     vi.mocked(listDrains).mockResolvedValue([
-      { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: progress("drained") },
+      { id: "d9", kubeconfig_path: KC, context: "prod-aks", expected: MEANS, node: "aks-pool1-1", progress: progress("drained") },
     ]);
     await drains.reattach();
     // Ended before the reload, never seen: shown once.
     expect(drains.runLine("aks-pool1-1")).toEqual({ glyph: "ok", text: "Drained: 1 of 1 evicted" });
+    // What is done about it, such as Uncordon, is meant for the cluster it ran on (#808).
+    expect(drains.entry("aks-pool1-1")?.on.expected).toEqual(MEANS);
     drains.open("aks-pool1-1");
     expect(drains.current?.progress?.end).toBe("drained");
     drains.close();

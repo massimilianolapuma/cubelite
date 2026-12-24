@@ -16,11 +16,12 @@ use std::time::{Duration, Instant};
 use cubelite_core::nodes::{
     DrainPlan, DrainPlanError, DrainProgress, DrainStop, DrainTarget, DrainTiming, NodeWriteError,
 };
-use cubelite_core::{KubeClient, KubeconfigError};
+use cubelite_core::{ExpectedCluster, KubeClient, KubeconfigError};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use super::cluster_access::ClusterAccessState;
+use super::write_guard::Refusal;
 
 /// Why a cordon or an uncordon was not written, as the webview receives it:
 /// it matches `kind`, never the text. `not_allowed`: the sentence names the
@@ -32,9 +33,20 @@ pub enum NodeWriteFailure {
     NotAllowed { message: String },
     /// Refused here or by the cluster, in its words.
     Failed { message: String },
+    /// The context means another cluster by now.
+    #[serde(untagged)]
+    Refused(Refusal),
 }
 
 impl NodeWriteFailure {
+    /// Why no client could be made for a write.
+    fn no_client(error: KubeconfigError) -> Self {
+        match Refusal::another_server(error) {
+            Ok(refusal) => NodeWriteFailure::Refused(refusal),
+            Err(e) => NodeWriteFailure::Failed { message: reason(e) },
+        }
+    }
+
     /// `error` of the write to `context`: a refusal of RBAC names the cluster.
     fn of(error: NodeWriteError, context: Option<&str>) -> Self {
         match (error, context) {
@@ -82,15 +94,16 @@ pub async fn set_node_schedulable(
     kubeconfig_path: String,
     name: String,
     schedulable: bool,
-    context: Option<String>,
+    context: String,
+    expected: ExpectedCluster,
 ) -> Result<(), NodeWriteFailure> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
+    let client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected)
         .await
-        .map_err(|e| NodeWriteFailure::Failed { message: reason(e) })?;
+        .map_err(NodeWriteFailure::no_client)?;
     client
         .set_node_schedulable(&name, schedulable)
         .await
-        .map_err(|e| NodeWriteFailure::of(e, context.as_deref()))
+        .map_err(|e| NodeWriteFailure::of(e, Some(&context)))
 }
 
 /// What a drain of `name` would do: every pod on it, all namespaces, in its
@@ -123,7 +136,9 @@ const ENDED_KEPT: Duration = Duration::from_secs(60);
 /// One drain: where, its stop, and its last progress.
 struct RunningDrain {
     kubeconfig_path: String,
-    context: Option<String>,
+    context: String,
+    /// What the context meant when it started: its evictions go there.
+    expected: ExpectedCluster,
     node: String,
     stop: DrainStop,
     progress: Option<DrainProgress>,
@@ -136,7 +151,10 @@ struct RunningDrain {
 pub struct DrainInfo {
     pub id: String,
     pub kubeconfig_path: String,
-    pub context: Option<String>,
+    pub context: String,
+    /// What its context meant when it started. What the webview does about
+    /// this drain later, such as Uncordon, is meant for that cluster.
+    pub expected: ExpectedCluster,
     pub node: String,
     /// Its last progress; null before the first one.
     pub progress: Option<DrainProgress>,
@@ -163,13 +181,14 @@ impl DrainState {
         &self,
         id: &str,
         kubeconfig_path: &str,
-        context: Option<&str>,
+        context: &str,
+        expected: &ExpectedCluster,
         node: &str,
         now: Instant,
     ) -> Result<DrainStop, String> {
         let mut drains = self.lock();
         Self::prune(&mut drains, now);
-        let same_node = |d: &RunningDrain| d.node == node && d.context.as_deref() == context;
+        let same_node = |d: &RunningDrain| d.node == node && d.context == context;
         if drains
             .values()
             .any(|d| same_node(d) && d.ended_at.is_none())
@@ -185,7 +204,8 @@ impl DrainState {
             id.to_string(),
             RunningDrain {
                 kubeconfig_path: kubeconfig_path.to_string(),
-                context: context.map(str::to_string),
+                context: context.to_string(),
+                expected: expected.clone(),
                 node: node.to_string(),
                 stop: stop.clone(),
                 progress: None,
@@ -225,7 +245,7 @@ impl DrainState {
             .lock()
             .values()
             .filter(|d| d.ended_at.is_none())
-            .filter_map(|d| Some((d.context.clone()?, d.stop.clone())))
+            .map(|d| (d.context.clone(), d.stop.clone()))
             .collect();
         for (context, stop) in running {
             if !may_write(&context) {
@@ -254,6 +274,7 @@ impl DrainState {
                 id: id.clone(),
                 kubeconfig_path: d.kubeconfig_path.clone(),
                 context: d.context.clone(),
+                expected: d.expected.clone(),
                 node: d.node.clone(),
                 progress: d.progress.clone(),
             })
@@ -277,12 +298,10 @@ pub(crate) fn stop_locked_drains<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Whether `context` may be written now, for a drain about to write: not
-/// without a context, nor before the settings are loaded.
-fn may_write<R: Runtime>(app: &AppHandle<R>, context: Option<&str>) -> bool {
-    match (context, app.try_state::<ClusterAccessState>()) {
-        (Some(context), Some(access)) => access.write_allowed(context),
-        _ => false,
-    }
+/// before the settings are loaded.
+fn may_write<R: Runtime>(app: &AppHandle<R>, context: &str) -> bool {
+    app.try_state::<ClusterAccessState>()
+        .is_some_and(|access| access.write_allowed(context))
 }
 
 /// Runs its closure when dropped: at the end of a task, whether it returned
@@ -309,23 +328,27 @@ pub async fn start_drain<R: Runtime>(
     drain_id: String,
     name: String,
     pods: Vec<DrainTarget>,
-    context: Option<String>,
+    context: String,
+    expected: ExpectedCluster,
 ) -> Result<String, NodeWriteFailure> {
     let stop = app
         .state::<DrainState>()
         .begin(
             &drain_id,
             &kubeconfig_path,
-            context.as_deref(),
+            &context,
+            &expected,
             &name,
             Instant::now(),
         )
         .map_err(|message| NodeWriteFailure::Failed { message })?;
-    let client = match KubeClient::new(&kubeconfig_path, context.as_deref()).await {
+    // Every eviction goes through this client: to the server it is made for,
+    // whatever the kubeconfig says by then.
+    let client = match KubeClient::new_expecting(&kubeconfig_path, &context, &expected).await {
         Ok(client) => client,
         Err(e) => {
             app.state::<DrainState>().finish(&drain_id);
-            return Err(NodeWriteFailure::Failed { message: reason(e) });
+            return Err(NodeWriteFailure::no_client(e));
         }
     };
     let id = drain_id.clone();
@@ -341,7 +364,7 @@ pub async fn start_drain<R: Runtime>(
                 pods,
                 DrainTiming::default(),
                 &stop,
-                || may_write(&app, context.as_deref()),
+                || may_write(&app, &context),
                 |progress| {
                     drains.record(&id, progress, Instant::now());
                     // Ignore emit errors: the window may have been closed.
@@ -383,6 +406,7 @@ mod tests {
     use crate::commands::cluster_access::{
         make_cluster_read_only, tick_once, TestClock, UnlockFor, FILE_NAME,
     };
+    use crate::commands::test_cluster::expected_in;
     use crate::commands::ts_parity::{keys, ts_fields, ts_union};
 
     #[test]
@@ -429,7 +453,8 @@ mod tests {
             path.clone(),
             "aks-pool1-1".into(),
             false,
-            Some("prod-aks".into()),
+            "prod-aks".into(),
+            ExpectedCluster::default(),
         )
         .await
         .expect_err("no kubeconfig");
@@ -480,26 +505,34 @@ mod tests {
         }
     }
 
+    /// What the contexts of these drains mean.
+    fn there() -> ExpectedCluster {
+        ExpectedCluster {
+            cluster_server: Some("https://a:6443".to_string()),
+            ..ExpectedCluster::default()
+        }
+    }
+
     #[test]
     fn one_drain_per_node_and_cluster() {
         let drains = DrainState::default();
         let t = Instant::now();
         let stop = drains
-            .begin("d1", KC, Some("prod-aks"), "aks-pool1-1", t)
+            .begin("d1", KC, "prod-aks", &there(), "aks-pool1-1", t)
             .expect("first");
         assert_eq!(
             drains
-                .begin("d2", KC, Some("prod-aks"), "aks-pool1-1", t)
+                .begin("d2", KC, "prod-aks", &there(), "aks-pool1-1", t)
                 .err(),
             Some("aks-pool1-1 is being drained already.".to_string())
         );
         // The same name on another cluster is another node.
         assert!(drains
-            .begin("d3", KC, Some("dev-aks"), "aks-pool1-1", t)
+            .begin("d3", KC, "dev-aks", &there(), "aks-pool1-1", t)
             .is_ok());
         assert_eq!(
             drains
-                .begin("d1", KC, Some("prod-aks"), "aks-pool1-2", t)
+                .begin("d1", KC, "prod-aks", &there(), "aks-pool1-2", t)
                 .err(),
             Some("This drain was started already.".to_string())
         );
@@ -512,7 +545,7 @@ mod tests {
         assert!(!drains.stop("d1"), "an ended drain has nothing to stop");
         // An ended drain makes room for the next one, which replaces it.
         assert!(drains
-            .begin("d4", KC, Some("prod-aks"), "aks-pool1-1", t)
+            .begin("d4", KC, "prod-aks", &there(), "aks-pool1-1", t)
             .is_ok());
         let ids: Vec<String> = drains.list(t).into_iter().map(|d| d.id).collect();
         assert_eq!(ids, ["d3", "d4"]);
@@ -523,14 +556,15 @@ mod tests {
         let drains = DrainState::default();
         let t = Instant::now();
         drains
-            .begin("d1", KC, Some("prod-aks"), "aks-pool1-1", t)
+            .begin("d1", KC, "prod-aks", &there(), "aks-pool1-1", t)
             .expect("begin");
         assert_eq!(
             drains.list(t),
             [DrainInfo {
                 id: "d1".into(),
                 kubeconfig_path: KC.into(),
-                context: Some("prod-aks".into()),
+                context: "prod-aks".into(),
+                expected: there(),
                 node: "aks-pool1-1".into(),
                 progress: None,
             }]
@@ -549,7 +583,8 @@ mod tests {
             serde_json::to_value(DrainInfo {
                 id: "d1".into(),
                 kubeconfig_path: KC.into(),
-                context: None,
+                context: "c".into(),
+                expected: there(),
                 node: "n".into(),
                 progress: None,
             })
@@ -567,7 +602,14 @@ mod tests {
     fn a_task_that_panics_is_forgotten() {
         let drains = DrainState::default();
         drains
-            .begin("d1", KC, Some("prod-aks"), "aks-pool1-1", Instant::now())
+            .begin(
+                "d1",
+                KC,
+                "prod-aks",
+                &there(),
+                "aks-pool1-1",
+                Instant::now(),
+            )
             .expect("begin");
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _finish = OnDrop(|| drains.finish("d1"));
@@ -577,7 +619,14 @@ mod tests {
         assert!(drains.list(Instant::now()).is_empty());
         // The node can be drained again.
         assert!(drains
-            .begin("d2", KC, Some("prod-aks"), "aks-pool1-1", Instant::now())
+            .begin(
+                "d2",
+                KC,
+                "prod-aks",
+                &there(),
+                "aks-pool1-1",
+                Instant::now()
+            )
             .is_ok());
     }
 
@@ -598,7 +647,14 @@ mod tests {
         // A drain of the node runs: a second start is refused before any
         // kubeconfig is read, so the id is recorded first.
         app.state::<DrainState>()
-            .begin("d1", KC, Some("prod-aks"), "aks-pool1-1", Instant::now())
+            .begin(
+                "d1",
+                KC,
+                "prod-aks",
+                &there(),
+                "aks-pool1-1",
+                Instant::now(),
+            )
             .expect("begin");
         let refused = start_drain(
             app.handle().clone(),
@@ -606,7 +662,8 @@ mod tests {
             "d2".into(),
             "aks-pool1-1".into(),
             vec![],
-            Some("prod-aks".into()),
+            "prod-aks".into(),
+            ExpectedCluster::default(),
         )
         .await;
         assert_eq!(
@@ -623,7 +680,8 @@ mod tests {
             "d3".into(),
             "aks-pool1-2".into(),
             vec![],
-            Some("prod-aks".into()),
+            "prod-aks".into(),
+            ExpectedCluster::default(),
         )
         .await;
         assert_eq!(
@@ -657,7 +715,7 @@ mod tests {
 
     fn begin(app: &tauri::App<MockRuntime>, id: &str, context: &str) -> DrainStop {
         app.state::<DrainState>()
-            .begin(id, KC, Some(context), "aks-pool1-1", Instant::now())
+            .begin(id, KC, context, &there(), "aks-pool1-1", Instant::now())
             .expect("begin")
     }
 
@@ -817,7 +875,8 @@ mod tests {
             "d1".into(),
             "aks-pool1-1".into(),
             pods,
-            Some("minikube".into()),
+            "minikube".into(),
+            expected_in(&kubeconfig, "minikube"),
         )
         .await
         .expect("started");

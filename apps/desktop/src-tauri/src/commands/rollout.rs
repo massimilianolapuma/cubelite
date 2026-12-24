@@ -7,8 +7,10 @@
 use cubelite_core::rollout::{
     DeploymentHistory, RevisionComparison, RollbackError, RollbackOutcome,
 };
-use cubelite_core::{KubeClient, KubeconfigError};
+use cubelite_core::{ExpectedCluster, KubeClient, KubeconfigError};
 use serde::Serialize;
+
+use super::write_guard::Refusal;
 
 /// Why a rollback was not written, as the webview receives it: it matches
 /// `kind`, never the text. `changed`: build the review again.
@@ -19,6 +21,9 @@ pub enum RollbackFailure {
     Changed { message: String },
     /// Refused here or by the cluster.
     Failed { message: String },
+    /// The context means another cluster by now.
+    #[serde(untagged)]
+    Refused(Refusal),
 }
 
 impl From<RollbackError> for RollbackFailure {
@@ -81,6 +86,7 @@ pub async fn compare_revisions(
 /// Roll `namespace/name` back to `revision`, if its spec is still at
 /// `generation` (the review's); with `dry_run` the cluster only checks it.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // the names the webview sends
 pub async fn rollback_deployment(
     kubeconfig_path: String,
     namespace: String,
@@ -88,11 +94,15 @@ pub async fn rollback_deployment(
     revision: u64,
     generation: i64,
     dry_run: bool,
-    context: Option<String>,
+    context: String,
+    expected: ExpectedCluster,
 ) -> Result<RollbackOutcome, RollbackFailure> {
-    let client = client(&kubeconfig_path, context.as_deref())
+    let client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected)
         .await
-        .map_err(|message| RollbackFailure::Failed { message })?;
+        .map_err(|e| match Refusal::another_server(e) {
+            Ok(refusal) => RollbackFailure::Refused(refusal),
+            Err(e) => RollbackFailure::Failed { message: reason(e) },
+        })?;
     client
         .rollback_deployment(&namespace, &name, revision, generation, dry_run)
         .await

@@ -310,7 +310,7 @@ describe("the review", () => {
     app.activeCluster = "dev-aks";
     cleanup();
     expect(drains.current).toBeNull();
-    expect(drains.entry("aks-pool1-1", { kubeconfig: KC, cluster: "prod-aks" })?.id).not.toBeNull();
+    expect(drains.entry("aks-pool1-1", { kubeconfig: KC, cluster: "prod-aks", expected: null })?.id).not.toBeNull();
   });
 
   it("closing gives the focus back to Drain…, and forgets the review", async () => {
@@ -448,7 +448,7 @@ describe("the end", () => {
     await started();
     emit(running([["api-0", "gone"]], "drained"));
     await fireEvent.click(await within(drainDialog()).findByRole("button", { name: "Uncordon" }));
-    await vi.waitFor(() => expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", true, "prod-aks"));
+    await vi.waitFor(() => expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", true, "prod-aks", null));
     await vi.waitFor(() => expect(drains.current).toBeNull());
   });
 
@@ -608,7 +608,7 @@ describe("the review's fixes", () => {
   it("a drain found again after a reload shows its progress without a review", async () => {
     const { listDrains } = await import("#lib/tauri.ts");
     vi.mocked(listDrains).mockResolvedValue([
-      { id: "d9", kubeconfig_path: KC, context: "prod-aks", node: "aks-pool1-1", progress: running([["api-0", "evicting"]]) },
+      { id: "d9", kubeconfig_path: KC, context: "prod-aks", expected: { cluster_server: "https://prod:443", source: KC, cluster_source: KC, user_source: KC }, node: "aks-pool1-1", progress: running([["api-0", "evicting"]]) },
     ]);
     await drains.reattach();
     render(NodeDrawer, { props: { name: "aks-pool1-1", info: node, onClose: vi.fn() } });

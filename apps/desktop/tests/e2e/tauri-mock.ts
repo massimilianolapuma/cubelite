@@ -1248,10 +1248,35 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     "start_exec",
     "exec_send",
   ];
+  // Reads of a Secret's value: allowed on a read-only cluster, bound to the server as the writes are (#808).
+  const SECRET_READS = ["reveal_secret_value", "copy_secret_value", "export_secret_env"];
+  // What a context means now, which __repointed changes under the app as an edited file does.
+  const meaning = (c) => {
+    const other = window.__repointed?.[c.name];
+    if (!other) return c;
+    const source = other.source ?? c.source;
+    return { ...c, cluster_server: other.server, source, cluster_source: source, user_source: other.user_source ?? source };
+  };
+  const checkServer = (context, expected) => {
+    if (typeof expected?.cluster_server !== "string") {
+      throw { kind: "no_server", message: "The server this is meant for was not named. Nothing was done." };
+    }
+    const found = [...fixtures.contexts, fixtures.extraContext].find((c) => c.name === context);
+    const now = found && meaning(found);
+    const moved = !now
+      ? "is no longer in the kubeconfig"
+      : now.cluster_server !== expected.cluster_server
+        ? "now means another server in the kubeconfig"
+        : ["source", "cluster_source", "user_source"].some((k) => (now[k] ?? null) !== (expected[k] ?? null))
+          ? "now comes from other kubeconfig files"
+          : null;
+    if (moved) throw { kind: "another_server", message: context + " " + moved + ". Nothing was done." };
+  };
   // A log pop-out may call its own few commands, as in the backend's guard.
   const popout = new URLSearchParams(window.location.search).has("logWindow");
   const POPOUT_COMMANDS = ${JSON.stringify(POPOUT_COMMANDS)};
   const guard = (cmd, args) => {
+    if (SECRET_READS.includes(cmd)) return checkServer(args.context, args.expected);
     if (!WRITES.includes(cmd)) return;
     let context = args.context;
     if (cmd === "exec_send") {
@@ -1265,6 +1290,8 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
     if (!writeAllowed(context)) {
       throw { kind: "read_only", context, message: context + " is read-only. Make it writable from the cluster menu." };
     }
+    // The shell of exec_send was checked when it started.
+    if (cmd !== "exec_send") checkServer(context, args.expected);
   };
 
   // The lists a context's user may not read (fixtures.rbac, #764).
@@ -1455,12 +1482,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
           customSpec && customSpec.includes(fixtures.extraKubeconfig.path)
             ? [...fixtures.contexts, fixtures.extraContext]
             : fixtures.contexts
-        ).map((c) => {
-          const other = window.__repointed?.[c.name];
-          if (!other) return c;
-          const source = other.source ?? c.source;
-          return { ...c, cluster_server: other.server, source, cluster_source: source, user_source: other.user_source ?? source };
-        });
+        ).map(meaning);
       case "get_current_context": return "prod-aks";
       case "set_context": {
         fixtures.contexts = fixtures.contexts.map((c) => ({ ...c, is_active: c.name === args.contextName }));

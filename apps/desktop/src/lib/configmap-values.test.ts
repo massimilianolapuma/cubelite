@@ -6,7 +6,7 @@ import { ValueCopy } from "#lib/value-copy.svelte.ts";
 import { ValueReveal } from "#lib/value-reveal.svelte.ts";
 import type { ConfigMapCommandError, ConfigMapInfo, RevealedSecretValue } from "#lib/tauri.ts";
 
-const PROD: ClusterRef = { kubeconfig: "/home/u/.kube/config", cluster: "prod" };
+const PROD: ClusterRef = { kubeconfig: "/home/u/.kube/config", cluster: "prod", expected: null };
 
 // Values are read and copied on the active cluster (#690).
 beforeEach(() => {

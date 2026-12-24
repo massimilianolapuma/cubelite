@@ -213,6 +213,19 @@ fn answer(path: &str, uid: Option<String>) -> (u16, serde_json::Value) {
     }
 }
 
+/// What the context list, and so the webview, says `context` means in the
+/// kubeconfig file at `path`.
+pub(crate) fn expected_in(path: &std::path::Path, context: &str) -> cubelite_core::ExpectedCluster {
+    let list = cubelite_core::KubeConfig::load_from_paths(&[path.to_path_buf()]).expect("load");
+    let info = list.get_context(context).expect("context");
+    cubelite_core::ExpectedCluster {
+        cluster_server: info.cluster_server,
+        source: info.source,
+        cluster_source: info.cluster_source,
+        user_source: info.user_source,
+    }
+}
+
 /// A kubeconfig file whose context `context` can be made to mean another
 /// cluster by writing the file again.
 pub(crate) struct KubeconfigFile {

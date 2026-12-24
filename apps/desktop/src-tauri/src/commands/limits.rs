@@ -3,7 +3,11 @@
 //! cluster call, apply (or dry-run) a checked change, and remove the
 //! override mark alone.
 
-use cubelite_core::{Evaluation, KubeClient, KubeconfigError, Proposal, ResourceFacts, SeenState};
+use cubelite_core::{
+    Evaluation, ExpectedCluster, KubeClient, KubeconfigError, Proposal, ResourceFacts, SeenState,
+};
+
+use super::write_guard::WriteError;
 
 /// The sentence to show: a client error's reason alone, without the
 /// error-kind prefix (as `apply_resource_yaml` does).
@@ -14,10 +18,15 @@ fn reason(e: KubeconfigError) -> String {
     }
 }
 
-async fn client(kubeconfig_path: &str, context: Option<&str>) -> Result<KubeClient, String> {
-    KubeClient::new(kubeconfig_path, context)
+/// A client for a change of the cluster `expected` says.
+async fn write_client(
+    kubeconfig_path: &str,
+    context: &str,
+    expected: &ExpectedCluster,
+) -> Result<KubeClient, WriteError> {
+    KubeClient::new_expecting(kubeconfig_path, context, expected)
         .await
-        .map_err(reason)
+        .map_err(|e| WriteError::of(e, reason))
 }
 
 /// Read what a change of `namespace/name`'s requests and limits is checked against.
@@ -28,8 +37,9 @@ pub async fn resource_facts(
     name: String,
     context: Option<String>,
 ) -> Result<ResourceFacts, String> {
-    client(&kubeconfig_path, context.as_deref())
-        .await?
+    KubeClient::new(&kubeconfig_path, context.as_deref())
+        .await
+        .map_err(reason)?
         .resource_facts(&namespace, &name)
         .await
         .map_err(reason)
@@ -44,6 +54,7 @@ pub fn evaluate_resources(facts: ResourceFacts, proposal: Proposal) -> Evaluatio
 /// Apply a proposal, or dry-run it: the core reads the facts again and runs
 /// the same check before it writes.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // the names the webview sends
 pub async fn apply_resources(
     kubeconfig_path: String,
     namespace: String,
@@ -51,13 +62,14 @@ pub async fn apply_resources(
     proposal: Proposal,
     seen: SeenState,
     dry_run: bool,
-    context: Option<String>,
-) -> Result<Evaluation, String> {
-    client(&kubeconfig_path, context.as_deref())
+    context: String,
+    expected: ExpectedCluster,
+) -> Result<Evaluation, WriteError> {
+    write_client(&kubeconfig_path, &context, &expected)
         .await?
         .apply_resources(&namespace, &name, &proposal, &seen, dry_run)
         .await
-        .map_err(reason)
+        .map_err(|e| WriteError::of(e, reason))
 }
 
 /// Remove the override mark and nothing else ("Keep these values").
@@ -66,13 +78,14 @@ pub async fn clear_resources_override(
     kubeconfig_path: String,
     namespace: String,
     name: String,
-    context: Option<String>,
-) -> Result<(), String> {
-    client(&kubeconfig_path, context.as_deref())
+    context: String,
+    expected: ExpectedCluster,
+) -> Result<(), WriteError> {
+    write_client(&kubeconfig_path, &context, &expected)
         .await?
         .clear_resources_override(&namespace, &name)
         .await
-        .map_err(reason)
+        .map_err(|e| WriteError::of(e, reason))
 }
 
 #[cfg(test)]

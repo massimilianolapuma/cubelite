@@ -100,7 +100,7 @@ describe("NodeDrawer footer", () => {
     expect(cordon).toHaveAttribute("aria-disabled", "true");
     await fireEvent.click(cordon);
     expect(setNodeSchedulable).toHaveBeenCalledTimes(1);
-    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", false, "prod-aks");
+    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", false, "prod-aks", null);
     request.resolve();
     await vi.waitFor(() => expect(cordon).not.toHaveAttribute("aria-busy"));
   });
@@ -108,7 +108,7 @@ describe("NodeDrawer footer", () => {
   it("Uncordon writes schedulable", async () => {
     render(NodeDrawer, { props: { name: "aks-pool1-1", info: node(true), onClose: vi.fn() } });
     await fireEvent.click(within(footer()).getByRole("button", { name: "Uncordon" }));
-    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", true, "prod-aks");
+    expect(setNodeSchedulable).toHaveBeenCalledWith(KC, "aks-pool1-1", true, "prod-aks", null);
   });
 });
 
@@ -134,8 +134,8 @@ describe("Nodes view: cordon then uncordon from the panel", () => {
     await vi.waitFor(() => expect(within(footer()).getByRole("button", { name: "Cordon" })).toBeInTheDocument());
     expect(toasts.items.at(-1)?.message).toBe("aks-pool1-1 uncordoned: it takes new pods again.");
     expect(within(panel()).queryByText("Ready · cordoned")).toBeNull();
-    expect(setNodeSchedulable).toHaveBeenNthCalledWith(1, KC, "aks-pool1-1", false, "prod-aks");
-    expect(setNodeSchedulable).toHaveBeenNthCalledWith(2, KC, "aks-pool1-1", true, "prod-aks");
+    expect(setNodeSchedulable).toHaveBeenNthCalledWith(1, KC, "aks-pool1-1", false, "prod-aks", null);
+    expect(setNodeSchedulable).toHaveBeenNthCalledWith(2, KC, "aks-pool1-1", true, "prod-aks", null);
   });
 
   it("stays pending across a close and a reopen of the panel, until the list shows the node cordoned", async () => {

@@ -7,7 +7,7 @@ import { lists, type ListsSession } from "./lists.svelte";
 import { namespaceMemory } from "./namespace-memory.svelte";
 import { GENERIC_VIEWS, isCustomView, type CustomView } from "#lib/resource-kinds.ts";
 import { fits, normalize, selectionKey, single, type NamespaceSelection } from "#lib/namespace-scope.ts";
-import type { DeploymentInfo, KubeconfigOrigin, KubeconfigSource, PodInfo } from "#lib/tauri.ts";
+import type { ContextInfo, DeploymentInfo, ExpectedCluster, KubeconfigOrigin, KubeconfigSource, PodInfo } from "#lib/tauri.ts";
 
 export const VIEWS = [
   "dashboard",
@@ -133,6 +133,20 @@ class AppState {
     if (names.length === 0) return;
     const more = names.map((name) => [name, (this.repointsOf(name) ?? 0) + 1]);
     this.#repoints = { ...this.#repoints, ...Object.fromEntries(more) };
+  }
+  #expected: ReadonlyMap<string, ExpectedCluster> = new Map();
+  /** The contexts the app shows from now on, and what each means. */
+  contextsRead(contexts: readonly ContextInfo[]): void {
+    this.#expected = new Map(
+      contexts.map(({ name, cluster_server, source, cluster_source, user_source }) => [
+        name,
+        { cluster_server, source: source ?? null, cluster_source: cluster_source ?? null, user_source: user_source ?? null },
+      ]),
+    );
+  }
+  /** What the context `name` means as the app shows it; null when it is not in the kubeconfig. */
+  expectedOf(name: string): ExpectedCluster | null {
+    return this.#expected.get(name) ?? null;
   }
   view = $state<View>("dashboard");
   #namespaces = $state.raw<NamespaceSelection>(null);

@@ -116,6 +116,9 @@ its own.
 | `scale_deployment` | yes |
 | `apply_resources` (dry run included) | yes |
 | `clear_resources_override` | yes |
+| `rollback_deployment` (dry run included) | yes |
+| `set_node_schedulable` | yes |
+| `start_drain` | yes; one that runs stops (§4.4) |
 | `start_exec` | yes |
 | `exec_send` | yes (by the context of its session, §4.4) |
 | `stop_exec` | no: closing a shell is always allowed |
@@ -187,6 +190,18 @@ It also tells every window when an unlock ends, and the interface follows:
   `current-context`) is refused. The frontend always sends one.
 - Every registered command is in one table that says read or write. A command missing from the
   table fails a test.
+- **The server** (#808). A context name is not a cluster: the kubeconfig can be edited between the
+  moment the user acts and the moment the change is sent. So every command that writes, and every
+  read of a Secret's value, carries in `expected` what the context meant when the user acted: its
+  server and the files that supply the context, its cluster and its user. The guard refuses a
+  command that names no server (`kind = "no_server"`). The client of the command is made for that
+  cluster or not at all (`KubeClient::new_expecting`): the comparison and the connection use the
+  same read of the files, so nothing can change in between. A refusal has
+  `kind = "another_server"` and says "aks-prod-01-emm now means another server in the kubeconfig.
+  Nothing was done." The frontend then reads the kubeconfig again, which leaves the old server and
+  loads the lists. A drain evicts through the client it started with, and a shell types into the
+  connection it opened. A test runs every such command of the table against another server: one
+  that is added and forgets the check fails it.
 - The refusal names the cause: `kind = "read_only"`, the context, and the message
   "aks-prod-01-emm is read-only. Make it writable from the cluster menu." The frontend recognises
   `kind`, not the text. Commands return `Result<_, String>` today, so `lib/errors.ts`
@@ -442,7 +457,9 @@ it (§4.4).
 - **Tauri**:
   - each blocked command of §4.1 refused on a read-only context with `kind = "read_only"`, and
     allowed when writable; port-forward and reads allowed on a read-only context;
-  - a write with no context refused;
+  - a write with no context refused, and one that does not name its server;
+  - every command bound to a server, run while its context means another one, refused with
+    `kind = "another_server"` and with no request sent there (#808);
   - **every command registered in `generate_handler!` is in the read/write table** (fails when a
     new command is added without being classified);
   - timed unlock: allowed before the end, refused after (clock injected), event emitted;

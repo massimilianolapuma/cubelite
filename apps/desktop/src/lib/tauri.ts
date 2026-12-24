@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { isAnotherServer } from "#lib/errors.ts";
 import type { NamespaceSelection } from "#lib/namespace-scope.ts";
 
 // --- Types matching Rust structs ---
@@ -432,6 +433,8 @@ export type SecretErrorKind =
   | "not_a_value"
   | "binary"
   | "too_large"
+  /** The context means another cluster than the one on screen by now. */
+  | "another_server"
   | "other";
 
 /** A Secret command's error, as the backend answers it. */
@@ -455,6 +458,34 @@ export type EnvExport = {
 // --- Invoke wrappers ---
 
 /** Resolve the kubeconfig list; a non-empty `customPaths` replaces KUBECONFIG. Rejects with a `KubeconfigLoadError`. */
+/**
+ * What a context means (#808): its server and the files it came from. Sent with
+ * every change of a cluster and every read of a Secret's value: the backend
+ * refuses when the kubeconfig says otherwise by then, or when it is missing.
+ */
+export type ExpectedCluster = Pick<ContextInfo, "cluster_server" | "source" | "cluster_source" | "user_source">;
+
+/** Told when the backend refused a command because its context means another cluster now. */
+let onAnotherServer: ((context: string, expected: ExpectedCluster | null) => void) | null = null;
+
+/** Who hears of those refusals: the kubeconfig the app holds is out of date. */
+export function setAnotherServerHandler(handler: typeof onAnotherServer): void {
+  onAnotherServer = handler;
+}
+
+/** `invoke` for a command bound to the server `args.expected` says. */
+async function invokeOn<T>(
+  command: string,
+  args: Record<string, unknown> & { context: string; expected: ExpectedCluster | null },
+): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (e) {
+    if (isAnotherServer(e)) onAnotherServer?.(args.context, args.expected);
+    throw e;
+  }
+}
+
 export function kubeconfigSources(customPaths: string[] = []): Promise<KubeconfigSources> {
   return invoke<KubeconfigSources>("kubeconfig_sources", { customPaths });
 }
@@ -582,14 +613,16 @@ export function revealSecretValue(
   namespace: string,
   name: string,
   key: string,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<RevealedSecretValue> {
-  return invoke<RevealedSecretValue>("reveal_secret_value", {
+  return invokeOn<RevealedSecretValue>("reveal_secret_value", {
     kubeconfigPath,
     namespace,
     name,
     key,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -606,15 +639,17 @@ export function copySecretValue(
   name: string,
   key: string,
   clearAfterSecs: number,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<CopyFormat> {
-  return invoke<CopyFormat>("copy_secret_value", {
+  return invokeOn<CopyFormat>("copy_secret_value", {
     kubeconfigPath,
     namespace,
     name,
     key,
     clearAfterSecs: clearAfterSecs > 0 ? clearAfterSecs : null,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -670,13 +705,15 @@ export function exportSecretEnv(
   kubeconfigPath: string,
   namespace: string,
   name: string,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<EnvExport> {
-  return invoke<EnvExport>("export_secret_env", {
+  return invokeOn<EnvExport>("export_secret_env", {
     kubeconfigPath,
     namespace,
     name,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -984,15 +1021,17 @@ export function startExec(
   sessionId: string,
   namespace: string,
   pod: string,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<void> {
-  return invoke<void>("start_exec", {
+  return invokeOn<void>("start_exec", {
     kubeconfigPath,
     sessionId,
     namespace,
     pod,
     container: null,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -1016,15 +1055,17 @@ export function applyResourceYaml(
   namespace: string,
   name: string,
   yaml: string,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<void> {
-  return invoke<void>("apply_resource_yaml", {
+  return invokeOn<void>("apply_resource_yaml", {
     kubeconfigPath,
     resourceType,
     namespace,
     name,
     yaml,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -1068,16 +1109,18 @@ export function applyResources(
   proposal: ResourceProposal,
   seen: SeenState,
   dryRun: boolean,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<ResourceEvaluation> {
-  return invoke<ResourceEvaluation>("apply_resources", {
+  return invokeOn<ResourceEvaluation>("apply_resources", {
     kubeconfigPath,
     namespace,
     name,
     proposal,
     seen,
     dryRun,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -1086,13 +1129,15 @@ export function clearResourcesOverride(
   kubeconfigPath: string,
   namespace: string,
   name: string,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<void> {
-  return invoke<void>("clear_resources_override", {
+  return invokeOn<void>("clear_resources_override", {
     kubeconfigPath,
     namespace,
     name,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -1245,16 +1290,18 @@ export function rollbackDeployment(
   revision: number,
   generation: number,
   dryRun: boolean,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<RollbackOutcome> {
-  return invoke<RollbackOutcome>("rollback_deployment", {
+  return invokeOn<RollbackOutcome>("rollback_deployment", {
     kubeconfigPath,
     namespace,
     name,
     revision,
     generation,
     dryRun,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -1278,13 +1325,15 @@ export function setNodeSchedulable(
   kubeconfigPath: string,
   name: string,
   schedulable: boolean,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<void> {
-  return invoke("set_node_schedulable", {
+  return invokeOn("set_node_schedulable", {
     kubeconfigPath,
     name,
     schedulable,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -1389,16 +1438,19 @@ export function startDrain(
   drainId: string,
   name: string,
   pods: DrainTarget[],
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<string> {
-  return invoke("start_drain", { kubeconfigPath, drainId, name, pods, context: context ?? null });
+  return invokeOn("start_drain", { kubeconfigPath, drainId, name, pods, context, expected });
 }
 
 /** A drain the backend runs, or ended within a minute; `progress` is its last, null before the first. */
 export type DrainInfo = {
   id: string;
   kubeconfig_path: string;
-  context: string | null;
+  context: string;
+  /** What its context meant when it started: its evictions, and what is done about it later, go there. */
+  expected: ExpectedCluster;
   node: string;
   progress: DrainProgress | null;
 };
@@ -1587,13 +1639,15 @@ export function deletePod(
   kubeconfigPath: string,
   namespace: string,
   name: string,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<void> {
-  return invoke("delete_pod", {
+  return invokeOn("delete_pod", {
     kubeconfigPath,
     namespace,
     name,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -1601,13 +1655,15 @@ export function restartDeployment(
   kubeconfigPath: string,
   namespace: string,
   name: string,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<void> {
-  return invoke("restart_deployment", {
+  return invokeOn("restart_deployment", {
     kubeconfigPath,
     namespace,
     name,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 
@@ -1616,14 +1672,16 @@ export function scaleDeployment(
   namespace: string,
   name: string,
   replicas: number,
-  context?: string,
+  context: string,
+  expected: ExpectedCluster | null,
 ): Promise<void> {
-  return invoke("scale_deployment", {
+  return invokeOn("scale_deployment", {
     kubeconfigPath,
     namespace,
     name,
     replicas,
-    context: context ?? null,
+    context,
+    expected,
   });
 }
 

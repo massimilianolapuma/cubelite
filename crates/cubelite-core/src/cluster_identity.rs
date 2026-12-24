@@ -173,6 +173,14 @@ fn normalized(url: &str) -> String {
     url.as_str().trim_end_matches('/').to_string()
 }
 
+/// Whether two server URLs are one server, however each is spelled
+/// ([`normalized`]). Another port is another server.
+pub fn same_server(a: &str, b: &str) -> bool {
+    let (one, other) = (normalized(a), normalized(b));
+    // Not read as URLs: only the same text is the same server.
+    a == b || (!one.is_empty() && one == other)
+}
+
 /// Whether `server` is on this computer, as minikube, kind and k3d clusters
 /// are. k3d writes `0.0.0.0`, which connects to loopback.
 fn is_local(server: &str) -> bool {
@@ -468,6 +476,28 @@ mod tests {
         let json = serde_json::to_string(&with(a.clone(), "one")).expect("json");
         let read: ClusterIdentity = serde_json::from_str(&json).expect("identity");
         assert_eq!(read, with(a, "one"));
+    }
+
+    #[test]
+    fn one_server_in_two_spellings_is_the_same_and_another_port_is_not() {
+        for same in [
+            "https://api.example/",
+            "https://api.example:443",
+            "https://API.Example",
+        ] {
+            assert!(same_server(REMOTE, same), "{same}");
+        }
+        for other in [
+            "https://api.example:6443",
+            "http://api.example",
+            "https://api2.example",
+            "",
+            "not a url",
+        ] {
+            assert!(!same_server(REMOTE, other), "{other}");
+        }
+        assert!(!same_server("https://127.0.0.1:1", "https://127.0.0.1:2"));
+        assert!(!same_server("not a url", "nor this"));
     }
 
     fn exec(args: &str, env: &str) -> String {

@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 
 use cubelite_core::client::merged_kubeconfig;
-use cubelite_core::KubeConfig;
+use cubelite_core::{ExpectedCluster, KubeClient, KubeConfig, KubeconfigError};
 use kube::config::{Config, KubeConfigOptions};
 use proptest::prelude::*;
 use proptest::sample::subsequence;
@@ -228,8 +228,25 @@ proptest! {
         };
         for (info, w) in cfg.list_contexts().into_iter().zip(&want) {
             let client = client_view(&runtime(), &paths, Some(&w.name));
-            prop_assert_eq!(info.cluster_source, from(client.server));
-            prop_assert_eq!(info.user_source, from(client.token));
+            prop_assert_eq!(&info.cluster_source, &from(client.server));
+            prop_assert_eq!(&info.user_source, &from(client.token));
+
+            // A client made for what the list says is never refused as one
+            // for another server (#808): both read a layout alike.
+            let expected = ExpectedCluster {
+                cluster_server: info.cluster_server,
+                source: info.source,
+                cluster_source: info.cluster_source,
+                user_source: info.user_source,
+            };
+            let spec = std::env::join_paths(&paths).expect("spec");
+            let made = runtime().block_on(KubeClient::new_expecting(
+                &spec.to_string_lossy(),
+                &w.name,
+                &expected,
+            ));
+            let refused = matches!(made, Err(KubeconfigError::AnotherServer { .. }));
+            prop_assert!(!refused);
         }
 
         // Client.

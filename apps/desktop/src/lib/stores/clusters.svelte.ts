@@ -12,6 +12,7 @@ import {
   unwatchKubeconfig,
   watchKubeconfig,
   type ContextInfo,
+  type ExpectedCluster,
   type KubeconfigLoadError,
   type KubeconfigLoadErrorKind,
   type KubeconfigSources,
@@ -95,7 +96,15 @@ interface SwitchOrigin {
 }
 
 class ClustersStore {
-  contexts = $state<ContextInfo[]>([]);
+  #contexts = $state<ContextInfo[]>([]);
+  get contexts(): ContextInfo[] {
+    return this.#contexts;
+  }
+  /** What each context means changes in the same step: it goes with every action from now on. */
+  set contexts(contexts: ContextInfo[]) {
+    this.#contexts = contexts;
+    app.contextsRead(contexts);
+  }
   /** The kubeconfig has been read once, whether it worked or not. */
   loaded = $state(false);
   error = $state<string | null>(null);
@@ -283,8 +292,12 @@ class ClustersStore {
    * The path and the contexts it holds are taken over together: with the new
    * path alone, an action would go to whatever server it gives the active
    * context, under the old one's rows. Reads that overlap keep the newest.
+   *
+   * `refused`: the context an action was just refused on, because the file
+   * already said another cluster. What was open for that action goes with the
+   * old data, so the message says that nothing was done.
    */
-  async reloadKubeconfig(reason: "startup" | "preferences" | "file-change"): Promise<boolean> {
+  async reloadKubeconfig(reason: "startup" | "preferences" | "file-change", refused?: string): Promise<boolean> {
     const customPaths = settings.kubeconfigPaths.value;
     const seq = ++this.#reloadSeq;
     let read: { found: KubeconfigSources; contexts: ContextInfo[] };
@@ -325,13 +338,14 @@ class ClustersStore {
     await clusterSettings.load(this.contexts.map((c) => c.name));
     // A file change keeps the list, so its watch stays as it is.
     if (reason !== "file-change") await this.#restartKubeconfigWatch();
+    const undone = refused === undefined ? "" : "Your last action was not done.";
     if (reopening !== null && "why" in reopening) {
-      toasts.push(reopening.why, "warn");
+      toasts.push(undone ? `${undone} ${reopening.why}` : reopening.why, "warn");
     } else if (reopening?.told) {
-      toasts.push(
-        `${reopening.name} changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped`,
-        "warn",
-      );
+      const what = `${reopening.name} changed in the kubeconfig: its data was loaded again, its port forwards and logs were stopped`;
+      toasts.push(undone ? `${undone} ${what}` : what, "warn");
+    } else if (refused !== undefined && this.#contextOf(refused) === null) {
+      toasts.push(`${undone} ${refused} is no longer in the kubeconfig`, "warn");
     } else if (reason === "file-change") {
       toasts.push("Kubeconfig updated", "ok");
     }
@@ -362,6 +376,24 @@ class ClustersStore {
       await this.retry();
     }
     return true;
+  }
+
+  #catchingUp = false;
+  /**
+   * The backend refused an action on `context`, taken when it meant
+   * `expected`: the kubeconfig says another cluster, and the watch has not told
+   * yet. Read it now, unless a reload has taken it over since.
+   */
+  async refusedOn(context: string, expected: ExpectedCluster | null): Promise<void> {
+    const now = this.#contextOf(context);
+    if (this.#catchingUp || now === null || expected === null) return;
+    if (!sameContext({ name: context, ...expected }, now)) return;
+    this.#catchingUp = true;
+    try {
+      await this.reloadKubeconfig("file-change", context);
+    } finally {
+      this.#catchingUp = false;
+    }
   }
 
   /**

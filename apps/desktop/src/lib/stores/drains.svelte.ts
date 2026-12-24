@@ -19,7 +19,7 @@ import { errorMessage } from "#lib/errors.ts";
 import { canStartDrain, drainLine, drainToast, evictTargets } from "#lib/node-maintenance.ts";
 import { drainPlan, listDrains, startDrain, stopDrain, type DrainPlan, type DrainProgress } from "#lib/tauri.ts";
 import { app } from "./app.svelte";
-import { activeClusterRef, elsewhere, onScreen, refKey, type ClusterRef } from "./cluster-ref";
+import { activeClusterRef, clusterRef, elsewhere, isRepointed, onScreen, refKey, type ClusterRef } from "./cluster-ref";
 import { clusterSettings } from "./cluster-settings.svelte";
 import { nodeMaintenance } from "./nodeMaintenance.svelte";
 import { resources } from "./resources.svelte";
@@ -148,7 +148,9 @@ class DrainsStore {
     // A drain still running is not reviewed again.
     if (e.id !== null && e.progress?.end == null) return;
     this.#forget(k);
-    this.entries[k] = fresh(e.on, e.node);
+    // Its plan is read now, so its cluster is what the context means now; one
+    // that is another server since stays with the old, and is refused.
+    this.entries[k] = fresh(isRepointed(e.on) ? e.on : clusterRef(e.on.cluster), e.node);
     this.shown = k;
     void this.#load(k);
   }
@@ -199,7 +201,7 @@ class DrainsStore {
     e.startedAt = Date.now();
     try {
       await this.#listen(k, id);
-      await startDrain(e.on.kubeconfig, id, e.node, evictTargets(plan), e.on.cluster);
+      await startDrain(e.on.kubeconfig, id, e.node, evictTargets(plan), e.on.cluster, e.on.expected);
       // A Stop pressed while the start was on its way: sent now that the backend knows the id.
       const now = this.entries[k];
       if (now?.id === id && now.stopping) await stopDrain(id);
@@ -251,9 +253,7 @@ class DrainsStore {
     }
     const attached: { k: string; id: string }[] = [];
     for (const d of found) {
-      // A drain with no context cannot be keyed to a cluster.
-      if (d.context === null) continue;
-      const on: ClusterRef = { kubeconfig: d.kubeconfig_path, cluster: d.context };
+      const on: ClusterRef = { kubeconfig: d.kubeconfig_path, cluster: d.context, expected: d.expected };
       const k = key(on, d.node);
       if (this.entries[k]?.id) continue;
       this.entries[k] = { ...fresh(on, d.node), id: d.id, progress: d.progress };

@@ -162,7 +162,7 @@ describe("PodTable", () => {
     // A delete in flight is keyed by its cluster (#685): this one runs on the active cluster.
     app.kubeconfigPath = "/home/u/.kube/config";
     app.activeCluster = "prod";
-    mutations.pendingPodDeletes = { [refKey({ kubeconfig: "/home/u/.kube/config", cluster: "prod" }, "default", "api-0")]: true };
+    mutations.pendingPodDeletes = { [refKey({ kubeconfig: "/home/u/.kube/config", cluster: "prod", expected: null }, "default", "api-0")]: true };
     try {
       render(PodTable, { props: { pods: [pod()] } });
       expect(screen.getByText("Terminating…")).toBeInTheDocument();

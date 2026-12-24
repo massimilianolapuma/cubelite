@@ -9,8 +9,8 @@ use cubelite_core::{
         JobInfo, NamespaceInfo, NodeInfo, PodInfo, PvcInfo, SecretInfo, ServiceInfo,
         StatefulSetInfo, WorkloadRef,
     },
-    NamespaceScope, ResourceKindInfo, ResourceRef, ResourceType, ResourceWatcher, ScopedList,
-    ScopedTable, WatchEvent,
+    ExpectedCluster, KubeconfigError, NamespaceScope, ResourceKindInfo, ResourceRef, ResourceType,
+    ResourceWatcher, ScopedList, ScopedTable, WatchEvent,
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,16 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use super::write_guard::ExecContexts;
+use super::write_guard::{ExecContexts, WriteError};
+
+/// The sentence to show: a client error's reason alone, without the error-kind
+/// prefix.
+fn reason(e: KubeconfigError) -> String {
+    match e {
+        KubeconfigError::ClientError { reason } => reason,
+        other => other.to_string(),
+    }
+}
 
 /// Monotonically increasing counter for generating unique watch IDs.
 static WATCH_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -152,18 +161,17 @@ struct ExecEntry {
 /// each) and `exec-end:{session_id}` fires once when the shell ends.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub async fn start_exec(
-    app: AppHandle,
+pub async fn start_exec<R: Runtime>(
+    app: AppHandle<R>,
     kubeconfig_path: String,
     session_id: String,
     namespace: String,
     pod: String,
     container: Option<String>,
-    context: Option<String>,
-) -> Result<(), String> {
-    let kube_client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
+    context: String,
+    expected: ExpectedCluster,
+) -> Result<(), WriteError> {
+    let kube_client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected).await?;
     let session = cubelite_core::exec::start_exec(
         kube_client.client(),
         &namespace,
@@ -172,10 +180,7 @@ pub async fn start_exec(
         vec!["/bin/sh".to_string()],
     )
     .await
-    .map_err(|e| match e {
-        cubelite_core::KubeconfigError::ClientError { reason } => reason,
-        other => other.to_string(),
-    })?;
+    .map_err(|e| WriteError::of(e, reason))?;
 
     let cubelite_core::exec::ExecSession {
         input,
@@ -205,13 +210,10 @@ pub async fn start_exec(
     });
 
     // The write guard checks `exec_send` against this context (#662). The
-    // guard refused a start with no context, so there is always one. Put in
-    // before the session, under the same lock: no input can reach a session
-    // the guard has no context for.
-    if let Some(context) = context {
-        app.state::<ExecContexts>()
-            .insert(session_id.clone(), context);
-    }
+    // context goes in before the session, under the same lock: no input can
+    // reach a session the guard has no context for.
+    app.state::<ExecContexts>()
+        .insert(session_id.clone(), context);
     sessions.insert(
         session_id,
         ExecEntry {
@@ -853,23 +855,19 @@ pub async fn apply_resource_yaml(
     namespace: String,
     name: String,
     yaml: String,
-    context: Option<String>,
-) -> Result<(), String> {
+    context: String,
+    expected: ExpectedCluster,
+) -> Result<(), WriteError> {
     let rt: ResourceType = serde_json::from_value(serde_json::Value::String(resource_type))
-        .map_err(|e| format!("invalid resource_type: {e}"))?;
+        .map_err(|e| WriteError::Text(format!("invalid resource_type: {e}")))?;
 
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
+    let client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected).await?;
 
     client
         .apply_resource_yaml(rt, &namespace, &name, &yaml)
         .await
         // The editor shows the reason as is, without the error-kind prefix.
-        .map_err(|e| match e {
-            cubelite_core::KubeconfigError::ClientError { reason } => reason,
-            other => other.to_string(),
-        })
+        .map_err(|e| WriteError::of(e, reason))
 }
 
 /// Delete a pod (the owning controller will recreate it).
@@ -878,16 +876,15 @@ pub async fn delete_pod(
     kubeconfig_path: String,
     namespace: String,
     name: String,
-    context: Option<String>,
-) -> Result<(), String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
+    context: String,
+    expected: ExpectedCluster,
+) -> Result<(), WriteError> {
+    let client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected).await?;
 
     client
         .delete_pod(&namespace, &name)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(WriteError::from)
 }
 
 /// Trigger a rolling restart of a deployment (kubectl rollout restart).
@@ -896,16 +893,15 @@ pub async fn restart_deployment(
     kubeconfig_path: String,
     namespace: String,
     name: String,
-    context: Option<String>,
-) -> Result<(), String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
+    context: String,
+    expected: ExpectedCluster,
+) -> Result<(), WriteError> {
+    let client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected).await?;
 
     client
         .restart_deployment(&namespace, &name)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(WriteError::from)
 }
 
 /// Scale a deployment to the given number of replicas.
@@ -915,16 +911,15 @@ pub async fn scale_deployment(
     namespace: String,
     name: String,
     replicas: i32,
-    context: Option<String>,
-) -> Result<(), String> {
-    let client = KubeClient::new(&kubeconfig_path, context.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
+    context: String,
+    expected: ExpectedCluster,
+) -> Result<(), WriteError> {
+    let client = KubeClient::new_expecting(&kubeconfig_path, &context, &expected).await?;
 
     client
         .scale_deployment(&namespace, &name, replicas)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(WriteError::from)
 }
 
 /// Start an aggregated log stream over the given pods (capped at 20).

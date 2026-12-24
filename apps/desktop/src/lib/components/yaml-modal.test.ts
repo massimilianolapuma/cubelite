@@ -110,6 +110,7 @@ describe("YamlModal", () => {
         "api-0",
         YAML + "  labels: {a: b}\n",
         "prod",
+        null,
       );
       await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     });
@@ -211,6 +212,7 @@ describe("YamlModal", () => {
         "api-0",
         YAML + "  labels: {a: b}\n",
         "prod",
+        null,
       );
     });
 

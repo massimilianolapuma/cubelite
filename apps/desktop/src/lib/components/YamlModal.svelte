@@ -85,7 +85,7 @@
 		applying = true;
 		applyError = null;
 		try {
-			await applyResourceYaml(on.kubeconfig, resourceType, namespace, target, draft, on.cluster);
+			await applyResourceYaml(on.kubeconfig, resourceType, namespace, target, draft, on.cluster, on.expected);
 			// A switch closed the panel, and this modal with it: the outcome goes
 			// to a toast that names the cluster (#685).
 			if (!onScreen(on)) toasts.push(`${target} applied${elsewhere(on)}`, 'ok');

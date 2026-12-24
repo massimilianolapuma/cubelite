@@ -22,7 +22,7 @@
 	import { applyDensity, applyTint, windowTint } from '#lib/appearance.ts';
 	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 	import { beginWindowDrag } from '#lib/window-drag.ts';
-	import { KUBECONFIG_CHANGED } from '#lib/tauri.ts';
+	import { KUBECONFIG_CHANGED, setAnotherServerHandler } from '#lib/tauri.ts';
 	import { matchShortcut } from '#lib/keyboard.ts';
 	import { closeMenus, handleEscape } from '#lib/escape-key.ts';
 	import { focusOrigin } from '#lib/focus-origin.ts';
@@ -93,6 +93,7 @@
 		let unKubeconfigChanged: (() => void) | null = null;
 		void (async () => {
 			try {
+				setAnotherServerHandler((context, expected) => void clusters.refusedOn(context, expected));
 				// Before the first load, so a change made meanwhile is not missed.
 				await clusterSettings.start();
 				// After a reload of the window: the drains the backend still runs (#664 §5.4).

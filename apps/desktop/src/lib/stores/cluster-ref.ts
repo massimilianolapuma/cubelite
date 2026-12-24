@@ -5,6 +5,7 @@
  * while it runs stays on that cluster.
  */
 
+import type { ExpectedCluster } from "#lib/tauri.ts";
 import { app } from "./app.svelte";
 
 export interface ClusterRef {
@@ -17,12 +18,18 @@ export interface ClusterRef {
    * the same context another server. Absent while it never did.
    */
   repoint?: number;
+  /**
+   * What the context meant when this was taken, as the lists showed it (#808).
+   * It goes with every change, and the backend refuses one whose context means
+   * something else by then. Null for a context the kubeconfig does not have.
+   */
+  expected: ExpectedCluster | null;
 }
 
 /** The context `cluster` of the active kubeconfig, as it is now. */
 export function clusterRef(cluster: string): ClusterRef {
   const repoint = app.repointsOf(cluster);
-  const ref: ClusterRef = { kubeconfig: app.kubeconfigPath, cluster };
+  const ref: ClusterRef = { kubeconfig: app.kubeconfigPath, cluster, expected: app.expectedOf(cluster) };
   return repoint === undefined ? ref : { ...ref, repoint };
 }
 

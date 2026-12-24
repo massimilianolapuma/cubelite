@@ -21,6 +21,7 @@ use tokio::sync::OnceCell;
 use crate::{
     cluster_identity::{Cluster, Reached},
     error::{api_error, KubeconfigError},
+    expected::ExpectedCluster,
     helm::{latest_releases, HelmReleaseInfo},
     kubeconfig::{split_kubeconfig_spec, supplying_file},
     metrics::{
@@ -116,7 +117,31 @@ impl KubeClient {
     /// Returns [`KubeconfigError`] when no file can be read or parsed, or
     /// when the client cannot be initialised from the resulting config.
     pub async fn new(kubeconfig: &str, context: Option<&str>) -> Result<Self, KubeconfigError> {
-        Self::build(kubeconfig, context, None).await
+        Self::from_config(load_config(kubeconfig, context).await?)
+    }
+
+    /// Like [`KubeClient::new`], for `context` as long as it means what
+    /// `expected` says: made for every change of a cluster (#808). Both the
+    /// comparison and the client come from one read of the files, so no edit
+    /// comes between them, and the client keeps its server from then on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KubeconfigError::AnotherServer`] when the context means
+    /// something else by now, and otherwise as [`KubeClient::new`].
+    pub async fn new_expecting(
+        kubeconfig: &str,
+        context: &str,
+        expected: &ExpectedCluster,
+    ) -> Result<Self, KubeconfigError> {
+        let (kubeconfig, now) = read_merged(kubeconfig, Some(context)).await?;
+        if let Some(moved) = expected.moved(&now) {
+            return Err(KubeconfigError::AnotherServer {
+                context: context.to_string(),
+                moved,
+            });
+        }
+        Self::from_config(resolve(kubeconfig, Some(context)).await?)
     }
 
     /// Like [`KubeClient::new`] but with short connect/read timeouts —
@@ -130,21 +155,9 @@ impl KubeClient {
         kubeconfig: &str,
         context: Option<&str>,
     ) -> Result<Self, KubeconfigError> {
-        Self::build(kubeconfig, context, Some((3, 5))).await
-    }
-
-    async fn build(
-        kubeconfig: &str,
-        context: Option<&str>,
-        timeouts_secs: Option<(u64, u64)>,
-    ) -> Result<Self, KubeconfigError> {
         let mut config = load_config(kubeconfig, context).await?;
-
-        if let Some((connect, read)) = timeouts_secs {
-            config.connect_timeout = Some(Duration::from_secs(connect));
-            config.read_timeout = Some(Duration::from_secs(read));
-        }
-
+        config.connect_timeout = Some(Duration::from_secs(3));
+        config.read_timeout = Some(Duration::from_secs(5));
         Self::from_config(config)
     }
 
@@ -793,15 +806,27 @@ pub(crate) async fn load_config(
     kubeconfig: &str,
     context: Option<&str>,
 ) -> Result<Config, KubeconfigError> {
+    let (kubeconfig, _) = read_merged(kubeconfig, context).await?;
+    resolve(kubeconfig, context).await
+}
+
+/// The files of `kubeconfig` read once: merged for `context`, and what they
+/// say `context` means.
+async fn read_merged(
+    kubeconfig: &str,
+    context: Option<&str>,
+) -> Result<(Kubeconfig, ExpectedCluster), KubeconfigError> {
     let paths = split_kubeconfig_spec(kubeconfig);
     let target = context.map(str::to_string);
-    let kubeconfig =
-        tokio::task::spawn_blocking(move || merged_kubeconfig(&paths, target.as_deref()))
-            .await
-            .map_err(|e| KubeconfigError::ClientError {
-                reason: e.to_string(),
-            })??;
+    tokio::task::spawn_blocking(move || merged_with_meaning(&paths, target.as_deref()))
+        .await
+        .map_err(|e| KubeconfigError::ClientError {
+            reason: e.to_string(),
+        })?
+}
 
+/// The configuration of `context` in a merged kubeconfig.
+async fn resolve(kubeconfig: Kubeconfig, context: Option<&str>) -> Result<Config, KubeconfigError> {
     let options = KubeConfigOptions {
         context: context.map(str::to_string),
         ..Default::default()
@@ -991,7 +1016,17 @@ pub fn merged_kubeconfig(
     paths: &[PathBuf],
     context: Option<&str>,
 ) -> Result<Kubeconfig, KubeconfigError> {
+    merged_with_meaning(paths, context).map(|(merged, _)| merged)
+}
+
+/// [`merged_kubeconfig`], and what `context` means in it: nothing when no file
+/// defines it.
+fn merged_with_meaning(
+    paths: &[PathBuf],
+    context: Option<&str>,
+) -> Result<(Kubeconfig, ExpectedCluster), KubeconfigError> {
     let mut files = Vec::new();
+    let mut read = Vec::new();
     for path in paths.iter().filter(|p| p.exists()) {
         let mut file = Kubeconfig::read_from(path).map_err(|e| KubeconfigError::MergeError {
             reason: format!("{}: {e}", path.display()),
@@ -1002,6 +1037,7 @@ pub fn merged_kubeconfig(
             file.current_context = None;
         }
         files.push(file);
+        read.push(path.display().to_string());
     }
     let mut merged: Option<Kubeconfig> = None;
     for next in files.iter().cloned() {
@@ -1026,40 +1062,54 @@ pub fn merged_kubeconfig(
     let target = context
         .map(str::to_string)
         .or_else(|| merged.current_context.clone());
-    if let Some(target) = target {
-        prefer_context_file_entries(&mut merged, &files, &target);
-    }
-    Ok(merged)
+    let meaning = target.map_or_else(ExpectedCluster::default, |target| {
+        prefer_context_file_entries(&mut merged, &files, &read, &target)
+    });
+    Ok((merged, meaning))
 }
 
 /// Give the cluster and user that `context` references in `merged` the content
 /// they have in the file [`supplying_file`] names, the one the context list
-/// reports. Anything else is left as merged.
-fn prefer_context_file_entries(merged: &mut Kubeconfig, files: &[Kubeconfig], context: &str) {
+/// reports. Anything else is left as merged. Answers what `context` means, as
+/// the list says it (`names`: how it names each of `files`).
+fn prefer_context_file_entries(
+    merged: &mut Kubeconfig,
+    files: &[Kubeconfig],
+    names: &[String],
+    context: &str,
+) -> ExpectedCluster {
+    let mut meaning = ExpectedCluster::default();
     let Some((own, details)) = files.iter().enumerate().find_map(|(i, file)| {
         file.contexts
             .iter()
             .find(|c| c.name == context)
             .map(|c| (i, c.context.as_ref()))
     }) else {
-        return;
+        return meaning;
     };
+    meaning.source = names.get(own).cloned();
     let Some(details) = details else {
-        return;
+        return meaning;
     };
     let cluster = &details.cluster;
     let supplier = supplying_file(files, own, |f| {
         f.clusters.iter().any(|c| &c.name == cluster)
     });
-    if let Some(file) = supplier.and_then(|i| files.get(i)) {
+    if let Some((i, file)) = supplier.and_then(|i| Some((i, files.get(i)?))) {
         replace_named(&mut merged.clusters, &file.clusters, cluster, |c| &c.name);
+        meaning.cluster_source = names.get(i).cloned();
+        meaning.cluster_server = (file.clusters.iter())
+            .find(|c| &c.name == cluster)
+            .and_then(|c| c.cluster.as_ref()?.server.clone());
     }
     if let Some(user) = details.user.as_deref() {
         let supplier = supplying_file(files, own, |f| f.auth_infos.iter().any(|u| u.name == user));
-        if let Some(file) = supplier.and_then(|i| files.get(i)) {
+        if let Some((i, file)) = supplier.and_then(|i| Some((i, files.get(i)?))) {
             replace_named(&mut merged.auth_infos, &file.auth_infos, user, |u| &u.name);
+            meaning.user_source = names.get(i).cloned();
         }
     }
+    meaning
 }
 
 /// Overwrite the entry called `name` in `merged` with the one in `own`, when
@@ -1207,6 +1257,86 @@ users:
         let (url, token) = resolved(&paths, Some("cross")).await;
         assert_eq!(url, "https://only-stale.example:6443/");
         assert_eq!(token, "new-token");
+    }
+
+    /// What the context list says `context` means: what the app shows.
+    fn shown(paths: &[PathBuf], context: &str) -> ExpectedCluster {
+        let list = crate::KubeConfig::load_from_paths(paths).expect("load");
+        let info = list.get_context(context).expect("context");
+        ExpectedCluster {
+            cluster_server: info.cluster_server,
+            source: info.source,
+            cluster_source: info.cluster_source,
+            user_source: info.user_source,
+        }
+    }
+
+    fn one_file(server: &str) -> String {
+        format!(
+            "contexts: [{{name: dev, context: {{cluster: c, user: u}}}}]\n\
+             clusters: [{{name: c, cluster: {{server: '{server}'}}}}]\n\
+             users: [{{name: u, user: {{token: t}}}}]\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn a_client_is_made_only_for_the_cluster_expected() {
+        use crate::Moved::{Files, Gone, Server};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |name: &str, yaml: &str| write_kubeconfig(dir.path(), name, yaml);
+        let main = write("b.yaml", &one_file("https://api.example"));
+        // Read before the edits, a file that comes to be earlier in the list.
+        let extra = dir.path().join("a.yaml");
+        let spec = std::env::join_paths([&extra, &main]).expect("spec");
+        let spec = spec.to_string_lossy().into_owned();
+        let expected = shown(&[extra.clone(), main.clone()], "dev");
+        let made = || async {
+            match KubeClient::new_expecting(&spec, "dev", &expected).await {
+                Ok(client) => {
+                    let _ = client.reached();
+                    None
+                }
+                Err(KubeconfigError::AnotherServer { context, moved }) => {
+                    assert_eq!(context, "dev");
+                    Some(moved)
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        assert_eq!(made().await, None);
+        write("b.yaml", &one_file("https://API.example:443/"));
+        assert_eq!(made().await, None, "the same server, spelled otherwise");
+        for other in ["https://other.example", "https://api.example:6443"] {
+            write("b.yaml", &one_file(other));
+            assert_eq!(made().await, Some(Server), "{other}");
+        }
+        write("b.yaml", &one_file("https://api.example"));
+        write("a.yaml", &one_file("https://api.example"));
+        assert_eq!(made().await, Some(Files), "the context of another file");
+        write("a.yaml", "users: []\n");
+        assert_eq!(made().await, None, "a file that adds nothing");
+        write("b.yaml", "contexts: []\n");
+        assert_eq!(made().await, Some(Gone));
+    }
+
+    #[test]
+    fn a_context_that_moved_says_how_and_that_nothing_was_done() {
+        let said = |moved| {
+            let context = "dev".to_string();
+            KubeconfigError::AnotherServer { context, moved }.to_string()
+        };
+        assert_eq!(
+            said(crate::Moved::Server),
+            "dev now means another server in the kubeconfig. Nothing was done."
+        );
+        assert_eq!(
+            said(crate::Moved::Files),
+            "dev now comes from other kubeconfig files. Nothing was done."
+        );
+        assert_eq!(
+            said(crate::Moved::Gone),
+            "dev is no longer in the kubeconfig. Nothing was done."
+        );
     }
 
     #[tokio::test]

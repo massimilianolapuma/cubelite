@@ -2352,6 +2352,13 @@ mod tests {
         panic!("still not saved");
     }
 
+    /// Let the lock go at once: a process another test starts at this moment
+    /// has a copy of the handle, and a drop alone leaves that one locked.
+    #[allow(clippy::incompatible_msrv)] // As `lock_across_instances`.
+    fn let_go(held: fs::File) {
+        held.unlock().expect("let go");
+    }
+
     #[test]
     fn a_change_that_waits_for_the_lock_holds_no_write_check_up_and_is_read_only_at_once() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2381,7 +2388,7 @@ mod tests {
                 changes.iter().all(|change| !change.is_finished()),
                 "the lock is still waited for"
             );
-            drop(held);
+            let_go(held);
             for change in changes {
                 let view = change.join().expect("no panic").expect("made read-only");
                 assert_eq!(view.contexts[0].access, "read_only");
@@ -2444,7 +2451,7 @@ mod tests {
         assert!(!state.write_allowed("minikube"), "read-only all the same");
         state.tick();
         assert!(!state.write_allowed("minikube"));
-        drop(held);
+        let_go(held);
         tick_until_saved(&state);
         assert_eq!(
             saved_access(&path, "minikube"),
@@ -2484,7 +2491,7 @@ mod tests {
             assert!(waits(&state.settings(&all), "minikube"));
             assert!(!waits(&state.settings(&all), "kind-dev"));
             assert!(!state.tick(), "nothing to tell while it waits");
-            drop(held);
+            let_go(held);
             if by_a_write_check {
                 state.write_allowed("never-seen");
             }
@@ -2512,7 +2519,7 @@ mod tests {
         set_access(&mut theirs, "minikube", Access::Writable);
         save(&path, &theirs).expect("the other instance saves");
         assert!(!state.write_allowed("minikube"));
-        drop(held);
+        let_go(held);
         tick_until_saved(&state);
         assert_eq!(
             saved_access(&path, "minikube"),
@@ -2564,7 +2571,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 std::thread::sleep(Duration::from_millis(50));
-                drop(held);
+                let_go(held);
             });
             state.save_before_exit(Duration::from_secs(10));
         });
@@ -2679,7 +2686,7 @@ mod tests {
             let text = "Another CubeLite is saving its settings: try again, or quit it if it does not respond.";
             assert_eq!(error.as_deref(), Some(text), "change {i}");
         }
-        drop(held);
+        let_go(held);
         tick_until_saved(&state);
         assert!(!state.write_allowed(PROD));
         let view = state.settings(&names(&["minikube"]));
@@ -2706,7 +2713,7 @@ mod tests {
         theirs.read_only_from_start.clear();
         save(&path, &theirs).expect("the other instance saves");
         assert!(!state.write_allowed(PROD), "still what first sight said");
-        drop(held);
+        let_go(held);
         tick_until_saved(&state);
         assert_eq!(saved_access(&path, PROD), serde_json::json!("read_only"));
         assert_eq!(
