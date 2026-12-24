@@ -7,6 +7,7 @@
 - **Custom paths** — Settings lets you pin an explicit list of kubeconfig files instead.
 - **Live reload** — CubeLite watches kubeconfig files on disk and reloads when they change (e.g. after `aws eks update-kubeconfig`).
 - **Context switch** — persisted back to the kubeconfig file, exactly like `kubectl config use-context`. Only `current-context` is rewritten; the rest of your file is untouched.
+- **Proxies** — a cluster behind an HTTP, HTTPS or SOCKS5 proxy is reached through the cluster's `proxy-url`, or `HTTPS_PROXY` and `NO_PROXY` as `kubectl` reads them ([details](faq.md#clusters--credentials))
 
 ## Security
 
