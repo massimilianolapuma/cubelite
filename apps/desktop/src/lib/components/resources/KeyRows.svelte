@@ -114,11 +114,11 @@
 	data-key-rows
 >
 	{#each keys as info (info.key)}
-		{@const reason = note ?? unshown(info)}
+		{const reason = $derived(note ?? unshown(info))}
 		<!-- No action at all for a note or an empty value; Copy for any other. -->
-		{@const acts = note === null && info.size > 0}
-		{@const shows = acts ? stateOf(info.key) : ({ kind: 'hidden' } as const)}
-		{@const below = shows.kind === 'shown' || shows.kind === 'error'}
+		{const acts = $derived(note === null && info.size > 0)}
+		{const shows = $derived(acts ? stateOf(info.key) : ({ kind: 'hidden' } as const))}
+		{const below = $derived(shows.kind === 'shown' || shows.kind === 'error')}
 		<!-- One line: name, size, the value area (or the reason there is none), the
 		     actions. A shown value or an error takes a line of its own under it, as
 		     wide as the row: the actions never wrap, the value is not squeezed. -->
@@ -136,7 +136,7 @@
 				{@attach fit(info.key)}
 			>
 				{#if reason}
-					{@const away = cramped[info.key] ?? false}
+					{const away = $derived(cramped[info.key] ?? false)}
 					<span
 						class="{cell} whitespace-nowrap text-text-muted {away ? 'invisible' : ''}"
 						aria-hidden={away ? 'true' : undefined}
@@ -153,9 +153,9 @@
 			{#if note === null}
 				<span class="flex items-center justify-end gap-1.5" data-key-actions>
 					{#if acts && !reason}
-						{@const shown = shows.kind === 'shown'}
-						{@const reading = shows.kind === 'reading'}
-						{@const show = masked ? 'Reveal' : 'Show'}
+						{const shown = $derived(shows.kind === 'shown')}
+						{const reading = $derived(shows.kind === 'reading')}
+						{const show = $derived(masked ? 'Reveal' : 'Show')}
 						<!-- One button, Reveal (Show) then Hide: its name changes, the focus stays on it. -->
 						<Button
 							variant="text"
@@ -176,8 +176,8 @@
 						</Button>
 					{/if}
 					{#if acts && onCopy}
-						{@const copy = copyStateOf(info.key)}
-						{@const base64 = info.binary ? ' as base64' : ''}
+						{const copy = $derived(copyStateOf(info.key))}
+						{const base64 = $derived(info.binary ? ' as base64' : '')}
 						<!-- Never reveals. "Copied" for a moment, with the same focus; as wide as
 						     "Copied", so the word changing moves nothing on the line. -->
 						<Button

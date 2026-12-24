@@ -303,7 +303,7 @@
 					<p class={hint}>A cluster's color tints the whole window while you are on it.</p>
 					<ul class="mt-3 flex flex-col gap-2" aria-label="Cluster colors">
 						{#each clusters.contexts as ctx (ctx.name)}
-							{@const current = clusters.identityFor(ctx.name)}
+							{const current = $derived(clusters.identityFor(ctx.name))}
 							<li class="flex items-center gap-3">
 								<span class="type-data-sm min-w-0 flex-1 truncate text-text" title={ctx.name}>{ctx.name}</span>
 								<div class="flex items-center gap-2" role="radiogroup" aria-label="Color for {ctx.name}">
@@ -435,7 +435,7 @@
 			<div>
 				<ul class="rounded-lg border border-outline" aria-label="Kubeconfig files">
 					{#each kubeconfigRows as row (row.path)}
-						{@const redefined = redefinedEntries(row)}
+						{const redefined = $derived(redefinedEntries(row))}
 						<li class="flex items-center gap-3 border-b border-outline px-4 py-2.5 last:border-b-0">
 							<div class="min-w-0 flex-1">
 								<div

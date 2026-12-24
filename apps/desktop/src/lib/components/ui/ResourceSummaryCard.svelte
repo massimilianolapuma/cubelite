@@ -45,7 +45,7 @@
 	{:else}
 		<dl class="flex flex-col gap-1.5">
 			{#each rows as row (row.label)}
-				{@const flag = attention(row)}
+				{const flag = $derived(attention(row))}
 				<div class="flex items-center justify-between gap-3">
 					<dt class="type-body text-text-muted">{row.label}</dt>
 					<dd

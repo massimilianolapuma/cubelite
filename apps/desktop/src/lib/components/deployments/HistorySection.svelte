@@ -119,8 +119,8 @@
 </script>
 
 {#snippet rowBody(r: RevisionInfo)}
-	{@const was = wasText(r)}
-	{@const pods = podsRunning(r)}
+	{const was = $derived(wasText(r))}
+	{const pods = $derived(podsRunning(r))}
 	<span class="flex items-center gap-2" data-row-head>
 		<!-- The glyph's room is kept on every row, so the numbers line up. -->
 		<span class="flex w-2.5 shrink-0 justify-center">

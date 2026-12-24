@@ -31,7 +31,7 @@
 	data-stale={stale}
 >
 	{#each findings as finding, i (i)}
-		{@const look = findingLook(finding)}
+		{const look = $derived(findingLook(finding))}
 		<li class="type-body-sm flex items-start gap-2" data-level={finding.level}>
 			<StatusGlyph state={look.glyph} class="mt-1 {tone[look.glyph]}" />
 			<span class="min-w-0 break-words {look.strong ? 'font-semibold' : ''}"

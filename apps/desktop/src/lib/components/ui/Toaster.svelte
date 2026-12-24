@@ -31,7 +31,7 @@
 				<StatusGlyph state={toast.tone} class={tone[toast.tone]} />
 				<span class="type-body-sm min-w-0 break-words text-text"><KeepTogether text={toast.message} /></span>
 				{#if toast.action}
-					{@const action = toast.action}
+					{const action = $derived(toast.action)}
 					<Button
 						variant="text"
 						size="inline"

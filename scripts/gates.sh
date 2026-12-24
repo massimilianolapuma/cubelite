@@ -93,8 +93,9 @@ BASH4="bash"
 [ -x /opt/homebrew/bin/bash ] && BASH4=/opt/homebrew/bin/bash
 
 run lint 'true' pnpm -s --filter desktop lint
+# The script CI's "Type check" runs: a warning fails it too, so none piles up (#795).
 run types 'grep -Eo "[0-9]+ ERRORS [0-9]+ WARNINGS" | tail -1' \
-  sh -c 'cd apps/desktop && npx svelte-check --threshold error'
+  pnpm -s --filter desktop typecheck
 run unit 'grep -E "^ +Tests " | tail -1' pnpm -s --filter desktop test
 if grep -q '"design:test"' package.json 2>/dev/null; then
   run design 'grep -E "^ℹ (pass|fail) " | tr "\n" " "' pnpm -s design:test

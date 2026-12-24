@@ -146,7 +146,7 @@
 </script>
 
 {#snippet nameCells(item: T, inGroup: boolean)}
-	{@const name = accessors.name(item)}
+	{const name = $derived(accessors.name(item))}
 	<!-- As tall as the row: a badge passing under it while the columns scroll must not show above or below the name. -->
 	<span class="{LIST_STICKY} flex min-w-0 items-center self-stretch">
 		<span class="type-data truncate text-text {inGroup ? 'ml-4.5' : ''} {nameSuffix ? 'min-w-12' : ''}" title={name}>{name}</span>
@@ -187,7 +187,7 @@
 
 	<GroupedRows {list} rows={visible} {accessors} {nouns} {filter} groupable={namespaced}>
 		{#snippet row(item, inGroup)}
-			{@const active = selected?.(item) ?? false}
+			{const active = $derived(selected?.(item) ?? false)}
 			{#if onSelect}
 				<!-- Resource names are never links; the row is the interactive target (HIG §4.8.1). -->
 				<div

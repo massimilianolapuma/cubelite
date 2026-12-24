@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, waitFor, fireEvent, within } from "@testing-library/svelte";
+import { flushSync } from "svelte";
+import { get } from "svelte/store";
+import type { SvelteVirtualizer } from "@tanstack/svelte-virtual";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
@@ -225,6 +228,35 @@ describe("LogBody", () => {
   });
 });
 
+describe("row measuring", () => {
+  // A wrapped or expanded row changes height: the virtualizer measures every
+  // row it holds once more each time it says something changed, and a row that
+  // is gone no longer.
+  it("measures each row once per change of the virtualizer, a new one too, none once closed", async () => {
+    const s = sessionWith(["one", "two"]);
+    const { container, unmount } = render(LogBody, { props: { session: s } });
+    await screen.findByText("two");
+    const store = virtualizers.at(-1) as Parameters<typeof get>[0];
+    const v = get(store) as SvelteVirtualizer<HTMLDivElement, HTMLDivElement>;
+    const measured = vi.spyOn(v, "measureElement");
+    const indexes = () => measured.mock.calls.map(([node]) => node?.dataset.index).filter((i) => i !== undefined);
+    const rows = () => [...container.querySelectorAll<HTMLElement>("[data-index]")].map((r) => r.dataset.index);
+
+    flushSync(() => v.setOptions({}));
+    expect(rows()).toEqual(["0", "1"]);
+    expect(indexes()).toEqual(["0", "1"]);
+
+    s.ring.append([{ pod: "api-0", namespace: "default", time: null, level: "info", message: "three" }]);
+    await screen.findByText("three");
+    expect(indexes()).toContain("2");
+
+    unmount();
+    measured.mockClear();
+    v.setOptions({});
+    expect(indexes()).toEqual([]);
+  });
+});
+
 describe("JSON view (#454)", () => {
   const json = '{"level":"warn","msg":"order accepted","orderId":"A-1931","meta":{"a":1}}';
   afterEach(() => {
@@ -269,7 +301,6 @@ describe("JSON view (#454)", () => {
     expect(s.following).toBe(true);
     render(LogBody, { props: { session: s } });
     const row = await screen.findByTestId("json-row");
-    const { get } = await import("svelte/store");
     const v = get(virtualizers[virtualizers.length - 1] as Parameters<typeof get>[0]) as {
       scrollToIndex: (i: number, o: unknown) => void;
     };
