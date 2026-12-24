@@ -373,6 +373,39 @@ describe("LogToolbar export", () => {
     });
   });
 
+  // Two containers mixed, a part without its beginning, and a filter that
+  // only a middle part matches.
+  const mixed = [
+    { part: 2, container: "app", message: "tail of app" },
+    { part: 1, continues: true, container: "app", message: '{"msg":"one ' },
+    { part: 1, continues: true, container: "proxy", message: "proxy " },
+    { part: 2, continues: true, container: "app", message: "needle " },
+    { part: 2, container: "proxy", message: "end" },
+    { part: 3, container: "app", message: 'three"}' },
+  ];
+  it.each([
+    ["raw", "Export full buffer…", ["INFO [part 2] tail of app", 'INFO {"msg":"one needle three"}', "INFO proxy end"]],
+    ["raw", "Export visible…", ['INFO {"msg":"one needle three"}']],
+    ["ecs", "Export full buffer…", ["[part 2] tail of app", "one needle three", "proxy end"]],
+    ["ecs", "Export visible…", ["one needle three"]],
+  ] as const)("the parts of a long line are one line again (%s, %s)", async (mode, item, expected) => {
+    const { exportLog } = await import("#lib/tauri.ts");
+    vi.mocked(exportLog).mockResolvedValueOnce("/tmp/x");
+    logPanel.viewMode = mode;
+    const s = new LogSession("default", "api-0", ALL_CONTAINERS);
+    s.ring.append(mixed.map((m) => ({ pod: "api-0", namespace: "default", time: null, level: "info" as const, ...m })));
+    logPanel.search.attach(() => s.ring.lines);
+    logPanel.search.query = "needle";
+    logPanel.search.recompute(s.ring.lines);
+    logPanel.search.filterMode = true;
+    render(LogToolbar, { props: { session: s } });
+    await fireEvent.click(screen.getByLabelText("More log options"));
+    await fireEvent.click(screen.getByText(item));
+    logPanel.viewMode = "raw";
+    const lines = vi.mocked(exportLog).mock.calls.at(-1)![1].trim().split("\n");
+    expect(mode === "ecs" ? lines.map((l) => JSON.parse(l).message) : lines).toEqual(expected);
+  });
+
   it("export visible respects filter mode — only serializes matching lines", async () => {
     const { exportLog } = await import("#lib/tauri.ts");
     vi.mocked(exportLog).mockResolvedValueOnce("/tmp/api-0_worker.log");

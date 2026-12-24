@@ -14,6 +14,7 @@ import type {
   DrainPod,
   FieldChange,
   Finding,
+  HelmReleaseInfo,
   NodeInfo,
   ResourceFacts,
   RevisionComparison,
@@ -689,6 +690,7 @@ const suppliedBy = (file: string) => ({ cluster_source: file, user_source: file 
 export const FIXTURES = {
   /** `list_configmaps` (#668); empty by default, see CONFIGMAPS. */
   configmaps: [] as ConfigMapInfo[],
+  helmReleases: [] as HelmReleaseInfo[],
   /** `read_configmap_value` answers from here; a missing text key is a vanished key. */
   configMapValues: CONFIGMAP_VALUES,
   /** `list_secrets` (#661); empty by default, see SECRETS. */
@@ -1487,12 +1489,13 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
       }
       case "list_services":
       case "list_ingresses":
-      case "list_helm_releases":
       case "list_jobs":
       case "list_cronjobs":
       case "list_statefulsets":
       case "list_pvcs":
         return [];
+      case "list_helm_releases":
+        return fixtures.helmReleases.filter((r) => !args.namespace || r.namespace === args.namespace);
       case "list_secrets":
         return fixtures.secrets.filter((s) => !args.namespace || s.namespace === args.namespace);
       case "reveal_secret_value": {
@@ -1702,9 +1705,10 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
           ],
         };
       }
-      case "elastic_auth_method": return "none";
+      case "elastic_auth_method": return { method: "none", problem: null, otherEndpoint: false };
       case "integrations_detect": return window.__detectedIntegrations ?? null;
       case "elastic_test":
+      case "elastic_save_auth":
       case "elastic_use_eck_credentials":
       case "prometheus_test":
       case "prometheus_save_auth": {
@@ -1759,7 +1763,7 @@ export function tauriMockScript(overrides: Partial<typeof FIXTURES> = {}): strin
         };
       case "prometheus_alert_expr":
         return args.alert && args.alert.name === "Watchdog" ? "vector(1)" : "e2e-rule";
-      case "prometheus_auth_method": return "none";
+      case "prometheus_auth_method": return { method: "none", problem: null, otherEndpoint: false };
       case "open_grafana_explore": {
         window.__grafanaOpened = args;
         return null;

@@ -217,6 +217,10 @@ pub enum ElasticError {
     /// The response was not what `_search` returns.
     #[error("Unexpected Elasticsearch response: {0}")]
     Response(String),
+    /// The answer is over this many bytes and was not read to its end. The
+    /// server was reached: the connection stays good.
+    #[error("Elasticsearch sent an answer that is too large (over {}): narrow the time range or the namespaces", crate::integration::size_text(*.0))]
+    TooLarge(usize),
 }
 
 /// Characters Elasticsearch allows in index names and patterns (no `/`,
@@ -531,12 +535,13 @@ pub fn error_reason(body: &str, status: u16) -> String {
             .map(str::to_owned)
             .or_else(|| error.as_str().map(str::to_owned))
     });
-    from_json.unwrap_or_else(|| match status {
+    let reason = from_json.unwrap_or_else(|| match status {
         401 => "authentication failed: check the credentials".to_string(),
         403 => "the user may not read these indices".to_string(),
         404 => "not found: check the index pattern".to_string(),
-        _ => body.chars().take(200).collect(),
-    })
+        _ => body.to_string(),
+    });
+    crate::integration::short(&reason)
 }
 
 /// Rison string literal (Kibana URL state): `'…'` with `!` → `!!`, `'` → `!'`.

@@ -8,11 +8,11 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   elasticTest: vi.fn(),
   elasticSaveAuth: vi.fn(async () => {}),
   elasticUseEckCredentials: vi.fn(async () => "eck-user"),
-  elasticAuthMethod: vi.fn(async () => "none"),
+  elasticAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   elasticDisconnect: vi.fn(async () => {}),
   prometheusTest: vi.fn(),
   prometheusSaveAuth: vi.fn(async () => {}),
-  prometheusAuthMethod: vi.fn(async () => "none"),
+  prometheusAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   prometheusDisconnect: vi.fn(async () => {}),
 }));
 

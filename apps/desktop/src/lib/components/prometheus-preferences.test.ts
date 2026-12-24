@@ -7,7 +7,7 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => ({
   prometheusDetect: vi.fn(),
   prometheusTest: vi.fn(),
   prometheusSaveAuth: vi.fn(async () => {}),
-  prometheusAuthMethod: vi.fn(async () => "none"),
+  prometheusAuthMethod: vi.fn(async () => ({ method: "none", problem: null, otherEndpoint: false })),
   prometheusDisconnect: vi.fn(async () => {}),
 }));
 
@@ -24,7 +24,7 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(prometheusAuthMethod).mockResolvedValue("none");
+  vi.mocked(prometheusAuthMethod).mockResolvedValue({ method: "none", problem: null, otherEndpoint: false });
   app.activeCluster = "prod";
   app.kubeconfigPath = "/k";
   prometheus.setEndpoint("prod", null);
@@ -149,7 +149,7 @@ describe("PrometheusPreferences (#510)", () => {
       grafanaDatasource: null,
       skipTlsVerify: false,
     });
-    vi.mocked(prometheusAuthMethod).mockResolvedValue("azure-cli");
+    vi.mocked(prometheusAuthMethod).mockResolvedValue({ method: "azure-cli", problem: null, otherEndpoint: false });
     render(PrometheusPreferences);
     await waitFor(() => expect(screen.getByLabelText("Authentication")).toHaveValue("azure-cli"));
     await fireEvent.click(screen.getByRole("radio", { name: "In cluster" }));
@@ -165,7 +165,7 @@ describe("PrometheusPreferences (#510)", () => {
       grafanaDatasource: null,
       skipTlsVerify: false,
     });
-    vi.mocked(prometheusAuthMethod).mockResolvedValue("bearer");
+    vi.mocked(prometheusAuthMethod).mockResolvedValue({ method: "bearer", problem: null, otherEndpoint: false });
     render(PrometheusPreferences);
     await waitFor(() => expect(screen.getByLabelText("Authentication")).toHaveValue("bearer"));
     await fireEvent.click(screen.getByRole("radio", { name: "Off" }));

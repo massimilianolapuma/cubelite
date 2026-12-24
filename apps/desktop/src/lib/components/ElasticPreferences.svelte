@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import AuthFields from '#lib/components/integrations/AuthFields.svelte';
 	import ClusterFilterFields from '#lib/components/integrations/ClusterFilterFields.svelte';
 	import DetectedServices from '#lib/components/integrations/DetectedServices.svelte';
@@ -7,7 +7,7 @@
 	import FormActions from '#lib/components/integrations/FormActions.svelte';
 	import InClusterUi from '#lib/components/integrations/InClusterUi.svelte';
 	import TargetFields from '#lib/components/integrations/TargetFields.svelte';
-	import { DEFAULT_INDEX_PATTERN, clusterFieldHint, clusterFilterOf, newEndpoint } from '#lib/elastic.ts';
+	import { DEFAULT_INDEX_PATTERN, clusterFieldHint, clusterFilterOf, clusterFilterProblem, newEndpoint } from '#lib/elastic.ts';
 	import { DEFAULT_MODE_SEGMENTS } from '#lib/endpoint-scope.ts';
 	import { errorMessage } from '#lib/errors.ts';
 	import {
@@ -17,6 +17,7 @@
 		SecretFields,
 		TargetForm,
 		describeTarget,
+		isRebound,
 		saveCredentials,
 		serviceRef,
 		urlProblem,
@@ -58,7 +59,7 @@
 		store: elastic,
 		name: 'Elasticsearch',
 		kind: 'elasticsearch',
-		removeSecret: (ctx, own) => elasticSaveAuth(ctx, own, NONE),
+		removeSecret: (ctx, own) => elasticSaveAuth(app.kubeconfigPath, ctx, own, NONE),
 		disconnect: (ctx) => elasticDisconnect(ctx)
 	});
 	const view = $derived(scope.view(context));
@@ -95,9 +96,12 @@
 	/** The form as loaded before a carry: what Override's unsaved edits compare against. */
 	let baseline: string | null = null;
 
-	function snapshot(): string {
+	/** Edited while its save was under way: what was saved must not be loaded over that. */
+	let editedInSave = false;
+
+	/** What the form holds, as text; `typed` are the credentials. */
+	function snapshot(typed = [auth.username, auth.password, auth.secret]): string {
 		const { mode, namespace, service, port, https, url, skipTlsVerify } = form;
-		const typed = [auth.username, auth.password, auth.secret];
 		const fields = [indexPattern, preset, kibanaUrl, kibanaService, clusterField, clusterValue];
 		return JSON.stringify([mode, namespace, service, port, https, url, skipTlsVerify, fields, typed]);
 	}
@@ -118,6 +122,10 @@
 		const e = saved;
 		const v = view;
 		const ctx = context;
+		if (editedInSave) {
+			if (e) untrack(() => void refreshStoredMethod(scope.forBackend(v, e)));
+			return;
+		}
 		loadForm(e, v, ctx);
 		untrack(() => (loaded = baseline ?? snapshot()));
 		baseline = null;
@@ -141,6 +149,8 @@
 		}
 		if (e) {
 			loadFields(e);
+			// Not "No authentication" until the keychain has answered.
+			auth.method = '';
 			void refreshStoredMethod(scope.forBackend(v, e));
 			return;
 		}
@@ -188,17 +198,18 @@
 	async function refreshStoredMethod(e: EsEndpoint) {
 		const ctx = context;
 		if (!ctx) return;
-		try {
-			const method = await elasticAuthMethod(ctx, e);
-			// A late answer for another context must not land here.
-			if (ctx === app.activeCluster) auth.setStored(method);
-		} catch {
-			if (ctx === app.activeCluster) auth.stored = null;
-		}
+		// Untracked: this also runs in the effect that loads the form.
+		await auth.load(() => elasticAuthMethod(untrack(() => app.kubeconfigPath), ctx, e));
 	}
 
 	const kibanaError = $derived(form.mode === 'off' ? null : urlProblem(kibanaUrl));
-	const incomplete = $derived(form.incomplete || kibanaError !== null);
+	const filterError = $derived.by(() => {
+		if (view === 'inherited') {
+			return clusterFilterProblem(fallback?.preset ?? 'ecs', clusterField, clusterValue, fallback?.clusterFilter?.field);
+		}
+		return form.mode === 'off' ? null : clusterFilterProblem(preset, clusterField, clusterValue, null);
+	});
+	const incomplete = $derived(form.incomplete || kibanaError !== null || filterError !== null);
 	const usedBy = $derived(elastic.usersOfDefault(clusters.contexts.map((c) => c.name)));
 	const fieldHint = $derived(
 		view === 'inherited'
@@ -225,8 +236,10 @@
 	function typedAuth(): EsAuth | null {
 		if (view === 'inherited') return null;
 		switch (auth.method) {
+			case '':
+				return null;
 			case 'none':
-				return auth.stored === 'none' ? null : NONE;
+				return auth.removes(isRebound(saved, draft())) ? NONE : null;
 			case 'basic':
 				return auth.username && auth.password
 					? { method: 'basic', username: auth.username, password: auth.password }
@@ -292,17 +305,34 @@
 		}
 		const v = view;
 		const endpoint = draft();
+		// What is saved is the form as it is now; what is typed until it is done is not.
+		const sent = snapshot();
+		const sentAuth = auth.typed();
+		const cleared = snapshot(['', '', '']);
+		const typed = typedAuth();
+		const storedMethod = auth.stored ?? 'unknown';
+		const unasked = auth.unasked(isRebound(saved, endpoint));
+		const before = saved && scope.forBackend(v, saved);
 		void run('save', async () => {
+			// "No authentication" on a new endpoint: what the keychain has for another one would be in its
+			// way. When that cannot be read nothing is removed.
+			const inTheWay =
+				unasked && endpoint
+					? await elasticAuthMethod(app.kubeconfigPath, ctx, scope.forBackend(v, endpoint)).then(
+							(stored) => stored.otherEndpoint,
+							() => false
+						)
+					: false;
 			const refused = await saveCredentials({
-				saved: saved && scope.forBackend(v, saved),
+				saved: before,
 				endpoint: endpoint && scope.forBackend(v, endpoint),
-				typed: typedAuth(),
-				storedMethod: auth.stored,
+				typed: typed ?? (inTheWay ? NONE : null),
+				storedMethod,
 				none: NONE,
-				save: (e, a) => elasticSaveAuth(ctx, e, a),
+				save: (e, a) => elasticSaveAuth(app.kubeconfigPath, ctx, e, a),
 				special: async (e, moved) => {
-					if (auth.method !== 'eck-user' || (auth.stored === 'eck-user' && !moved)) return false;
-					auth.stored = await elasticUseEckCredentials(app.kubeconfigPath, ctx, e);
+					if (sentAuth.method !== 'eck-user' || (storedMethod === 'eck-user' && !moved)) return false;
+					await elasticUseEckCredentials(app.kubeconfigPath, ctx, e);
 					return true;
 				}
 			});
@@ -310,7 +340,13 @@
 				result = refused;
 				return;
 			}
-			auth.clearSecrets();
+			// Another context's form is there now: none of it was saved.
+			const shown = ctx === context && v === view;
+			if (shown) {
+				editedInSave = snapshot() !== sent || auth.method !== sentAuth.method;
+				auth.saved(sentAuth);
+				loaded = cleared;
+			}
 			let notice: FormResult | null = null;
 			if (v === 'default') {
 				elastic.setDefault(endpoint);
@@ -322,11 +358,12 @@
 				if (!endpoint) integrations.dismissKind(ctx, 'elasticsearch');
 				toasts.push(endpoint ? `Elasticsearch saved for ${ctx}` : `Elasticsearch off for ${ctx}`, 'ok');
 			}
+			// The saved endpoint is loaded again here, which reads the stored method: not waited for.
+			await tick();
+			editedInSave = false;
+			if (notice && shown) result = notice;
 			// A changed endpoint or Kibana service must not keep old forwards.
 			await elasticDisconnect(ctx);
-			if (endpoint) await refreshStoredMethod(scope.forBackend(v, endpoint));
-			loaded = snapshot();
-			if (notice) result = notice;
 		});
 	}
 
@@ -389,12 +426,12 @@
 			/>
 
 			{#if view === 'inherited'}
-				<ClusterFilterFields bind:field={clusterField} bind:value={clusterValue} {fieldHint} />
+				<ClusterFilterFields bind:field={clusterField} bind:value={clusterValue} {fieldHint} problem={filterError} />
 				<FormActions
 					active={true}
 					tls={false}
 					{busy}
-					incomplete={false}
+					incomplete={filterError !== null}
 					skipTlsVerify={false}
 					current={null}
 					{result}
@@ -427,7 +464,7 @@
 							<option value="fluent-bit" title="Fluent Bit, Fluentd: kubernetes.pod_name, log">Fluent Bit fields</option>
 						</select>
 					</div>
-					<ClusterFilterFields bind:field={clusterField} bind:value={clusterValue} {fieldHint} />
+					<ClusterFilterFields bind:field={clusterField} bind:value={clusterValue} {fieldHint} problem={filterError} />
 					<input class={INPUT_CLASS} aria-label="Kibana URL" placeholder="Kibana URL (optional), e.g. https://kibana.example.com" bind:value={kibanaUrl} />
 					{#if kibanaError}<p class="type-body-sm text-error">{kibanaError}</p>{/if}
 					{#if form.mode === 'in-cluster' && kibanaService}
@@ -440,7 +477,7 @@
 						/>
 					{/if}
 
-					<AuthFields fields={auth} options={authOptions} {secretMethods}>
+					<AuthFields fields={auth} options={authOptions} {secretMethods} result={result?.text}>
 						{#snippet extra()}
 							{#if auth.method === 'eck-user'}
 								<div class="flex flex-wrap items-center gap-2">

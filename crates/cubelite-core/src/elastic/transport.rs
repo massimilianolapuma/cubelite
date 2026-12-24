@@ -16,8 +16,11 @@ use super::{
     EsEndpoint, EsTarget, HistoryCursor, HistoryPage, HistoryQuery, DEFAULT_PAGE, MAX_PAGE,
     PIT_KEEP_ALIVE,
 };
-use crate::integration::{self, open_service_tunnel, ServiceTunnel, TunnelError};
+use crate::integration::{self, open_service_tunnel, SendError, ServiceTunnel, TunnelError};
 pub use crate::integration::{ready_pod, service_host, target_port, REQUEST_TIMEOUT};
+
+/// The largest answer read: a page of 500 hits of 128 KiB each.
+const MAX_ANSWER: usize = 64 * 1024 * 1024;
 
 /// An open connection: HTTP client, base URL and, for in-cluster endpoints,
 /// the port-forward that carries it (stopped on drop).
@@ -28,6 +31,8 @@ pub struct EsConnection {
     /// Opening a point in time failed with 400/403/404/405 (no privilege,
     /// or a server without PIT): page with plain `search_after` from now on.
     no_pit: AtomicBool,
+    /// [`MAX_ANSWER`]; tests lower it.
+    max_answer: usize,
     /// Carries in-cluster requests; closed with the connection.
     _tunnel: Option<ServiceTunnel>,
 }
@@ -161,11 +166,13 @@ pub async fn connect(
     endpoint: &EsEndpoint,
     auth: &EsAuth,
 ) -> Result<EsConnection, ElasticError> {
+    check_cluster_filter(endpoint)?;
     let mut builder = integration::http_builder(endpoint.skip_tls_verify);
     let mut resolved: Option<EsAuth> = None;
     let (base, tunnel) = match &endpoint.target {
         EsTarget::External { url } => {
             let parsed = check_external_url(url, auth)?;
+            builder = integration::external_builder(&parsed, endpoint.skip_tls_verify);
             (parsed.as_str().trim_end_matches('/').to_string(), None)
         }
         EsTarget::InCluster {
@@ -210,8 +217,14 @@ pub async fn connect(
         base,
         auth: header,
         no_pit: AtomicBool::new(false),
+        max_answer: MAX_ANSWER,
         _tunnel: tunnel,
     })
+}
+
+fn check_cluster_filter(endpoint: &EsEndpoint) -> Result<(), ElasticError> {
+    super::cluster_filter::check(endpoint.cluster_filter.as_ref(), endpoint.preset)
+        .map_err(ElasticError::Config)
 }
 
 /// The `_search` body of a history page, narrowed to the endpoint's
@@ -224,14 +237,12 @@ fn history_body(endpoint: &EsEndpoint, query: &HistoryQuery, pit: Option<&str>) 
 
 impl EsConnection {
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, ElasticError> {
-        let response = integration::send(request, self.auth.as_deref())
+        let response = integration::send(request, self.auth.as_deref(), self.max_answer)
             .await
-            .map_err(|e| {
-                if e.starts_with("Credentials contain") {
-                    ElasticError::Config(e)
-                } else {
-                    ElasticError::Connect(e)
-                }
+            .map_err(|e| match e {
+                SendError::Config(t) => ElasticError::Config(t),
+                SendError::Connect(t) => ElasticError::Connect(t),
+                SendError::TooLarge(limit) => ElasticError::TooLarge(limit),
             })?;
         if !(200..300).contains(&response.status) {
             return Err(ElasticError::Http {
@@ -263,6 +274,7 @@ impl EsConnection {
         query: &HistoryQuery,
     ) -> Result<HistoryPage, ElasticError> {
         validate_index_pattern(&endpoint.index_pattern)?;
+        check_cluster_filter(endpoint)?;
         let size = query.size.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
         let Some(cursor) = &query.search_after else {
             return self.first_page(endpoint, query, size).await;
@@ -524,6 +536,54 @@ pub async fn detect(client: Client) -> Result<Vec<DetectedService>, ElasticError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_page_over_the_limit_is_an_error_of_its_own() {
+        let hits = json!({ "hits": { "hits": [], "padding": "x".repeat(1024) } }).to_string();
+        // No point in time (404), then the page; then a second search.
+        let (url, _server) = crate::test_support::mock_server(vec![
+            (404, "{}".to_string()),
+            (200, hits.clone()),
+            (200, hits),
+        ])
+        .await;
+        let endpoint: EsEndpoint = serde_json::from_value(json!({
+            "target": { "kind": "external", "url": url }, "indexPattern": "logs-*"
+        }))
+        .expect("endpoint");
+        let query: HistoryQuery = serde_json::from_value(json!({
+            "namespace": "shop", "pod": "api-0", "from": "now-1h", "to": "now"
+        }))
+        .expect("query");
+        let mut conn = connect(None, &endpoint, &EsAuth::None)
+            .await
+            .expect("connect");
+        assert_eq!(conn.max_answer, 64 * 1024 * 1024);
+        conn.max_answer = 512;
+        let error = conn.search(&endpoint, &query).await.expect_err("too large");
+        assert_eq!(error, ElasticError::TooLarge(512));
+        // The connection is still good.
+        conn.max_answer = MAX_ANSWER;
+        conn.search(&endpoint, &query).await.expect("the next page");
+        assert_eq!(
+            ElasticError::TooLarge(MAX_ANSWER).to_string(),
+            "Elasticsearch sent an answer that is too large (over 64 MiB): narrow the time range or the namespaces"
+        );
+    }
+
+    #[test]
+    fn a_json_error_text_is_cut_as_any_other() {
+        let long = "x".repeat(5000);
+        let bodies = [
+            json!({ "error": { "root_cause": [{ "reason": long }] } }).to_string(),
+            json!({ "error": { "reason": long } }).to_string(),
+            json!({ "error": long }).to_string(),
+            long,
+        ];
+        for body in bodies {
+            assert_eq!(error_reason(&body, 500), "x".repeat(200));
+        }
+    }
     use crate::test_support::{mock_client, requests};
 
     /// `connect` reaches `eck_ca` only after `open_service_tunnel` checked

@@ -25,6 +25,7 @@ vi.mock("#lib/tauri.ts", async (importOriginal) => {
 });
 
 import { getPodContainers, streamPodLog, stopLogs } from "#lib/tauri.ts";
+import { LOG_SESSION_BYTES, lineBytes } from "#lib/log-budget.ts";
 import { app } from "./app.svelte";
 import { ALL_CONTAINERS, LogSession, RING_CAP } from "./logSession.svelte";
 
@@ -75,6 +76,21 @@ describe("LogSession", () => {
     expect(s.ring.lines).toHaveLength(0); // not flushed yet
     await vi.advanceTimersByTimeAsync(130);
     expect(s.ring.lines.map((l) => l.message)).toEqual(["one", "two"]);
+  });
+
+  it("holds at most 32 MiB, the lines not shown yet included", async () => {
+    const s = new LogSession("default", "api-0");
+    await s.open();
+    const most = "x".repeat(256 * 1024);
+    // More than the limit between two flushes, as when the window is throttled.
+    for (let i = 0; i < 100; i++) emitLine("7", most);
+    expect(s.ring.totalAppended).toBeGreaterThan(80);
+    await vi.advanceTimersByTimeAsync(130);
+    expect(s.ring.totalAppended).toBe(100);
+    const held = s.ring.lines.reduce((sum, l) => sum + lineBytes(l), 0);
+    expect(held).toBeLessThanOrEqual(LOG_SESSION_BYTES);
+    expect(s.ring.lines.length).toBeGreaterThan(40);
+    expect(s.ring.lines.at(-1)?.id).toBe(99);
   });
 
   it("switchContainer restarts the stream with the new container and clears the buffer", async () => {

@@ -12,6 +12,12 @@ inputs:
       full runtime set the previous inline apt-get step installed.
     required: false
     default: "false"
+  cache:
+    description: >-
+      Keep the .debs between runs. apt does not verify a cached .deb (see
+      install.sh), so a release build must pass "false".
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -27,6 +33,7 @@ runs:
       shell: bash
       run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
     - name: Restore the .deb cache
+      if: inputs.cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/tauri-linux-debs
@@ -37,4 +44,9 @@ runs:
       shell: bash
       env:
         INSTALL_RECOMMENDS: ${{ inputs.install-recommends }}
-      run: DEB_CACHE="$HOME/.cache/tauri-linux-debs" "${GITHUB_ACTION_PATH}/install.sh"
+        USE_CACHE: ${{ inputs.cache }}
+      run: |
+        if [ "$USE_CACHE" = "true" ]; then
+          export DEB_CACHE="$HOME/.cache/tauri-linux-debs"
+        fi
+        "${GITHUB_ACTION_PATH}/install.sh"

@@ -12,9 +12,39 @@ export type JsonLogView = {
   level: LogLevel | null;
   /** Recognised message, else first string field, else compact JSON. */
   message: string;
-  /** Remaining top-level fields, insertion order. */
+  /** Remaining top-level fields, insertion order, {@link TAIL_FIELDS} at most. */
   tail: { key: string; value: string }[];
+  rest: RestOfTail;
 };
+
+/** Most fields drawn on a collapsed row: a line of 256 KiB can have forty thousand. */
+export const TAIL_FIELDS = 50;
+
+/** Fields an expanded line shows at first, and more each time it is asked. */
+export const FIELDS_SHOWN = 500;
+
+/** The fields a collapsed row does not draw. */
+export type RestOfTail = {
+  count: number;
+  /** The names of those whose name or value contains `query`, whatever the case. */
+  matching: (query: string) => string[];
+};
+
+/** What is past {@link TAIL_FIELDS} of `items`; `field` reads the name and value of one. */
+export function restOfTail<T>(items: T[], field: (item: T) => [string, JsonValue]): RestOfTail {
+  const rest = items.slice(TAIL_FIELDS);
+  return {
+    count: rest.length,
+    matching: (query) => {
+      const q = query.toLowerCase();
+      const has = (text: string) => text.toLowerCase().includes(q);
+      return rest
+        .map(field)
+        .filter(([key, value]) => has(key) || has(typeof value === "string" ? value : jsonText(value)))
+        .map(([key]) => key);
+    },
+  };
+}
 
 const TIME_KEYS = ["@timestamp", "timestamp", "time", "ts", "t"];
 const LEVEL_KEYS = ["level", "severity", "lvl"];
@@ -51,7 +81,7 @@ export function mapLevel(raw: unknown): LogLevel | null {
     const s = raw.trim().toLowerCase();
     if (s === "") return null;
     if (/^\d+$/.test(s)) n = Number(s);
-    else return LEVEL_NAMES[s] ?? null;
+    else return Object.hasOwn(LEVEL_NAMES, s) ? LEVEL_NAMES[s] : null;
   } else if (typeof raw === "number" && Number.isFinite(raw)) {
     n = raw;
   }
@@ -137,9 +167,59 @@ function findKey(
   return null;
 }
 
-export function parseJsonLine(message: string): JsonLogView | null {
+/**
+ * Most levels of nesting read as JSON or ECS; a deeper line stays text. What
+ * reads a value calls itself once per level, and a container can write enough
+ * of them to use up the stack.
+ */
+export const MAX_JSON_DEPTH = 100;
+
+/** Whether `s` has over `max` occurrences of `char`. */
+function hasOver(s: string, char: string, max: number): boolean {
+  let at = -1;
+  for (let n = 0; n <= max; n++) {
+    at = s.indexOf(char, at + 1);
+    if (at === -1) return false;
+  }
+  return true;
+}
+
+/** Whether the JSON text `s` nests over the limit, read without parsing it. */
+function nestsTooDeep(s: string): boolean {
+  // Nearly every line ends here, for a fraction of what its parse costs.
+  const half = MAX_JSON_DEPTH / 2;
+  if (s.length <= 2 * MAX_JSON_DEPTH || !(hasOver(s, "{", half) || hasOver(s, "[", half))) return false;
+  let depth = 0;
+  let deepest = 0;
+  let inString = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inString) {
+      if (c === "\\") i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{" || c === "[") deepest = Math.max(deepest, ++depth);
+    else if (c === "}" || c === "]") depth--;
+  }
+  // Left open or closed twice, it is no JSON: the parse says so.
+  return deepest > MAX_JSON_DEPTH && depth === 0;
+}
+
+/** The JSON object a line may be, or null when it cannot be one. */
+function objectText(message: string): string | null {
   const s = message.replace(/^\uFEFF/, "").trim();
-  if (!s.startsWith("{") || !s.endsWith("}")) return null;
+  return s.startsWith("{") && s.endsWith("}") ? s : null;
+}
+
+/** Whether a line is left as text because it nests over {@link MAX_JSON_DEPTH} levels. */
+export function isTooDeep(message: string): boolean {
+  const s = objectText(message);
+  return s !== null && nestsTooDeep(s);
+}
+
+export function parseJsonLine(message: string): JsonLogView | null {
+  const s = objectText(message);
+  if (s === null || nestsTooDeep(s)) return null;
 
   let parsed: unknown;
   try {
@@ -191,11 +271,11 @@ export function parseJsonLine(message: string): JsonLogView | null {
     }
   }
 
-  const tail = compactFallback
-    ? []
-    : Object.keys(object)
-        .filter((k) => !consumed.has(k))
-        .map((key) => ({ key, value: displayText(compactValue(object[key])) }));
+  const others = compactFallback ? [] : Object.keys(object).filter((k) => !consumed.has(k));
+  const tail = others
+    .slice(0, TAIL_FIELDS)
+    .map((key) => ({ key, value: displayText(compactValue(object[key])) }));
+  const rest = restOfTail(others, (key) => [key, object[key]]);
 
-  return { object, time, level, message: displayText(text), tail };
+  return { object, time, level, message: displayText(text), tail, rest };
 }
