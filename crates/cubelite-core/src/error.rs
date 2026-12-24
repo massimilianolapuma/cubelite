@@ -22,6 +22,11 @@ pub enum KubeconfigError {
     #[error("kubernetes client error: {reason}")]
     ClientError { reason: String },
 
+    /// The proxy of a context cannot be used. Never quotes its URL, which can
+    /// hold a password.
+    #[error("context '{context}': {reason}")]
+    Proxy { context: String, reason: String },
+
     /// An underlying I/O error occurred while reading or writing a kubeconfig.
     #[error("I/O error: {source}")]
     Io {
