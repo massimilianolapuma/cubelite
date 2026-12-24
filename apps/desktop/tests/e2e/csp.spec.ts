@@ -25,7 +25,7 @@ test.beforeEach(async ({ page, baseURL }) => {
       const response = await route.fetch();
       const body = await response.text();
       // Tauri adds the hash of the page's own inline scripts at build time.
-      const hashes = [...body.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
+      const hashes = [...body.matchAll(/<script>([\s\S]*?)<\/script[^>]*>/gi)].map(
         ([, code]) => `'sha256-${createHash("sha256").update(code).digest("base64")}'`,
       );
       const policy = `${POLICY.replace(/;\s*$/, "")}; script-src 'self' ${hashes.join(" ")}`;

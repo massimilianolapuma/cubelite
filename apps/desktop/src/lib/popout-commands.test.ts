@@ -46,7 +46,7 @@ function read(file: string): Module {
   if (known) return known;
   const component = file.endsWith(".svelte");
   const text = readFileSync(file, "utf8");
-  const code = component ? [...text.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n") : text;
+  const code = component ? [...text.matchAll(/<script[^>]*>([\s\S]*?)<\/script[^>]*>/gi)].map((m) => m[1]).join("\n") : text;
   const source = ts.createSourceFile(`${file}.ts`, code, ts.ScriptTarget.Latest, true);
   const module: Module = { imports: new Map(), declarations: new Map(), top: new Set() };
   modules.set(file, module);
