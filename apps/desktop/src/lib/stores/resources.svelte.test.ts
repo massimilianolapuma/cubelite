@@ -51,6 +51,7 @@ import { resources } from "./resources.svelte";
 import { dynamic } from "./dynamic.svelte";
 import type { View } from "./app.svelte";
 import { app } from "./app.svelte";
+import { settings } from "./settings.svelte";
 import { scoped } from "./scoped-mock";
 
 function pod(name: string, namespace: string): PodInfo {
@@ -744,7 +745,7 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
     expect(listPods).toHaveBeenCalledTimes(2);
   });
 
-  it("a reload stalled for 10 s is overtaken; its late answer starts nothing", async () => {
+  it("a reload stalled for 35 s is overtaken; its late answer starts nothing", async () => {
     let releaseStalled!: () => void;
     let releaseNext!: () => void;
     vi.mocked(listPods)
@@ -758,8 +759,8 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
     // First reload at 1 s; it does not answer.
     await stream(10);
     expect(listPods).toHaveBeenCalledTimes(1);
-    // Events go on: up to 10 s after it started, nothing overtakes it.
-    await stream(99);
+    // Events go on: up to 35 s after it started, nothing overtakes it.
+    await stream(349);
     expect(listPods).toHaveBeenCalledTimes(1);
     // Once the bound has passed, the reload due runs.
     await stream(1);
@@ -786,6 +787,51 @@ describe("watch events reload the lists, at least once a second (#765)", () => {
     expect(listPods).toHaveBeenCalledTimes(before);
     await vi.advanceTimersByTimeAsync(1);
     expect(listPods).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it("a living cluster that takes 25 s to answer shows its lists, however many events come (#796)", async () => {
+    vi.mocked(listPods).mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve(scoped([pod("a", "default")])), 25_000)),
+    );
+    await stream(300);
+    expect(resources.pods).toHaveLength(1);
+    expect(listPods).toHaveBeenCalledTimes(2);
+  });
+
+  it("the timed refresh does not overtake a reload still running, nor wait for a load of what was cleared (#796)", async () => {
+    settings.refreshInterval.value = 10;
+    resources.startAutoRefresh();
+    try {
+      vi.mocked(listPods).mockImplementation(() => new Promise(() => {}));
+      emit();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listPods).toHaveBeenCalledTimes(1);
+      resources.clear();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listPods).toHaveBeenCalledTimes(2);
+    } finally {
+      resources.stopAutoRefresh();
+      settings.refreshInterval.value = 0;
+    }
+  });
+
+  it("the late answer of an overtaken load does not let the refresh overtake the one still running (#796)", async () => {
+    settings.refreshInterval.value = 10;
+    resources.startAutoRefresh();
+    try {
+      let releaseFirst!: () => void;
+      vi.mocked(listPods)
+        .mockImplementationOnce(() => new Promise((resolve) => (releaseFirst = () => resolve(scoped([])))))
+        .mockImplementation(() => new Promise(() => {}));
+      void resources.load();
+      void resources.load();
+      releaseFirst();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(listPods).toHaveBeenCalledTimes(2);
+    } finally {
+      resources.stopAutoRefresh();
+      settings.refreshInterval.value = 0;
+    }
   });
 
   it("clearing the lists drops a pending reload", async () => {
@@ -1132,7 +1178,8 @@ describe("an answer for a selection or a cluster that is no longer shown is drop
     const load = resources.load();
     otherSelection();
     pods.answer(scoped([pod("a", "default")]));
-    expect(await load).toBe(true);
+    // Not an answer about what is shown.
+    expect(await load).toBeNull();
     expect(resources.pods).toEqual([]);
     expect(resources.mainLoaded).toBe(false);
     expect(resources.loading).toBe(false);

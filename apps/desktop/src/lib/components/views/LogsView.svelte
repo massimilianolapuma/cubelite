@@ -48,21 +48,32 @@
 		return () => clearTimeout(debounceTimer);
 	});
 
+	let retries = $state(0);
 	// Workloads to narrow to (#529): StatefulSets and Jobs are loaded on
 	// demand, once per selection; DaemonSets (listed nowhere else) each time.
+	$effect(() => {
+		void [app.kubeconfigPath, contextKey(app.activeCluster), retries];
+		const key = app.namespaceKey;
+		// A switch clears the lists: they are asked for once it lands, or is cancelled (#798).
+		if (app.connecting !== null) return;
+		let current = true;
+		void untrack(async () => {
+			for (const kind of ['statefulsets', 'jobs'] as const) {
+				// Only the last request of any kind is kept: one more from here would
+				// take the place of the one asked for what is shown now (#798).
+				if (!current) return;
+				if (resources.loadedKinds[kind] !== key) await resources.loadKind(kind);
+			}
+		});
+		return () => (current = false);
+	});
 	let daemonsets = $state<WorkloadRef[]>([]);
 	let daemonsetsMissing = $state.raw<readonly NamespaceFailure[]>([]);
 	let daemonsetsFor = '';
-	let retries = $state(0);
 	$effect(() => {
 		const cluster = app.activeCluster;
 		const key = app.namespaceKey;
 		const namespaces = untrack(() => app.namespaces);
-		void untrack(async () => {
-			for (const kind of ['statefulsets', 'jobs'] as const) {
-				if (resources.loadedKinds[kind] !== key) await resources.loadKind(kind);
-			}
-		});
 		void retries;
 		// Asked again for the same: what is there stays until the answer.
 		const shownFor = JSON.stringify([app.kubeconfigPath, contextKey(cluster), key]);

@@ -29,7 +29,7 @@ import { mutations } from "./mutations.svelte";
 import { namespaceAccess } from "./namespace-access.svelte";
 import { openedContexts, sameContext } from "./opened-contexts.svelte";
 import { portforward } from "./portforward.svelte";
-import { resources } from "./resources.svelte";
+import { LOAD_STALL_MS, resources } from "./resources.svelte";
 import { settings } from "./settings.svelte";
 import { toasts } from "./toasts.svelte";
 
@@ -62,6 +62,13 @@ const MOVED = { keepView: true, memoryFollows: false };
 /** The unreachable screen's reason after a Cancel with no cluster to go back to (#693). */
 const CONNECTION_CANCELLED = "Connection cancelled";
 
+/** What the load of a connect says of the cluster; `reason` when it did not answer. */
+type Answer = { ok: true } | { ok: false; reason: string | null };
+
+/** The unreachable screen's reason when a connect stopped waiting (#796). */
+const NO_ANSWER_REASON = `No answer after ${LOAD_STALL_MS / 1000} seconds. If a sign-in is open, finish it: the cluster connects by itself.`;
+const NO_ANSWER: Answer = { ok: false, reason: NO_ANSWER_REASON };
+
 /**
  * How long a context write waits for the one sent before it. Writes keep the
  * order they were sent in, but one that never answers must not hold every
@@ -92,6 +99,8 @@ interface SwitchOrigin {
   /** Its connection state and reason, shown again at once on a return (#712). */
   state: ConnectionState;
   reason: string | null;
+  /** Its timed refresh was on: the switch stops it, the return starts it again (#796). */
+  autoRefresh: boolean;
 }
 
 class ClustersStore {
@@ -137,6 +146,16 @@ class ClustersStore {
   #known: ReadonlyMap<string, ContextInfo> = new Map();
   /** The last context write sent, settled or not: each write waits for the one before. */
   #contextWrites: Promise<unknown> = Promise.resolve();
+  /** The last time a load ended "unreachable" (`#answered`), another promise each time. */
+  #recovery: Promise<void> | null = null;
+
+  constructor() {
+    resources.onAnswer = () => this.#answered();
+    resources.onNoAnswer = () => {
+      // The wait had ended before the load did: what it says now is the cause.
+      if (this.unreachableReason === NO_ANSWER_REASON && app.connecting === null) this.unreachableReason = resources.error;
+    };
+  }
 
   /**
    * Write `name` as the kubeconfig's current-context once the write sent
@@ -195,6 +214,7 @@ class ClustersStore {
           context: this.#contextOf(app.activeCluster),
           state: this.connectionState,
           reason: this.unreachableReason,
+          autoRefresh: resources.autoRefresh,
         };
     this.#origin = origin;
     let landed = false;
@@ -202,6 +222,9 @@ class ClustersStore {
     // A scale still held in the debounce was made on the cluster being left:
     // drop it at the click, before any await lets its timer fire (#682).
     mutations.cancelDrafts();
+    resources.dropUntoldFallback();
+    // The refresh of the cluster left: it would overtake the target's first load.
+    resources.stopAutoRefresh();
     try {
       await resources.stopWatching();
       if (epoch !== this.#switchEpoch) return;
@@ -243,22 +266,15 @@ class ClustersStore {
       if (epoch !== this.#switchEpoch) return;
       // A probe refused with a 403 was answered: the lists say what is allowed (#764).
       if (health && !health.reachable && !isRefusal(health.error ?? "")) {
-        this.connectionState = "unreachable";
-        this.unreachableReason = health.error;
+        this.#unreachable(health.error);
         return;
       }
 
-      const ok = await resources.load();
-      if (epoch !== this.#switchEpoch) return;
-      this.connectionState = ok ? "connected" : "unreachable";
-      this.unreachableReason = ok ? null : resources.error;
-      if (ok) {
-        await resources.startWatching();
-        if (epoch !== this.#switchEpoch) return;
-        resources.applyRefreshInterval();
-        // Once per connect, in the background (#527).
-        void integrations.detect(name);
-      }
+      const answer = await this.#load(epoch);
+      if (answer === null) return;
+      if (!answer.ok) return this.#unreachable(answer.reason);
+      // Integrations are looked for once per connect, in the background (#527).
+      await this.#connected(epoch);
     } finally {
       if (epoch === this.#switchEpoch) {
         app.connecting = null;
@@ -451,6 +467,8 @@ class ClustersStore {
     if (activeMoved) {
       mutations.cancelDrafts();
       void resources.stopWatching();
+      // The new server was never connected (#796).
+      resources.stopAutoRefresh();
       resources.clear();
       this.connectionState = "unknown";
       this.unreachableReason = null;
@@ -676,18 +694,17 @@ class ClustersStore {
           })
         : Promise.resolve();
     // As retry() does, without waiting for the context write.
-    const ok = await resources.load();
-    if (epoch === this.#switchEpoch && app.activeCluster === from) {
-      this.connectionState = ok ? "connected" : "unreachable";
-      this.unreachableReason = ok ? null : resources.error;
-      if (ok) {
-        await resources.startWatching();
-        if (epoch === this.#switchEpoch) {
-          resources.applyRefreshInterval();
-          // What was found on its old server was forgotten.
-          if (origin.moved) void integrations.detect(from);
-        }
-      }
+    const recovery = this.#recovery;
+    // What the switch stopped. Not for another server: it was never connected.
+    if (origin.autoRefresh && !origin.moved) resources.startAutoRefresh();
+    const answer = await this.#load(epoch);
+    if (this.#recovery !== recovery) {
+      // Its state was "unreachable", and this load's answer has ended it.
+      await this.#recovery;
+    } else if (answer !== null && app.activeCluster === from) {
+      // What was found on its old server was forgotten.
+      if (answer.ok) await this.#connected(epoch, origin.moved);
+      else this.#unreachable(answer.reason);
     }
     await written;
   }
@@ -713,6 +730,8 @@ class ClustersStore {
       this.contexts = this.contexts.map((c) => ({ ...c, is_active: c.name === stay }));
     }
     resources.stopAutoRefresh();
+    // The lists the switch asked for would end the state below when they arrive (#796).
+    resources.clear();
     this.connectionState = "unreachable";
     this.unreachableReason = CONNECTION_CANCELLED;
     await resources.stopWatching();
@@ -735,16 +754,68 @@ class ClustersStore {
     // Fresh discovery first: the loads below wait for it.
     if (app.activeCluster) void dynamic.discover(app.activeCluster, true);
     const epoch = this.#switchEpoch;
-    const ok = await resources.load();
+    const recovery = this.#recovery;
+    const answer = await this.#load(epoch);
     // A switch started meanwhile: the state and the watches are its own.
-    if (epoch !== this.#switchEpoch) return;
-    this.connectionState = ok ? "connected" : "unreachable";
-    this.unreachableReason = ok ? null : resources.error;
-    if (ok) {
-      await resources.startWatching();
-      resources.applyRefreshInterval();
-      if (app.activeCluster) void integrations.detect(app.activeCluster);
+    if (answer === null) return;
+    // This load, or another one meanwhile, has ended "unreachable" already.
+    if (this.#recovery !== recovery) return void (await this.#recovery);
+    if (answer.ok) return this.#connected(epoch);
+    this.#unreachable(answer.reason);
+  }
+
+  /** The active cluster did not answer. The timed refresh goes on if it was on, and is not started here (#796). */
+  #unreachable(reason: string | null): void {
+    this.connectionState = "unreachable";
+    this.unreachableReason = reason;
+  }
+
+  /**
+   * Load the lists and say whether the cluster answered. A load that was
+   * overtaken does not know: the one that overtook it says so, and with none
+   * (other namespaces are shown, and nobody asked for them) another is made.
+   * All of it takes LOAD_STALL_MS at most, however many loads that is: a request
+   * may never end. An answer that comes later still counts (`#answered`).
+   * Null once `epoch` is over: what is on screen is somebody else's then.
+   */
+  async #load(epoch: number): Promise<Answer | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<"expired">((resolve) => (timer = setTimeout(() => resolve("expired"), LOAD_STALL_MS)));
+    try {
+      let load = resources.load();
+      for (;;) {
+        const answered = await Promise.race([load, expired]);
+        if (epoch !== this.#switchEpoch) return null;
+        if (answered === "expired") return NO_ANSWER;
+        if (answered !== null) return answered ? { ok: true } : { ok: false, reason: resources.error };
+        const later = resources.latestLoad;
+        load = later !== null && later !== load ? later : resources.load();
+      }
+    } finally {
+      clearTimeout(timer);
     }
+  }
+
+  /**
+   * A load of the cluster on screen was answered (#796). Shown as unreachable,
+   * it no longer is, whoever asked: a namespace choice, the timed refresh, a
+   * Retry. While a switch runs the state is the switch's to say.
+   */
+  #answered(): void {
+    if (this.connectionState !== "unreachable" || app.connecting !== null || app.activeCluster === null) return;
+    // Its kinds, if it never told them; a Retry has asked already.
+    void dynamic.discover(app.activeCluster);
+    this.#recovery = this.#connected(this.#switchEpoch);
+  }
+
+  /** The active cluster answered: connected, watched and refreshed; `detect`: its integrations are looked for. */
+  async #connected(epoch: number, detect = true): Promise<void> {
+    this.connectionState = "connected";
+    this.unreachableReason = null;
+    await resources.startWatching();
+    if (epoch !== this.#switchEpoch) return;
+    resources.startAutoRefresh();
+    if (detect && app.activeCluster) void integrations.detect(app.activeCluster);
   }
 }
 

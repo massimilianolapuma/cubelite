@@ -189,6 +189,24 @@ describe.each(["preferences", "file-change"] as const)("the active context means
     expect(sent.filter((s) => s.startsWith("watch"))).toEqual([`watch ${B}`, `watch ${B}`]);
   });
 
+  it("does not refresh the new server by the old one's timer when it does not answer", async () => {
+    settings.refreshInterval.value = 10;
+    vi.useFakeTimers();
+    resources.startAutoRefresh();
+    try {
+      repoint();
+      vi.mocked(tauri.listPods).mockReset().mockRejectedValue(new Error("down"));
+      await clusters.reloadKubeconfig(reason);
+      expect(clusters.connectionState).toBe("unreachable");
+      expect(tauri.listPods).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(tauri.listPods).toHaveBeenCalledTimes(1);
+    } finally {
+      resources.stopAutoRefresh();
+      vi.useRealTimers();
+    }
+  });
+
   it("clears the old rows in the same step as the new path: nothing on screen can be acted on", async () => {
     repoint();
     const contexts = deferred<ContextInfo[]>();
@@ -331,6 +349,21 @@ describe.each(["preferences", "file-change"] as const)("the active context means
     pods.resolve(scoped([podOf(A)]));
     await retrying;
     expect([clusters.connectionState, clusters.unreachableReason, nodes()]).toEqual(["unreachable", "b is down", []]);
+  });
+
+  it("a load of the old server that answers late does not make the new one, unreachable, connected (#796)", async () => {
+    const pods = deferred<ReturnType<typeof scoped<PodInfo>>>();
+    vi.mocked(tauri.listPods).mockReturnValueOnce(pods.promise);
+    const refreshing = resources.load();
+    repoint();
+    vi.mocked(tauri.listPods).mockRejectedValueOnce(new Error("b is down"));
+    await clusters.reloadKubeconfig(reason);
+    pods.resolve(scoped([podOf(A)]));
+    await refreshing;
+    expect([clusters.connectionState, clusters.unreachableReason, nodes()]).toEqual(["unreachable", "b is down", []]);
+    // Its own next answer does.
+    await resources.load();
+    expect([clusters.connectionState, nodes()]).toEqual(["connected", [B]]);
   });
 
   it("says so", async () => {
@@ -501,6 +534,18 @@ describe("a reload while a switch is in flight", () => {
     expect(vi.mocked(tauri.discoverResourceKinds).mock.calls.map(([, c]) => c)).toEqual(["default"]);
     expect(dynamic.customKnown).toBe(true);
     expect(vi.mocked(tauri.integrationsDetect).mock.calls.map(([, c]) => c)).toEqual(["default"]);
+  });
+
+  it("a Cancel back to it does not start the refresh the old server had", async () => {
+    expect(resources.autoRefresh).toBe(true);
+    vi.mocked(tauri.probeCluster).mockReturnValueOnce(new Promise(() => {}));
+    void clusters.switchCluster("lab");
+    await vi.waitFor(() => expect(app.activeCluster).toBe("lab"));
+    specs[BOTH].default = { source: "/x/a.yaml", server: B };
+    await clusters.reloadKubeconfig("file-change");
+    vi.mocked(tauri.listPods).mockRejectedValue(new Error("down"));
+    await clusters.cancelSwitch();
+    expect([app.activeCluster, clusters.connectionState, resources.autoRefresh]).toEqual(["default", "unreachable", false]);
   });
 
   it("a Cancel back to it goes to the view left, and says nothing of its state until it answers", async () => {
