@@ -1,12 +1,13 @@
-//! A proxy taken from the environment says how the app was started, not which
-//! cluster a context means.
+//! A proxy says how a cluster is reached, not which one it is: another one
+//! in the kubeconfig ends the open connections, as the same address can be
+//! another cluster behind it, and asks for no credentials again.
 //!
 //! One test in a binary of its own: it sets the process environment.
 
 use cubelite_core::Reached;
 
 #[tokio::test]
-async fn the_proxy_of_the_environment_does_not_change_the_cluster() {
+async fn a_proxy_counts_for_the_way_to_a_cluster_not_for_the_cluster() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config");
     let write = |more: &str| {
@@ -24,12 +25,28 @@ async fn the_proxy_of_the_environment_does_not_change_the_cluster() {
         std::env::remove_var(name);
     }
     write("");
-    let without = now().await;
+    let direct = now().await;
+    assert!(direct == now().await);
+    let mut ways = vec![direct.clone()];
+    let mut other_way = |way: Reached, what: &str| {
+        assert!(!ways.contains(&way), "{what}: the same way");
+        assert_eq!(way.identity(), direct.identity(), "{what}");
+        ways.push(way);
+    };
+
     std::env::set_var("HTTPS_PROXY", "http://proxy.example:3128");
-    assert!(without == now().await, "HTTPS_PROXY");
+    other_way(now().await, "HTTPS_PROXY");
     std::env::set_var("NO_PROXY", "api.example");
-    assert!(without == now().await, "NO_PROXY");
-    // Nor does one in the file.
-    write(", proxy-url: 'socks5://127.0.0.1:1080'");
-    assert!(without == now().await, "proxy-url");
+    assert!(direct == now().await, "NO_PROXY");
+    for url in [
+        "http://127.0.0.1:1080",
+        "socks5://127.0.0.1:1080",
+        "socks5://127.0.0.1:1081",
+        "socks5://me:one@127.0.0.1:1081",
+        "socks5://me:two@127.0.0.1:1081",
+    ] {
+        write(&format!(", proxy-url: '{url}'"));
+        other_way(now().await, url);
+        assert!(now().await == now().await, "{url}");
+    }
 }

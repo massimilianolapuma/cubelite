@@ -64,7 +64,8 @@ graph TB
 | `resources.rs` | `PodInfo`, `NamespaceInfo`, `DeploymentInfo` — serde-serialisable API response models |
 | `types.rs` | `KubeConfigFile`, `NamedContext`, `NamedCluster`, `NamedUser`, `ContextDetails`, `ClusterDetails`, `ContextInfo` — domain types mirroring the kubeconfig spec |
 | `watcher.rs` | `ResourceWatcher`, `WatchEvent`, `ResourceInfo`, `ResourceType` — kube-rs watch streaming over Pods, Namespaces, and Deployments |
-| `error.rs` | `KubeconfigError` enum (FileNotFound, ParseError, MergeError, ClientError, Io, WatchError); `ContextError` enum (NotFound, Kubeconfig) |
+| `proxy.rs` | The proxy of a cluster (`proxy-url`, else `HTTPS_PROXY` / `HTTP_PROXY` and `NO_PROXY` as Go reads them) and the client that goes through it |
+| `error.rs` | `KubeconfigError` enum (FileNotFound, ParseError, MergeError, ClientError, Proxy, Io, WatchError); `ContextError` enum (NotFound, Kubeconfig) |
 
 ### `apps/desktop` — Tauri v2 + Svelte 5
 
