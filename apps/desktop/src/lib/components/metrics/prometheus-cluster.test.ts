@@ -175,6 +175,12 @@ describe("Overview alerts (#530)", () => {
     await promOverview.load(clock);
     await waitFor(() => expect(screen.getAllByTestId("alert-row")).toHaveLength(8));
     expect(screen.getByTestId("alerts-toggle")).toHaveTextContent("Show 3 more");
+
+    // Nor on the server a kubeconfig reload made of the context.
+    await fireEvent.click(screen.getByTestId("alerts-toggle"));
+    app.repointed([app.activeCluster!]);
+    await promOverview.load(clock);
+    await waitFor(() => expect(screen.getAllByTestId("alert-row")).toHaveLength(8));
   });
 
   it("has no toggle when every alert fits (#568)", async () => {

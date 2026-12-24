@@ -64,6 +64,13 @@ function identity(view: KindView): { group: string; plural: string } {
   return parseCustomView(view) ?? { group: "", plural: view };
 }
 
+/** `record` without `key`. */
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const rest = { ...record };
+  delete rest[key];
+  return rest;
+}
+
 class DynamicStore {
   tables = $state<Partial<Record<KindView, ResourceTable>>>({});
   /** Why a kind's last load failed; a kind with rows and an error shows the error. */
@@ -97,17 +104,23 @@ class DynamicStore {
     return run;
   }
 
+  /** `context` means another server now: what the old one serves is not known of it. */
+  forget(context: string): void {
+    this.#kinds = without(this.#kinds, context);
+    this.#failed = without(this.#failed, context);
+    delete this.#pending[context];
+  }
+
   async #runDiscovery(context: string): Promise<void> {
+    const at = app.repointsOf(context);
     try {
       const kinds = await discoverResourceKinds(app.kubeconfigPath, context);
+      if (at !== app.repointsOf(context)) return;
       if (!Array.isArray(kinds)) throw new Error("no discovery answer");
       this.#kinds = { ...this.#kinds, [context]: kinds };
-      if (context in this.#failed) {
-        const failed = { ...this.#failed };
-        delete failed[context];
-        this.#failed = failed;
-      }
+      if (context in this.#failed) this.#failed = without(this.#failed, context);
     } catch {
+      if (at !== app.repointsOf(context)) return;
       // Unknown discovery: nothing greyed, registry versions used.
       if (!(context in this.#kinds)) this.#failed = { ...this.#failed, [context]: true };
     }

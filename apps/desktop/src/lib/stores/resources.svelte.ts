@@ -54,7 +54,7 @@ import { isKindView } from "#lib/resource-kinds.ts";
 import { ask, chunks, kept, NOTHING_HELD, settle, type HeldFor, type ListFailure, type ScopedAnswer } from "#lib/scoped-list.ts";
 import { needsAttention } from "#lib/status.ts";
 import { app } from "./app.svelte";
-import { onScreen } from "./cluster-ref";
+import { clusterRef, onScreen } from "./cluster-ref";
 import { dynamic } from "./dynamic.svelte";
 import { namespaceAccess } from "./namespace-access.svelte";
 import { namespaceMemory } from "./namespace-memory.svelte";
@@ -338,16 +338,17 @@ class ResourcesStore {
    * chosen none: show the context's namespace instead, and say so (#764).
    */
   async #fallBack(cluster: string, namespace: string): Promise<boolean> {
+    const on = clusterRef(cluster);
     app.namespaces = [namespace];
     app.fellBackTo = namespace;
     const answered = await this.#reselected();
     // Not once the user has chosen, or left (a cancelled switch included).
-    if (answered && app.fellBackTo === namespace && onScreen({ kubeconfig: app.kubeconfigPath, cluster })) {
+    if (answered && app.fellBackTo === namespace && onScreen(on)) {
       this.#tell(fallbackText(cluster, namespace, this.listRefused("pods")));
       // Remembered as a choice is: the next time the cluster opens on it. Not one
       // the cluster does not have: that would be left out then, each time.
       const missing = this.namespaces.length > 0 && !this.namespaces.some((ns) => ns.name === namespace);
-      if (!missing) namespaceMemory.store(cluster, [namespace]);
+      if (!missing && app.memoryFollows) namespaceMemory.store(cluster, [namespace]);
     }
     return answered;
   }
@@ -361,7 +362,7 @@ class ResourcesStore {
   #goneSinceRestore(cluster: string, refused: boolean): readonly string[] {
     const restore = app.unsettledRestore;
     if (restore === null || restore.gone.length > 0) return [];
-    if (!onScreen({ kubeconfig: app.kubeconfigPath, cluster })) return [];
+    if (!onScreen(clusterRef(cluster))) return [];
     if (refused) app.unsettledRestore = null;
     if (this.namespaces.length === 0) return [];
     const there = new Set(this.namespaces.map((ns) => ns.name));
@@ -392,9 +393,9 @@ class ResourcesStore {
    */
   #settleRestore(cluster: string): void {
     const gone = app.unsettledRestore?.gone ?? [];
-    if (gone.length === 0 || !onScreen({ kubeconfig: app.kubeconfigPath, cluster })) return;
+    if (gone.length === 0 || !onScreen(clusterRef(cluster))) return;
     app.unsettledRestore = null;
-    namespaceMemory.leaveOut(cluster, gone);
+    if (app.memoryFollows) namespaceMemory.leaveOut(cluster, gone);
     // What the app fell back to is said by its own toast.
     this.#tell(leftOutToast(cluster, gone, app.fellBackTo === null ? app.namespaces : undefined));
   }

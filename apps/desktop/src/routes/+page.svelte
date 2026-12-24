@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { setMode } from 'mode-watcher';
 	import { listen } from '@tauri-apps/api/event';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -13,6 +13,8 @@
 	import IntegrationsBanner from '#lib/components/IntegrationsBanner.svelte';
 	import ConnectingOverlay from '#lib/components/ui/ConnectingOverlay.svelte';
 	import Toaster from '#lib/components/ui/Toaster.svelte';
+	import Button from '#lib/components/ui/Button.svelte';
+	import EmptyStateView from '#lib/components/views/EmptyStateView.svelte';
 	import UnreachableView from '#lib/components/views/UnreachableView.svelte';
 	import { viewEntry } from '#lib/components/views/index.ts';
 	import LogPanel from '#lib/components/logpanel/LogPanel.svelte';
@@ -72,6 +74,13 @@
 		document.documentElement.dataset.appReady = 'true';
 	}
 
+	/** From "No cluster open", whose button goes with it: the focus goes to the title of the view that comes. */
+	async function toAllClusters() {
+		app.navigate('dashboard');
+		await tick();
+		document.querySelector<HTMLElement>('[data-all-clusters]')?.focus();
+	}
+
 	onMount(() => {
 		// Pop-out log windows share the appearance preferences.
 		applyDensity(settings.density.value);
@@ -92,8 +101,7 @@
 				unKubeconfigChanged = await listen(KUBECONFIG_CHANGED, () => {
 					void clusters.reloadKubeconfig('file-change');
 				});
-				const active =
-					clusters.contexts.find((c) => c.is_active)?.name ?? clusters.contexts[0]?.name ?? null;
+				const active = clusters.firstContext();
 				app.activeCluster = active;
 				if (active) {
 					app.view = 'overview';
@@ -235,7 +243,13 @@
 		<div class="relative flex min-h-40 min-w-0 grow basis-56" bind:clientWidth={layout.contentWidth}>
 			<main class="card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-surface-container">
 				<div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
-					{#if app.view !== 'dashboard' && clusters.connectionState === 'unreachable'}
+					{#if app.view !== 'dashboard' && app.activeCluster === null}
+						<!-- Contexts, and none that connects by itself (`clusters.firstContext`): a
+						     view of a cluster would show its lists loading for ever. -->
+						<EmptyStateView title="No cluster open" message="Open a cluster to see what runs on it.">
+							<Button variant="tonal" onclick={toAllClusters}>All Clusters</Button>
+						</EmptyStateView>
+					{:else if app.view !== 'dashboard' && clusters.connectionState === 'unreachable'}
 						<UnreachableView />
 					{:else}
 						<Current {...entry.props ?? {}} />

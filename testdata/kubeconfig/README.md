@@ -50,6 +50,9 @@ Create a directory `<case>/` with one or more kubeconfig files and an
       "server": "https://prod-1.example.com:6443",
       "user": "team-a",
       "namespace": "default",
+      "file": "01-config.yaml",
+      "cluster_file": "01-config.yaml",
+      "user_file": "01-config.yaml",
       "auth": { "kind": "token", "token": "fake-token-1" }
     }
   ],
@@ -72,6 +75,8 @@ Create a directory `<case>/` with one or more kubeconfig files and an
 | `contexts[].cluster`, `.user` | Names the winning context entry references (`null` when absent). |
 | `contexts[].server` | Server of the cluster the context connects to: the entry of the context's own file, else the first file that defines the name (#543); `null` when no file defines it. |
 | `contexts[].namespace` | Effective namespace (`default` when the context sets none). |
+| `contexts[].file` | The file the context comes from. |
+| `contexts[].cluster_file`, `.user_file` | The files `server` and `auth` come from; `null` when no file defines the cluster or the user. |
 | `contexts[].auth` | Credential of the user the context authenticates with, resolved like `server`. |
 | `sources` | One entry per kubeconfig file, in merge order; `file` is the path relative to the case directory. |
 | `sources[].contexts` | Contexts the file contributes to the merge. |

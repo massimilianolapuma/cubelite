@@ -22,7 +22,7 @@ use crate::{
     cluster_identity::{Cluster, Reached},
     error::{api_error, KubeconfigError},
     helm::{latest_releases, HelmReleaseInfo},
-    kubeconfig::split_kubeconfig_spec,
+    kubeconfig::{split_kubeconfig_spec, supplying_file},
     metrics::{
         parse_cpu_millis, parse_memory_bytes, pod_metrics_from_item, NodeCapacityInfo,
         PodMetricsInfo,
@@ -1032,26 +1032,33 @@ pub fn merged_kubeconfig(
     Ok(merged)
 }
 
-/// Replace the content of the cluster and user that `context` references in
-/// `merged` with the entries of the first file in `files` that defines
-/// `context`, when that file defines them. Anything else is left as merged.
+/// Give the cluster and user that `context` references in `merged` the content
+/// they have in the file [`supplying_file`] names, the one the context list
+/// reports. Anything else is left as merged.
 fn prefer_context_file_entries(merged: &mut Kubeconfig, files: &[Kubeconfig], context: &str) {
-    let Some((own, details)) = files.iter().find_map(|file| {
+    let Some((own, details)) = files.iter().enumerate().find_map(|(i, file)| {
         file.contexts
             .iter()
             .find(|c| c.name == context)
-            .map(|c| (file, c.context.as_ref()))
+            .map(|c| (i, c.context.as_ref()))
     }) else {
         return;
     };
     let Some(details) = details else {
         return;
     };
-    replace_named(&mut merged.clusters, &own.clusters, &details.cluster, |c| {
-        &c.name
+    let cluster = &details.cluster;
+    let supplier = supplying_file(files, own, |f| {
+        f.clusters.iter().any(|c| &c.name == cluster)
     });
+    if let Some(file) = supplier.and_then(|i| files.get(i)) {
+        replace_named(&mut merged.clusters, &file.clusters, cluster, |c| &c.name);
+    }
     if let Some(user) = details.user.as_deref() {
-        replace_named(&mut merged.auth_infos, &own.auth_infos, user, |u| &u.name);
+        let supplier = supplying_file(files, own, |f| f.auth_infos.iter().any(|u| u.name == user));
+        if let Some(file) = supplier.and_then(|i| files.get(i)) {
+            replace_named(&mut merged.auth_infos, &file.auth_infos, user, |u| &u.name);
+        }
     }
 }
 

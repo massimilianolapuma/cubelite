@@ -38,6 +38,25 @@ async function chooseInCluster() {
 }
 
 describe("ElasticPreferences (#501)", () => {
+  it("services found on the server the context was before a kubeconfig reload are not offered", async () => {
+    const found = [{ kind: "elasticsearch" as const, namespace: "logging", name: "of-the-old-one", port: 9200, https: true }];
+    vi.mocked(elasticDetect).mockResolvedValueOnce(found);
+    await chooseInCluster();
+    await fireEvent.click(screen.getByRole("button", { name: "Detect" }));
+    await screen.findByRole("button", { name: /Use elasticsearch/ });
+    app.repointed(["prod"]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Use elasticsearch/ })).toBeNull());
+
+    // Nor those a Detect still running finds there.
+    let answer!: (services: typeof found) => void;
+    vi.mocked(elasticDetect).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await fireEvent.click(screen.getByRole("button", { name: "Detect" }));
+    app.repointed(["prod"]);
+    answer(found);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Detect" })).toBeEnabled());
+    expect(screen.queryByRole("button", { name: /Use elasticsearch/ })).toBeNull();
+  });
+
   it("detects services and fills the in-cluster target", async () => {
     vi.mocked(elasticDetect).mockResolvedValueOnce([
       { kind: "elasticsearch", namespace: "logging", name: "quickstart-es-http", port: 9200, https: true },

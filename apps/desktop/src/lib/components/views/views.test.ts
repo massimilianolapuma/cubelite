@@ -37,6 +37,7 @@ import PodsView from "./PodsView.svelte";
 import PodDrawer from "#lib/components/pods/PodDrawer.svelte";
 import { app } from "#lib/stores/app.svelte.ts";
 import { clusters } from "#lib/stores/clusters.svelte.ts";
+import { openedContexts } from "#lib/stores/opened-contexts.svelte.ts";
 import { resources } from "#lib/stores/resources.svelte.ts";
 import { health } from "#lib/stores/health.svelte.ts";
 import { listEvents, listNamespaces, listPods, type EventInfo, type PodInfo } from "#lib/tauri.ts";
@@ -63,6 +64,7 @@ function pod(overrides: Partial<PodInfo> = {}): PodInfo {
 }
 
 beforeEach(() => {
+  openedContexts.reset();
   app.view = "overview";
   app.activeCluster = "prod";
   app.namespaces = null;
@@ -76,6 +78,8 @@ beforeEach(() => {
     { name: "prod", cluster_server: "https://prod:6443", namespace: "default", is_active: true },
     { name: "staging", cluster_server: "https://staging:6443", namespace: "default", is_active: false },
   ];
+  // The active one was opened.
+  openedContexts.record(clusters.contexts[0]);
   clusters.identityColors = { prod: "blue", staging: "magenta" };
   clusters.loaded = true;
   clusters.error = null;
@@ -255,7 +259,18 @@ describe("AllClustersView", () => {
     expect(screen.getByText("Unknown")).toBeInTheDocument();
   });
 
+  it("says of a context never opened that it is not checked until it is, and does not count it as watched", () => {
+    render(AllClustersView);
+    const card = (name: string) => screen.getByText(name).closest<HTMLElement>("[data-tint]")!;
+    expect(card("staging")).toHaveTextContent("Not checked until you open it");
+    expect(card("staging")).toHaveAccessibleName("staging, Unknown, not checked until you open it");
+    expect(card("prod")).not.toHaveTextContent("Not checked");
+    expect(screen.getByText("Contexts watched").closest(".card")).toHaveTextContent("1");
+    expect(screen.getByText(/^2 contexts/)).toBeInTheDocument();
+  });
+
   it("aggregates stats across clusters and shows bars on every online card", () => {
+    for (const c of clusters.contexts) openedContexts.record(c);
     resources.pods = [pod(), pod({ name: "api-1", ready: false, phase: "Pending" })];
     health.byContext = {
       staging: {
@@ -280,6 +295,8 @@ describe("AllClustersView", () => {
     // 2 live pods on prod + 30 probed on staging.
     expect(screen.getByText("2 contexts · 32 pods")).toBeInTheDocument();
     expect(screen.getByText("32")).toBeInTheDocument();
+    // staging was opened before: both are watched.
+    expect(screen.getByText("Contexts watched").closest(".card")).toHaveTextContent("2");
     // 1 live issue pod on prod + 3 on staging.
     expect(screen.getByText("4")).toBeInTheDocument();
     // staging has probe capacity; prod has no metrics loaded.
@@ -376,6 +393,7 @@ describe("AllClustersView", () => {
   });
 
   it("gives every card a disc that shows on the card, and a name that says the cluster and its health", () => {
+    for (const c of clusters.contexts) openedContexts.record(c);
     render(AllClustersView);
     const staging = screen.getByText("staging").closest<HTMLElement>("[data-tint]")!;
     expect(staging).toHaveAccessibleName("staging, Unknown");

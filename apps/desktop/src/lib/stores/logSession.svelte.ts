@@ -144,8 +144,12 @@ export class LogSession {
   async open(): Promise<void> {
     const kc = app.kubeconfigPath;
     const ctx = app.activeCluster ?? undefined;
+    const generation = this.#generation;
     try {
-      this.containers = await getPodContainers(kc, this.namespace, this.pod, ctx);
+      const containers = await getPodContainers(kc, this.namespace, this.pod, ctx);
+      // Closed meanwhile: a stream started now would belong to nobody.
+      if (generation !== this.#generation) return;
+      this.containers = containers;
       if (
         this.container !== ALL_CONTAINERS &&
         (!this.container || !this.containers.some((c) => c.name === this.container))

@@ -21,7 +21,7 @@ Prefer the keyboard? **⌘K** opens the command palette — type a context or vi
 
 Select a namespace in the top bar, then move through the resource tabs: Pods, Deployments, Services, Secrets, ConfigMaps, Ingresses, Nodes, Jobs, StatefulSets, CronJobs, PVCs, Helm releases. Pod lists update live via the Kubernetes watch API — no manual refresh.
 
-The **All Clusters** dashboard aggregates health across every context: online, offline, or RBAC-limited, at a glance.
+The **All Clusters** dashboard shows the health of the active context and of every context you have opened before: online, offline, or RBAC-limited, at a glance. A context you have never opened says "Not checked until you open it": checking it would run its credential plugin and send its credentials, so CubeLite waits for you to open it once.
 
 ## 4. Work with a pod
 

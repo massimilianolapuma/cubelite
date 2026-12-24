@@ -9,6 +9,7 @@
 	import { logs, type LevelFilter } from '#lib/stores/logs.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { contextKey } from '#lib/stores/cluster-ref.ts';
 	import { elastic } from '#lib/stores/elastic.svelte.ts';
 	import { matchesSelector, parseLabelSelector } from '#lib/k8s-match.ts';
 	import { UI_LINK_CLASS } from '#lib/integration.ts';
@@ -64,7 +65,7 @@
 		});
 		void retries;
 		// Asked again for the same: what is there stays until the answer.
-		const shownFor = JSON.stringify([app.kubeconfigPath, cluster, key]);
+		const shownFor = JSON.stringify([app.kubeconfigPath, contextKey(cluster), key]);
 		if (daemonsetsFor !== shownFor) {
 			daemonsetsFor = shownFor;
 			daemonsets = [];
@@ -138,7 +139,7 @@
 
 	// (Re)start the aggregated stream when cluster/namespace/selector change.
 	$effect(() => {
-		void [app.activeCluster, app.namespaceKey];
+		void [contextKey(app.activeCluster), app.namespaceKey];
 		const pods = streamedPods;
 		void logs.start(pods);
 		return () => void logs.stop();
@@ -150,6 +151,7 @@
 	$effect(() => {
 		const m = mapping;
 		const cluster = endpoint ? app.activeCluster : null;
+		void contextKey(cluster);
 		untrack(() => logs.setHistory(m, cluster));
 	});
 	const history = $derived(logs.source === 'history' ? logs.history : null);

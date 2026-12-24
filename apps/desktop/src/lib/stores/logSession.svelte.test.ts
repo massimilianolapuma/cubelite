@@ -57,6 +57,17 @@ describe("LogSession", () => {
     expect(s.status).toBe("streaming");
   });
 
+  it("closed while it still asks for the containers: no stream starts", async () => {
+    let answer!: (containers: ContainerDetail[]) => void;
+    vi.mocked(getPodContainers).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const s = new LogSession("default", "api-0");
+    const opening = s.open();
+    await s.close();
+    answer([]);
+    await opening;
+    expect(streamPodLog).not.toHaveBeenCalled();
+  });
+
   it("batches incoming lines into the ring on the flush interval", async () => {
     const s = new LogSession("default", "api-0");
     await s.open();

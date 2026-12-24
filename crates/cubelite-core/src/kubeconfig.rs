@@ -47,12 +47,38 @@ pub struct KubeConfig {
     context_sources: HashMap<String, PathBuf>,
     /// Per requested file: context names hidden by an earlier file.
     shadowed: HashMap<PathBuf, Vec<String>>,
-    /// Per loaded file: the clusters it defines, so a context resolves its
-    /// cluster against the file that defines the context (#543).
-    file_clusters: HashMap<PathBuf, Vec<NamedCluster>>,
+    /// The loaded files in merge order with the clusters and users each
+    /// defines, so a context resolves both against the file that defines the
+    /// context (#543).
+    files: Vec<LoadedFile>,
     /// Per loaded file: cluster and user names an earlier file defines
     /// differently.
     redefined: HashMap<PathBuf, Redefined>,
+}
+
+/// What one loaded file defines that a context may use.
+#[derive(Debug, Clone)]
+struct LoadedFile {
+    path: PathBuf,
+    clusters: Vec<NamedCluster>,
+    users: Vec<String>,
+}
+
+/// The one of `files` whose definition of a cluster or user a context of
+/// `files[own]` uses: its own file when that one defines the name, else the
+/// first that does (#543). `None` when no file does.
+///
+/// The context list and the client both ask here, so what the list says about
+/// where a server or a credential comes from is what a connection uses.
+pub(crate) fn supplying_file<F>(
+    files: &[F],
+    own: usize,
+    defines: impl Fn(&F) -> bool,
+) -> Option<usize> {
+    if files.get(own).is_some_and(&defines) {
+        return Some(own);
+    }
+    files.iter().position(defines)
 }
 
 /// Cluster and user names a file defines differently from an earlier file.
@@ -211,7 +237,7 @@ impl KubeConfig {
         let mut first_current_context: Option<String> = None;
         let mut context_sources = HashMap::new();
         let mut shadowed: HashMap<PathBuf, Vec<String>> = HashMap::new();
-        let mut file_clusters = HashMap::new();
+        let mut files = Vec::with_capacity(existing.len());
         let mut redefined = HashMap::new();
         let mut seen_clusters = SeenEntries::new();
         let mut seen_users = SeenEntries::new();
@@ -231,7 +257,11 @@ impl KubeConfig {
                     users: note_redefinitions(&mut seen_users, path, users),
                 },
             );
-            file_clusters.insert(path.clone(), raw.clusters.clone());
+            files.push(LoadedFile {
+                path: path.clone(),
+                clusters: raw.clusters.clone(),
+                users: raw.users.iter().map(|u| u.name.clone()).collect(),
+            });
 
             // The first non-empty current-context wins; kubectl treats
             // `current-context: ""` as unset (#552).
@@ -272,7 +302,7 @@ impl KubeConfig {
             requested: paths.to_vec(),
             context_sources,
             shadowed,
-            file_clusters,
+            files,
             redefined,
         })
     }
@@ -441,27 +471,30 @@ impl KubeConfig {
             .and_then(|d| d.namespace.clone())
             .unwrap_or_else(|| "default".to_string());
 
-        // The context's own file first; the merged (first-wins) entry only
-        // when that file does not define the name (cross-file reference).
-        let own_file = self
-            .context_sources
-            .get(&named.name)
-            .and_then(|path| self.file_clusters.get(path));
-        let cluster_server = own_file
-            .and_then(|clusters| clusters.iter().find(|c| c.name == cluster_name))
-            .or_else(|| self.raw.clusters.iter().find(|c| c.name == cluster_name))
+        let user_name = details.map(|d| d.user.as_str()).unwrap_or("");
+
+        let source = self.context_sources.get(&named.name);
+        let own = source.and_then(|path| self.files.iter().position(|f| &f.path == path));
+        let supplier = |defines: &dyn Fn(&LoadedFile) -> bool| {
+            own.and_then(|own| supplying_file(&self.files, own, defines))
+                .and_then(|i| self.files.get(i))
+        };
+        let cluster_file = supplier(&|f| f.clusters.iter().any(|c| c.name == cluster_name));
+        let user_file = supplier(&|f| f.users.iter().any(|u| u == user_name));
+        let cluster_server = cluster_file
+            .and_then(|f| f.clusters.iter().find(|c| c.name == cluster_name))
             .and_then(|c| c.cluster.as_ref())
             .map(|cl| cl.server.clone());
+        let shown = |path: &Path| path.display().to_string();
 
         ContextInfo {
             name: named.name.clone(),
             cluster_server,
             namespace,
             is_active: self.raw.current_context.as_deref() == Some(named.name.as_str()),
-            source: self
-                .context_sources
-                .get(&named.name)
-                .map(|p| p.display().to_string()),
+            source: source.map(|p| shown(p)),
+            cluster_source: cluster_file.map(|f| shown(&f.path)),
+            user_source: user_file.map(|f| shown(&f.path)),
         }
     }
 }
@@ -544,11 +577,16 @@ pub fn kubeconfig_paths(
     let home = home.ok_or_else(|| KubeconfigError::FileNotFound {
         path: "~/.kube/config (home directory not found)".to_string(),
     })?;
+    let default = default_kubeconfig(home);
     let kube_dir = home.join(".kube");
-    let default = kube_dir.join("config");
     let mut paths = vec![default.clone()];
     paths.extend(discover_kubeconfig_files(&kube_dir, &default));
     Ok(paths)
+}
+
+/// `~/.kube/config` of `home`, whether it exists or not.
+pub fn default_kubeconfig(home: &Path) -> PathBuf {
+    home.join(".kube").join("config")
 }
 
 /// Kubeconfig files to merge in addition to the default one: regular, non-hidden files directly inside `dir` (so nothing under `cache/`), other than `excluding`, that [`is_kubeconfig_file`] accepts. Sorted by path; empty when `dir` cannot be read.

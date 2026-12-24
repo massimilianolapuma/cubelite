@@ -172,6 +172,24 @@ describe("logWindows", () => {
     expect(vi.mocked(logPanel.openSeeded)).not.toHaveBeenCalled();
   });
 
+  it("drops a re-attach of a window closed meanwhile, also with the context still named the same", async () => {
+    await logWindows.init();
+    app.activeCluster = "prod";
+    (logPanel.sessions as unknown[]).push({ key: "default/api-0" });
+    const detaching = logWindows.detach("default/api-0");
+    await vi.waitFor(() => expect(eventListeners.has("log-window-ready:default/api-0")).toBe(true));
+    eventListeners.get("log-window-ready:default/api-0")?.({ payload: null });
+    await detaching;
+    await logWindows.closeAll();
+    const transfer = { ...FAKE_TRANSFER, activeCluster: "prod" };
+    eventListeners.get("log-window-reattach")?.({ payload: transfer });
+    expect(vi.mocked(logPanel.openSeeded)).not.toHaveBeenCalled();
+    expect(toasts.items.map((t) => t.message)).toEqual(["Log session for api-0 closed: the cluster changed"]);
+    // Once: a window of the same pod opened since re-attaches.
+    eventListeners.get("log-window-reattach")?.({ payload: transfer });
+    expect(vi.mocked(logPanel.openSeeded)).toHaveBeenCalledTimes(1);
+  });
+
   it("re-attaches a transfer from the active cluster", async () => {
     await logWindows.init();
     app.activeCluster = "prod";

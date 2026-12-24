@@ -16,6 +16,7 @@
 	import StatusGlyph from '#lib/components/ui/StatusGlyph.svelte';
 	import { toneGlyph, type StatusTone } from '#lib/status.ts';
 	import { app } from '#lib/stores/app.svelte.ts';
+	import { contextKey } from '#lib/stores/cluster-ref.ts';
 	import { prometheus } from '#lib/stores/prometheus.svelte.ts';
 	import { promOverview } from '#lib/stores/promOverview.svelte.ts';
 	import { resources } from '#lib/stores/resources.svelte.ts';
@@ -36,7 +37,7 @@
 	const SHOWN = 8;
 	// Expanded for one context only: switching context collapses it (#568).
 	let expandedFor = $state<string | null>(null);
-	const expanded = $derived(expandedFor !== null && expandedFor === app.activeCluster);
+	const expanded = $derived(expandedFor !== null && expandedFor === contextKey(app.activeCluster));
 	const ordered = $derived([...actionable, ...informational]);
 	const shown = $derived(expanded ? ordered : ordered.slice(0, SHOWN));
 
@@ -149,7 +150,7 @@
 						aria-expanded={expanded}
 						aria-controls="overview-alerts-list"
 						data-testid="alerts-toggle"
-						onclick={() => (expandedFor = expanded ? null : app.activeCluster)}
+						onclick={() => (expandedFor = expanded ? null : contextKey(app.activeCluster))}
 					>
 						{expanded ? 'Show fewer' : `Show ${ordered.length - SHOWN} more`}
 					</Button>

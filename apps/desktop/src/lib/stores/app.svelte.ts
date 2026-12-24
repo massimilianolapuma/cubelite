@@ -95,6 +95,7 @@ export interface ClusterSession {
   openingNamespace: string | null;
   unsettledRestore: UnsettledRestore | null;
   fellBackTo: string | null;
+  memoryFollows: boolean;
   selectedPod: PodInfo | null;
   selectedDeployment: DeploymentInfo | null;
   selectedNode: string | null;
@@ -113,8 +114,26 @@ class AppState {
   kubeconfigSources = $state<KubeconfigSource[]>([]);
   /** Which precedence level produced kubeconfigSources. */
   kubeconfigOrigin = $state<KubeconfigOrigin>("default");
+  /** ~/.kube/config when `kubeconfigOrigin` is "default", whether it exists or not; null else. */
+  kubeconfigPrimary = $state<string | null>(null);
   /** Active kube context name; null until contexts are discovered. */
   activeCluster = $state<string | null>(null);
+  #repoints = $state.raw<Readonly<Record<string, number>>>({});
+  /**
+   * How many times this session a kubeconfig reload made the context `name`
+   * mean another source or server; undefined for never. A context name alone
+   * does not say which cluster it is: name and count together do.
+   */
+  repointsOf(name: string): number | undefined {
+    // Own properties only: a context may be named "constructor" (#609).
+    return Object.hasOwn(this.#repoints, name) ? this.#repoints[name] : undefined;
+  }
+  /** These contexts mean another source or server from now on. */
+  repointed(names: readonly string[]): void {
+    if (names.length === 0) return;
+    const more = names.map((name) => [name, (this.repointsOf(name) ?? 0) + 1]);
+    this.#repoints = { ...this.#repoints, ...Object.fromEntries(more) };
+  }
   view = $state<View>("dashboard");
   #namespaces = $state.raw<NamespaceSelection>(null);
   /**
@@ -143,6 +162,12 @@ class AppState {
   fellBackTo = $state<string | null>(null);
   /** A restore of remembered namespaces the cluster has not settled yet; null when there is none. */
   unsettledRestore: UnsettledRestore | null = null;
+  /**
+   * What the app changes in the selection by itself (a fallback, a vanished
+   * name) is remembered too (#704). Not after a kubeconfig reload made the
+   * context mean another server: the user opened the old one.
+   */
+  memoryFollows = true;
   /** The top bar's namespace menu is open. */
   namespaceMenuOpen = $state(false);
   /** Lists show namespace groups: the preference is on and more than one namespace can show (#547). */
@@ -276,9 +301,10 @@ class AppState {
    * The active cluster opens, before its first load: on the namespaces
    * remembered for it (#704), else on all, where `contextNamespace` is the way
    * out if it refuses them (#764). What is remembered was the user's choice,
-   * all namespaces too: no fallback replaces it.
+   * all namespaces too: no fallback replaces it. `memoryFollows`: see there.
    */
-  openNamespaces(contextNamespace: string | null): void {
+  openNamespaces(contextNamespace: string | null, memoryFollows = true): void {
+    this.memoryFollows = memoryFollows;
     const remembered = this.activeCluster === null ? undefined : namespaceMemory.recall(this.activeCluster);
     this.namespaces = remembered ?? null;
     this.openingNamespace = remembered === undefined ? contextNamespace : null;
@@ -310,18 +336,24 @@ class AppState {
   /**
    * Reset per-cluster state on switch, once `activeCluster` is the new one: its
    * namespaces (`openNamespaces`), nothing open or filtered. `contextNamespace`
-   * is the new context's, for a cluster that refuses "all".
+   * is the new context's, for a cluster that refuses "all". From All Clusters
+   * it goes to the cluster's Overview, unless `keepView`: the user asked for no
+   * switch. `memoryFollows`: see there; not when a kubeconfig reload changed
+   * what the context means.
    */
-  resetForClusterSwitch(contextNamespace: string | null = null): void {
+  resetForClusterSwitch(
+    contextNamespace: string | null = null,
+    { keepView = false, memoryFollows = true }: { keepView?: boolean; memoryFollows?: boolean } = {},
+  ): void {
     lists.resetSession();
-    this.openNamespaces(contextNamespace);
+    this.openNamespaces(contextNamespace, memoryFollows);
     this.selectedPod = null;
     this.selectedDeployment = null;
     this.selectedNode = null;
     this.selectedObject = null;
     this.podFilter = "";
     this.deploymentFilter = "";
-    if (this.view === "dashboard") this.view = "overview";
+    if (this.view === "dashboard" && !keepView) this.view = "overview";
   }
 
   /** The state resetForClusterSwitch() resets, as it is now. */
@@ -333,6 +365,7 @@ class AppState {
       openingNamespace: this.openingNamespace,
       unsettledRestore: this.unsettledRestore,
       fellBackTo: this.fellBackTo,
+      memoryFollows: this.memoryFollows,
       selectedPod: this.selectedPod,
       selectedDeployment: this.selectedDeployment,
       selectedNode: this.selectedNode,
@@ -354,6 +387,7 @@ class AppState {
     this.openingNamespace = session.openingNamespace;
     this.unsettledRestore = session.unsettledRestore;
     this.fellBackTo = session.fellBackTo;
+    this.memoryFollows = session.memoryFollows;
     this.selectedPod = session.selectedPod;
     this.selectedDeployment = session.selectedDeployment;
     this.selectedNode = session.selectedNode;

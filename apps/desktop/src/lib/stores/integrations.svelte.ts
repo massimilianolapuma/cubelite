@@ -22,10 +22,12 @@ import {
   type IntegrationKind,
 } from "#lib/integration-suggest.ts";
 import {
+  elasticDisconnect,
   elasticSaveAuth,
   elasticTest,
   elasticUseEckCredentials,
   integrationsDetect,
+  prometheusDisconnect,
   prometheusSaveAuth,
   prometheusTest,
   type DetectedIntegrations,
@@ -71,14 +73,31 @@ class IntegrationsStore {
 
   /** Lists the context's services once (after a connect); errors are silent. */
   async detect(context: string): Promise<void> {
+    const at = app.repointsOf(context);
     let found: DetectedIntegrations;
     try {
       found = (await integrationsDetect(app.kubeconfigPath, context)) ?? NOTHING_DETECTED;
     } catch {
       return;
     }
+    if (at !== app.repointsOf(context)) return;
     this.detected = { ...this.detected, [context]: found };
     this.#setFailure(context, null);
+  }
+
+  /**
+   * `context` means another server now: what was found on the old one goes,
+   * and with it the backend's connections and web UI forwards to it, which it
+   * keeps by context.
+   */
+  forget(context: string): void {
+    const detected = { ...this.detected };
+    delete detected[context];
+    this.detected = detected;
+    this.#setFailure(context, null);
+    if (this.#suggestion?.context === context) this.#suggestion = null;
+    void elasticDisconnect(context).catch(() => undefined);
+    void prometheusDisconnect(context).catch(() => undefined);
   }
 
   #configured(kind: IntegrationKind, context: string): boolean {
@@ -193,21 +212,27 @@ class IntegrationsStore {
     const found = this.detected[context];
     if (!found || this.enabling || !this.canEnable(context)) return;
     this.enabling = context;
+    const at = app.repointsOf(context);
+    // A reload that makes the context another server ends it: what was found
+    // on the old one is not saved for the new one.
+    const same = () => at === app.repointsOf(context);
     this.#setFailure(context, null);
     try {
       for (const kind of this.offered(context)) {
+        if (!same()) return;
         const eck = kind === "elasticsearch" && isEck(found.elasticsearch);
         try {
           if (kind === "elasticsearch") {
-            await enableElastic(context, found, eck);
+            if (!(await enableElastic(context, found, eck, same))) return;
             toasts.push(enabledText(kind, context), "ok");
-          } else if (await enablePrometheus(context, found)) {
+          } else if (await enablePrometheus(context, found, same)) {
             toasts.push(enabledText(kind, context), "ok");
-          } else {
+          } else if (same()) {
             toasts.push(noCadvisorText(context), "warn");
           }
         } catch (e) {
           // Nothing was saved for it; the banner says why.
+          if (!same()) return;
           this.#setFailure(context, failureText(kind, errorMessage(e), eck));
         }
       }
@@ -217,22 +242,33 @@ class IntegrationsStore {
   }
 }
 
-async function enableElastic(context: string, found: DetectedIntegrations, eck: boolean): Promise<void> {
+/** Saves Elasticsearch once it answered; false when `same` no longer holds, and nothing was saved. */
+async function enableElastic(
+  context: string,
+  found: DetectedIntegrations,
+  eck: boolean,
+  same: () => boolean,
+): Promise<boolean> {
   const endpoint = suggestedElastic(found);
-  if (!endpoint) return;
+  if (!endpoint) return true;
   await elasticTest(app.kubeconfigPath, context, endpoint, { method: eck ? "eck-user" : "none" });
+  if (!same()) return false;
   // The same paths as Preferences → Save (stored choice, closed connections).
   if (eck) await elasticUseEckCredentials(app.kubeconfigPath, context, endpoint);
   else await elasticSaveAuth(app.kubeconfigPath, context, endpoint, { method: "none" });
+  if (!same()) return false;
   elastic.setEndpoint(context, endpoint);
+  return true;
 }
 
-/** Saves Prometheus once it answered; whether it has cAdvisor series. */
-async function enablePrometheus(context: string, found: DetectedIntegrations): Promise<boolean> {
+/** Saves Prometheus once it answered, unless `same` no longer holds; whether it has cAdvisor series. */
+async function enablePrometheus(context: string, found: DetectedIntegrations, same: () => boolean): Promise<boolean> {
   const endpoint = suggestedPrometheus(found);
   if (!endpoint) return false;
   const info = await prometheusTest(app.kubeconfigPath, context, endpoint, { method: "none" });
+  if (!same()) return false;
   await prometheusSaveAuth(context, endpoint, { method: "none" });
+  if (!same()) return false;
   prometheus.setEndpoint(context, endpoint);
   return info.cadvisor;
 }

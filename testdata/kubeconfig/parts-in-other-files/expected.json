@@ -1,0 +1,44 @@
+{
+  "description": "Contexts of ~/.kube/config that reference a user or a cluster it does not define, as `kubectl config delete-user` leaves them: another file supplies the credentials (here an exec plugin) or the server. What the first file does define stays its own.",
+  "current_context": "no-credentials",
+  "contexts": [
+    {
+      "name": "no-credentials",
+      "cluster": "prod-1",
+      "server": "https://prod-1.example.com:6443",
+      "user": "team-a",
+      "namespace": "default",
+      "file": "01-config.yaml",
+      "cluster_file": "01-config.yaml",
+      "user_file": "02-found.yaml",
+      "auth": { "kind": "exec", "command": "found-plugin", "args": [] }
+    },
+    {
+      "name": "no-cluster",
+      "cluster": "lab-1",
+      "server": "https://lab-1.example.net:6443",
+      "user": "team-b",
+      "namespace": "default",
+      "file": "01-config.yaml",
+      "cluster_file": "02-found.yaml",
+      "user_file": "01-config.yaml",
+      "auth": { "kind": "token", "token": "fake-token-1" }
+    }
+  ],
+  "sources": [
+    {
+      "file": "01-config.yaml",
+      "contexts": 2,
+      "shadowed": [],
+      "redefined_clusters": [],
+      "redefined_users": []
+    },
+    {
+      "file": "02-found.yaml",
+      "contexts": 0,
+      "shadowed": [],
+      "redefined_clusters": ["prod-1"],
+      "redefined_users": ["team-b"]
+    }
+  ]
+}

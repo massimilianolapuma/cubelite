@@ -8,12 +8,14 @@ vi.mock("#lib/tauri.ts", () => ({
 import { startPortForward, stopPortForward } from "#lib/tauri.ts";
 import { portforward } from "./portforward.svelte";
 import { app } from "./app.svelte";
+import { toasts } from "./toasts.svelte";
 
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.mocked(startPortForward).mockResolvedValue({ id: "1", localPort: 8080 });
   vi.mocked(stopPortForward).mockResolvedValue(undefined);
   portforward.sessions = [];
+  toasts.items = [];
   app.kubeconfigPath = "/home/u/.kube/config";
   app.activeCluster = "prod";
 });
@@ -74,5 +76,44 @@ describe("portforward store", () => {
 
     expect(portforward.sessions).toHaveLength(0);
     expect(stopPortForward).toHaveBeenCalledTimes(2);
+  });
+
+  describe("a start that answers after stopAll()", () => {
+    const answerLate = () => {
+      let answer!: (forward: { id: string; localPort: number }) => void;
+      vi.mocked(startPortForward).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      return (forward: { id: string; localPort: number }) => answer(forward);
+    };
+
+    it("is stopped, not listed, and told", async () => {
+      const answer = answerLate();
+      const starting = portforward.start("default", "db-0", 0, 5432);
+      await portforward.stopAll();
+      app.activeCluster = "staging";
+      answer({ id: "9", localPort: 40001 });
+      expect(await starting).toBe(false);
+      expect(portforward.sessions).toEqual([]);
+      expect(stopPortForward).toHaveBeenCalledWith("9");
+      expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
+        ["Port forward to db-0 on prod stopped: the cluster changed", "warn"],
+      ]);
+    });
+
+    it("is told also when the backend had dropped it already", async () => {
+      vi.mocked(stopPortForward).mockRejectedValueOnce(new Error("unknown forward"));
+      const answer = answerLate();
+      const starting = portforward.start("default", "db-0", 0, 5432);
+      await portforward.stopAll();
+      answer({ id: "9", localPort: 40001 });
+      expect(await starting).toBe(false);
+      expect(toasts.items).toHaveLength(1);
+    });
+
+    it("one started after it is listed", async () => {
+      await portforward.stopAll();
+      expect(await portforward.start("default", "db-0", 0, 5432)).toBe(true);
+      expect(portforward.sessions).toHaveLength(1);
+      expect(toasts.items).toEqual([]);
+    });
   });
 });

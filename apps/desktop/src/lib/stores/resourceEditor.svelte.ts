@@ -29,7 +29,7 @@ import {
   type FieldKey,
 } from "#lib/resource-editor.ts";
 import { app } from "./app.svelte";
-import { activeClusterRef, elsewhere, onScreen, refKey, type ClusterRef } from "./cluster-ref";
+import { activeClusterRef, elsewhere, isRepointed, onScreen, refKey, type ClusterRef } from "./cluster-ref";
 import { resources } from "./resources.svelte";
 import { toasts } from "./toasts.svelte";
 
@@ -64,9 +64,8 @@ class ResourceEditorStore {
    * apply on one cluster never shows on the same-named deployment of another (#685).
    */
   #pendingApplies = $state<Record<string, boolean>>({});
-  /** Kubeconfig and cluster the facts were read from: every call of this editor goes there. */
-  #kubeconfig: string | null = null;
-  #cluster = $state<string | null>(null);
+  /** The cluster the facts were read from: every call of this editor goes there. Null when it is closed. */
+  #on = $state.raw<ClusterRef | null>(null);
   /** The proposal the dry run checked: the apply sends this one. */
   #proposal: ResourceProposal | null = null;
   /** Bumped by every open and close: an answer for an older editor is dropped. */
@@ -120,7 +119,7 @@ class ResourceEditorStore {
    * lock its buttons follow: an apply that runs through a switch stays on it.
    */
   get cluster(): string | null {
-    return this.#cluster;
+    return this.#on?.cluster ?? null;
   }
 
   /** An apply runs on `namespace/name` of the active cluster. */
@@ -129,22 +128,13 @@ class ResourceEditorStore {
     return ref !== null && (this.#pendingApplies[refKey(ref, namespace, name)] ?? false);
   }
 
-  /** Where the editor's calls go; null when it is closed. */
-  #ref(): ClusterRef | null {
-    return this.#kubeconfig !== null && this.#cluster !== null
-      ? { kubeconfig: this.#kubeconfig, cluster: this.#cluster }
-      : null;
-  }
-
   /** Open the editor on `deployment`; a restore opens on step 2. Ignored while an apply runs. */
   async open(deployment: DeploymentInfo, mode: EditorMode = "adjust"): Promise<void> {
     if (this.applying) return;
-    const kc = app.kubeconfigPath;
-    const cluster = app.activeCluster;
-    if (!kc || !cluster) return;
+    const on = activeClusterRef();
+    if (on === null) return;
     this.#reset();
-    this.#kubeconfig = kc;
-    this.#cluster = cluster;
+    this.#on = on;
     this.target = { namespace: deployment.namespace, name: deployment.name };
     this.mode = mode;
     this.step = mode === "restore" ? "review" : "edit";
@@ -206,13 +196,13 @@ class ResourceEditorStore {
     const seq = ++this.#dryRunSeq;
     try {
       const answer = await applyResources(
-        this.#kubeconfig ?? "",
+        this.#on?.kubeconfig ?? "",
         target.namespace,
         target.name,
         proposal,
         facts.seen,
         true,
-        this.#cluster ?? undefined,
+        this.#on?.cluster,
       );
       if (seq !== this.#dryRunSeq) return;
       this.evaluation = answer;
@@ -240,7 +230,7 @@ class ResourceEditorStore {
     const facts = this.facts;
     const target = this.target;
     const proposal = this.#proposal;
-    const on = this.#ref();
+    const on = this.#on;
     if (facts === null || target === null || proposal === null || on === null) return false;
     if (this.step !== "review" || this.dryRun !== "ok" || this.applying) return false;
     const k = refKey(on, target.namespace, target.name);
@@ -295,7 +285,8 @@ class ResourceEditorStore {
 
   /** The editor's cluster is the active one and the Deployments list is the view. */
   #inPlace(): boolean {
-    return app.activeCluster === this.#cluster && app.view === "deployments";
+    const on = this.#on;
+    return on !== null && app.activeCluster === on.cluster && !isRepointed(on) && app.view === "deployments";
   }
 
   /** Fields take typing on step 1 of an adjust whose facts are read. */
@@ -312,10 +303,10 @@ class ResourceEditorStore {
     let facts: ResourceFacts;
     try {
       facts = await resourceFacts(
-        this.#kubeconfig ?? "",
+        this.#on?.kubeconfig ?? "",
         target.namespace,
         target.name,
-        this.#cluster ?? undefined,
+        this.#on?.cluster,
       );
     } catch (e) {
       if (session !== this.#session) return;
@@ -400,8 +391,7 @@ class ResourceEditorStore {
     const stop = this.#stopWatch;
     this.#stopWatch = null;
     stop?.();
-    this.#kubeconfig = null;
-    this.#cluster = null;
+    this.#on = null;
     this.#proposal = null;
     this.target = null;
     this.mode = "adjust";

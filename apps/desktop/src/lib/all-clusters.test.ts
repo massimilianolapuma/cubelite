@@ -73,11 +73,11 @@ describe("dashboardTotals", () => {
       buildSnapshot("down", health({ state: "unreachable" }), null),
       buildSnapshot("new", health({ state: "unknown" }), null),
     ];
-    expect(dashboardTotals(snaps)).toEqual({ online: 2, pods: 52, warnings: 3, watched: 4 });
+    expect(dashboardTotals(snaps)).toEqual({ online: 2, pods: 52, warnings: 3 });
   });
 
   it("treats unknown pod counts as zero", () => {
     const snaps = [buildSnapshot("rbac", health({ podCount: null, issuePodCount: null }), null)];
-    expect(dashboardTotals(snaps)).toEqual({ online: 1, pods: 0, warnings: 0, watched: 1 });
+    expect(dashboardTotals(snaps)).toEqual({ online: 1, pods: 0, warnings: 0 });
   });
 });

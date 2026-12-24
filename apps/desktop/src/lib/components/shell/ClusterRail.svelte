@@ -30,20 +30,23 @@
 		return clusterSettings.accessOf(name) === 'read_only' ? 'Read-only' : null;
 	}
 
-	/** "<name> · <Environment> · <access>" with what is set (#662), then the defining file. */
-	function tooltip(name: string, source: string | null | undefined): string {
+	/**
+	 * "<name> · <Environment> · <access>" with what is set (#662), that its health
+	 * is not checked, then the defining file.
+	 */
+	function tooltip(name: string, checked: boolean, source: string | null | undefined): string {
 		const environment = clusterSettings.environmentOf(name);
 		const access = accessWords(name);
-		const label = [name, environment ? environmentLabel(environment) : null, access]
+		const label = [name, environment ? environmentLabel(environment) : null, access, checked ? null : 'Not checked until you open it']
 			.filter((part) => part !== null)
 			.join(' · ');
 		return multiFile && source ? `${label} (${source})` : label;
 	}
 
 	/** The button's name: the context, its health and, when not plain writable, its access. */
-	function buttonName(name: string, health: keyof typeof healthWord): string {
+	function buttonName(name: string, checked: boolean, health: keyof typeof healthWord): string {
 		const access = accessWords(name);
-		return [name, healthWord[health], access?.toLowerCase()].filter(Boolean).join(', ');
+		return [name, checked ? healthWord[health] : 'not checked until you open it', access?.toLowerCase()].filter(Boolean).join(', ');
 	}
 
 	const healthWord = { connected: 'connected', unreachable: 'unreachable', unknown: 'not connected' } as const;
@@ -76,13 +79,14 @@
 			{@const isActive = ctx.name === app.activeCluster}
 			{@const state = isActive ? clusters.connectionState : health.for(ctx.name).state}
 			{@const access = clusterSettings.accessOf(ctx.name)}
+			{@const checked = health.watches(ctx)}
 			<li class="shrink-0">
 				<!-- The name is the context, its health and its access: initials alone are
 				     ambiguous and the glyphs are decorative. -->
 				<button
 					type="button"
-					aria-label={buttonName(ctx.name, state)}
-					title={tooltip(ctx.name, ctx.source)}
+					aria-label={buttonName(ctx.name, checked, state)}
+					title={tooltip(ctx.name, checked, ctx.source)}
 					aria-current={isActive ? 'true' : undefined}
 					class="focus-ring relative block rounded-md hover:brightness-110"
 					onclick={() => clickCluster(ctx.name)}
