@@ -2333,6 +2333,25 @@ mod tests {
         lock
     }
 
+    /// Ticks until nothing waits to be saved any more; whether one of them had
+    /// something to tell. One tick is not enough in a test: a child process
+    /// that another test is starting holds, for a moment, a copy of every open
+    /// file, so a lock just let go can still be taken. The app's next tick
+    /// tries again too.
+    fn tick_until_saved(state: &ClusterAccessState) -> bool {
+        let mut told = false;
+        for _ in 0..200 {
+            told |= state.tick();
+            let inner = state.lock();
+            if inner.unconfirmed.is_empty() && inner.first_seen.is_empty() {
+                return told;
+            }
+            drop(inner);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("still not saved");
+    }
+
     #[test]
     fn a_change_that_waits_for_the_lock_holds_no_write_check_up_and_is_read_only_at_once() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2426,7 +2445,7 @@ mod tests {
         state.tick();
         assert!(!state.write_allowed("minikube"));
         drop(held);
-        state.tick();
+        tick_until_saved(&state);
         assert_eq!(
             saved_access(&path, "minikube"),
             serde_json::json!("read_only"),
@@ -2469,7 +2488,7 @@ mod tests {
             if by_a_write_check {
                 state.write_allowed("never-seen");
             }
-            assert!(state.tick(), "saved: told");
+            assert!(tick_until_saved(&state), "saved: told");
             assert!(!state.tick(), "once");
             assert!(!waits(&state.settings(&all), "minikube"));
         }
@@ -2494,7 +2513,7 @@ mod tests {
         save(&path, &theirs).expect("the other instance saves");
         assert!(!state.write_allowed("minikube"));
         drop(held);
-        state.tick();
+        tick_until_saved(&state);
         assert_eq!(
             saved_access(&path, "minikube"),
             serde_json::json!("read_only")
@@ -2661,7 +2680,7 @@ mod tests {
             assert_eq!(error.as_deref(), Some(text), "change {i}");
         }
         drop(held);
-        state.tick();
+        tick_until_saved(&state);
         assert!(!state.write_allowed(PROD));
         let view = state.settings(&names(&["minikube"]));
         assert_eq!(one(&view, "minikube"), (None, "detected"));
@@ -2688,7 +2707,7 @@ mod tests {
         save(&path, &theirs).expect("the other instance saves");
         assert!(!state.write_allowed(PROD), "still what first sight said");
         drop(held);
-        state.tick();
+        tick_until_saved(&state);
         assert_eq!(saved_access(&path, PROD), serde_json::json!("read_only"));
         assert_eq!(
             saved_access(&path, "minikube"),
