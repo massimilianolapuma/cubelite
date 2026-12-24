@@ -1731,19 +1731,19 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = file_in(&dir);
         let (state, _) = ClusterAccessState::load(path.clone());
-        let view = state.settings(&names(&["aks-prod-01-emm", "minikube"]));
+        let view = state.settings(&names(&["aks-prod-01-web", "minikube"]));
         assert_eq!(
-            one(&view, "aks-prod-01-emm"),
+            one(&view, "aks-prod-01-web"),
             (Some(Production), "detected")
         );
         assert_eq!(one(&view, "minikube"), (None, "detected"));
-        assert_eq!(view.contexts[0].name, "aks-prod-01-emm", "order asked");
+        assert_eq!(view.contexts[0].name, "aks-prod-01-web", "order asked");
 
         let (again, outcome) = ClusterAccessState::load(path);
         assert_eq!(outcome, LoadOutcome::Loaded);
         let recorded = &again.lock().file.contexts;
         assert_eq!(
-            recorded.get("aks-prod-01-emm").map(|r| r.environment),
+            recorded.get("aks-prod-01-web").map(|r| r.environment),
             Some(EnvironmentSetting::Detected)
         );
         assert!(recorded.contains_key("minikube"));
@@ -1753,7 +1753,7 @@ mod tests {
     fn manual_survives_variant_change() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, _) = ClusterAccessState::load(file_in(&dir));
-        state.settings(&names(&["minikube", "kub3-dev"]));
+        state.settings(&names(&["minikube", "kube-dev"]));
         state
             .set_environment(&on("minikube"), manual(Some(Development)))
             .expect("set");
@@ -1761,9 +1761,9 @@ mod tests {
         variants.0.insert(Development, words(&["svil", "sviluppo"]));
         state.set_variants(&variants).expect("variants");
 
-        let view = state.settings(&names(&["minikube", "kub3-dev"]));
+        let view = state.settings(&names(&["minikube", "kube-dev"]));
         assert_eq!(one(&view, "minikube"), (Some(Development), "manual"));
-        assert_eq!(one(&view, "kub3-dev"), (None, "detected"));
+        assert_eq!(one(&view, "kube-dev"), (None, "detected"));
 
         let (reloaded, _) = ClusterAccessState::load(file_in(&dir));
         let view = reloaded.settings(&names(&["minikube"]));
@@ -1776,15 +1776,15 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, _) = ClusterAccessState::load(file_in(&dir));
         let view = state
-            .set_environment(&on("aks-prod-01-emm"), manual(Some(Development)))
+            .set_environment(&on("aks-prod-01-web"), manual(Some(Development)))
             .expect("manual");
-        assert_eq!(one(&view, "aks-prod-01-emm"), (Some(Development), "manual"));
+        assert_eq!(one(&view, "aks-prod-01-web"), (Some(Development), "manual"));
         assert_eq!(view.contexts.len(), 1, "the one context");
         let view = state
-            .set_environment(&on("aks-prod-01-emm"), EnvironmentSetting::Detected)
+            .set_environment(&on("aks-prod-01-web"), EnvironmentSetting::Detected)
             .expect("detected");
         assert_eq!(
-            one(&view, "aks-prod-01-emm"),
+            one(&view, "aks-prod-01-web"),
             (Some(Production), "detected")
         );
     }
@@ -1794,11 +1794,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, _) = ClusterAccessState::load(file_in(&dir));
         let view = state
-            .set_environment(&on("aks-prod-01-emm"), manual(None))
+            .set_environment(&on("aks-prod-01-web"), manual(None))
             .expect("not set");
-        assert_eq!(one(&view, "aks-prod-01-emm"), (None, "manual"));
-        let view = state.settings(&names(&["aks-prod-01-emm"]));
-        assert_eq!(one(&view, "aks-prod-01-emm"), (None, "manual"));
+        assert_eq!(one(&view, "aks-prod-01-web"), (None, "manual"));
+        let view = state.settings(&names(&["aks-prod-01-web"]));
+        assert_eq!(one(&view, "aks-prod-01-web"), (None, "manual"));
     }
 
     #[test]
@@ -1821,7 +1821,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = file_in(&dir);
         let (state, _) = ClusterAccessState::load(path.clone());
-        state.settings(&names(&["aks-test-01-emm"]));
+        state.settings(&names(&["aks-test-01-web"]));
         state
             .set_environment(&on("minikube"), manual(Some(Development)))
             .expect("set");
@@ -1980,9 +1980,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (a, _) = ClusterAccessState::load(file_in(&dir));
         let (b, _) = ClusterAccessState::load(file_in(&dir));
-        a.set_environment(&on("aks-prod-01-emm"), manual(None))
+        a.set_environment(&on("aks-prod-01-web"), manual(None))
             .expect("a sets");
-        let seen = b.with_fresh(|file| file.contexts.get("aks-prod-01-emm").map(|r| r.environment));
+        let seen = b.with_fresh(|file| file.contexts.get("aks-prod-01-web").map(|r| r.environment));
         assert_eq!(seen, Some(manual(None)));
     }
 
@@ -1993,13 +1993,13 @@ mod tests {
         fs::write(
             &path,
             r#"{"version":1,"confirm_unlock":false,"read_only_from_start":["production"],
-               "contexts":{"aks-prod-01-emm":{"access":"read_only","environment":{"source":"detected"}}}}"#,
+               "contexts":{"aks-prod-01-web":{"access":"read_only","environment":{"source":"detected"}}}}"#,
         )
         .expect("write");
         let (state, _) = ClusterAccessState::load(path.clone());
         state.settings(&names(&["new-ctx"]));
         state
-            .set_environment(&on("aks-prod-01-emm"), manual(Some(Production)))
+            .set_environment(&on("aks-prod-01-web"), manual(Some(Production)))
             .expect("set");
         let on_disk: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
@@ -2009,11 +2009,11 @@ mod tests {
             serde_json::json!(["production"])
         );
         assert_eq!(
-            on_disk["contexts"]["aks-prod-01-emm"]["access"],
+            on_disk["contexts"]["aks-prod-01-web"]["access"],
             serde_json::json!("read_only")
         );
         assert_eq!(
-            on_disk["contexts"]["aks-prod-01-emm"]["environment"],
+            on_disk["contexts"]["aks-prod-01-web"]["environment"],
             serde_json::json!({"source": "manual", "value": "production"})
         );
         assert!(on_disk["contexts"]["new-ctx"].is_object());
@@ -2122,13 +2122,13 @@ mod tests {
     #[test]
     fn in_memory_never_saves() {
         let state = ClusterAccessState::in_memory();
-        let view = state.settings(&names(&["aks-prod-01-emm"]));
+        let view = state.settings(&names(&["aks-prod-01-web"]));
         assert_eq!(
-            one(&view, "aks-prod-01-emm"),
+            one(&view, "aks-prod-01-web"),
             (Some(Production), "detected")
         );
         state
-            .set_environment(&on("aks-prod-01-emm"), manual(None))
+            .set_environment(&on("aks-prod-01-web"), manual(None))
             .expect("kept in memory");
     }
 
@@ -2164,17 +2164,17 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, _) = ClusterAccessState::load(file_in(&dir));
         let view = state
-            .set_environment(&on("aks-prod-01-emm"), manual(Some(Development)))
+            .set_environment(&on("aks-prod-01-web"), manual(Some(Development)))
             .expect("manual");
         assert_eq!(view.contexts[0].detected, Some(Production));
-        let view = state.settings(&names(&["minikube", "aks-prod-01-emm"]));
+        let view = state.settings(&names(&["minikube", "aks-prod-01-web"]));
         assert_eq!(view.contexts[0].detected, None);
         assert_eq!(view.contexts[1].detected, Some(Production));
     }
 
     // Access (#662, part 2).
 
-    const PROD: &str = "aks-prod-01-emm";
+    const PROD: &str = "aks-prod-01-web";
 
     /// The effective access of `name` in `view` and the end of its unlock.
     fn access(view: &ClusterSettingsView, name: &str) -> (&'static str, Option<u64>) {
@@ -2208,13 +2208,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = file_in(&dir);
         let (state, _) = ClusterAccessState::load(path.clone());
-        let view = state.settings(&names(&[PROD, "aks-test-01-emm", "minikube"]));
+        let view = state.settings(&names(&[PROD, "aks-test-01-web", "minikube"]));
         assert_eq!(access(&view, PROD), ("read_only", None));
-        assert_eq!(access(&view, "aks-test-01-emm"), ("writable", None));
+        assert_eq!(access(&view, "aks-test-01-web"), ("writable", None));
         assert_eq!(access(&view, "minikube"), ("writable", None));
         assert_eq!(saved_access(&path, PROD), serde_json::json!("read_only"));
         assert_eq!(
-            saved_access(&path, "aks-test-01-emm"),
+            saved_access(&path, "aks-test-01-web"),
             serde_json::json!("writable")
         );
         assert_eq!(
@@ -2229,7 +2229,7 @@ mod tests {
         let path = file_in(&dir);
         fs::write(
             &path,
-            r#"{"version":1,"contexts":{"aks-prod-01-emm":{"environment":{"source":"detected"}}}}"#,
+            r#"{"version":1,"contexts":{"aks-prod-01-web":{"environment":{"source":"detected"}}}}"#,
         )
         .expect("write");
         let (state, outcome) = ClusterAccessState::load(path.clone());
@@ -2245,7 +2245,7 @@ mod tests {
         let path = file_in(&dir);
         fs::write(
             &path,
-            r#"{"contexts":{"aks-prod-01-emm":{"access":"sealed"},"minikube":{"access":7},"kind-dev":{"access":null}}}"#,
+            r#"{"contexts":{"aks-prod-01-web":{"access":"sealed"},"minikube":{"access":7},"kind-dev":{"access":null}}}"#,
         )
         .expect("write");
         let (state, outcome) = ClusterAccessState::load(path);
@@ -2267,7 +2267,7 @@ mod tests {
         let (state, _) = ClusterAccessState::load(file_in(&dir));
         state.settings(&names(&["minikube"]));
         state.make_read_only(&on("minikube")).expect("read-only");
-        state.settings(&names(&["aks-test-01-emm"]));
+        state.settings(&names(&["aks-test-01-web"]));
         let view = state.settings(&names(&["minikube"]));
         assert_eq!(access(&view, "minikube"), ("read_only", None));
     }
@@ -2276,18 +2276,18 @@ mod tests {
     fn label_change_never_changes_access() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, _) = ClusterAccessState::load(file_in(&dir));
-        state.settings(&names(&[PROD, "kub3-dev"]));
+        state.settings(&names(&[PROD, "kube-dev"]));
         let view = state
             .set_environment(&on(PROD), manual(Some(Environment::Test)))
             .expect("test");
         assert_eq!(access(&view, PROD), ("read_only", None));
         let view = state
-            .set_environment(&on("kub3-dev"), manual(Some(Production)))
+            .set_environment(&on("kube-dev"), manual(Some(Production)))
             .expect("production");
-        assert_eq!(access(&view, "kub3-dev"), ("writable", None));
-        let view = state.settings(&names(&[PROD, "kub3-dev"]));
+        assert_eq!(access(&view, "kube-dev"), ("writable", None));
+        let view = state.settings(&names(&[PROD, "kube-dev"]));
         assert_eq!(access(&view, PROD), ("read_only", None));
-        assert_eq!(access(&view, "kub3-dev"), ("writable", None));
+        assert_eq!(access(&view, "kube-dev"), ("writable", None));
     }
 
     #[test]
@@ -2305,14 +2305,14 @@ mod tests {
     fn read_only_from_start_applies_to_new_contexts_only() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, _) = ClusterAccessState::load(file_in(&dir));
-        state.settings(&names(&["aks-test-01-emm"]));
+        state.settings(&names(&["aks-test-01-web"]));
         let view = state
             .set_access_preferences(None, Some(vec![Environment::Test]))
             .expect("preferences");
         assert!(view.contexts.is_empty(), "no contexts in the answer");
         assert_eq!(view.read_only_from_start, vec![Environment::Test]);
-        let view = state.settings(&names(&["aks-test-01-emm", "qa-02", PROD]));
-        assert_eq!(access(&view, "aks-test-01-emm"), ("writable", None));
+        let view = state.settings(&names(&["aks-test-01-web", "qa-02", PROD]));
+        assert_eq!(access(&view, "aks-test-01-web"), ("writable", None));
         assert_eq!(access(&view, "qa-02"), ("read_only", None));
         assert_eq!(
             access(&view, PROD),
@@ -3198,7 +3198,7 @@ mod server_tests {
 
     const A: &str = "https://a.example:6443";
     const B: &str = "https://b.example:6443";
-    const PROD: &str = "aks-prod-01-emm";
+    const PROD: &str = "aks-prod-01-web";
 
     fn at(name: &str, url: &str) -> ClusterKey {
         ClusterKey::new(name, Some(url), None)

@@ -8,10 +8,10 @@ import { FIXTURES, tauriMockScript } from "./tauri-mock";
 // turned off) and read-only again; Preferences → Clusters shows the access.
 
 const CONTEXTS = [
-  { ...FIXTURES.contexts[0], name: "aks-prod-01-emm", is_active: true },
+  { ...FIXTURES.contexts[0], name: "aks-prod-01-web", is_active: true },
   { ...FIXTURES.contexts[1], name: "minikube", is_active: false },
 ];
-const REASON = "aks-prod-01-emm is read-only";
+const REASON = "aks-prod-01-web is read-only";
 
 async function boot(page: Page, theme: "dark" | "light" = "dark") {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -25,11 +25,11 @@ async function boot(page: Page, theme: "dark" | "light" = "dark") {
 }
 
 const header = (page: Page) => page.locator("header").first();
-const chip = (page: Page) => header(page).getByRole("button", { name: /^aks-prod-01-emm/ });
+const chip = (page: Page) => header(page).getByRole("button", { name: /^aks-prod-01-web/ });
 const access = (page: Page) => header(page).getByTestId("access-state");
 const rail = (page: Page) => page.getByRole("navigation", { name: "Clusters" });
 const railBadge = (page: Page) =>
-  rail(page).getByRole("button", { name: /^aks-prod-01-emm,/ }).getByTestId("access-badge");
+  rail(page).getByRole("button", { name: /^aks-prod-01-web,/ }).getByTestId("access-badge");
 
 async function openDeployment(page: Page): Promise<Locator> {
   await page.getByRole("complementary").getByText("Deployments", { exact: true }).click();
@@ -67,12 +67,12 @@ test("a Production cluster starts read-only: chip, rail badge, and the write con
   await expect(access(page)).toHaveAttribute("data-access", "read_only");
   await expect(access(page)).toHaveText("Read-only");
   await expect(railBadge(page)).toHaveAttribute("data-access", "read_only");
-  await expect(rail(page).getByTitle("aks-prod-01-emm · Production · Read-only")).toBeAttached();
+  await expect(rail(page).getByTitle("aks-prod-01-web · Production · Read-only")).toBeAttached();
   // minikube has no environment word: writable, no badge.
   await expect(rail(page).getByRole("button", { name: /^minikube,/ }).getByTestId("access-badge")).toHaveCount(0);
 
   const panel = await openDeployment(page);
-  await expect(panel.getByTestId("read-only-notice")).toHaveText(/aks-prod-01-emm is read-only\s*Make writable/);
+  await expect(panel.getByTestId("read-only-notice")).toHaveText(/aks-prod-01-web is read-only\s*Make writable/);
   for (const name of ["Scale up", "Scale down", "Rollout Restart", "Adjust"]) {
     await expectBlocked(panel.getByRole("button", { name }));
   }
@@ -93,7 +93,7 @@ test("unlock for 5 minutes with the confirmation, scale, then read-only again", 
   const panel = await openDeployment(page);
 
   await unlockFromChip(page, "5 minutes");
-  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-emm writable?" });
+  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-web writable?" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("Production · for 5 minutes");
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
@@ -123,7 +123,7 @@ test("when the unlock ends the cluster reads read-only again, everywhere", async
   const panel = await openDeployment(page);
   await unlockFromChip(page, "5 minutes");
   await page
-    .getByRole("dialog", { name: "Make aks-prod-01-emm writable?" })
+    .getByRole("dialog", { name: "Make aks-prod-01-web writable?" })
     .getByRole("button", { name: "Make writable" })
     .click();
   await expect(access(page)).toHaveText(/Writable · 5 min/);
@@ -142,7 +142,7 @@ test("the drawer notice's Make writable offers the durations and unlocks", async
   await panel.getByTestId("read-only-notice").getByRole("button", { name: "Make writable" }).click();
   await expect(page.getByRole("menuitem")).toHaveText(["5 minutes", "15 minutes", "1 hour", "Always"]);
   await page.getByRole("menuitem", { name: "Always" }).click();
-  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-emm writable?" });
+  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-web writable?" });
   await expect(dialog).toContainText("It stays writable until you make it read-only.");
   await dialog.getByRole("button", { name: "Make writable" }).click();
   // Always is the normal state of a writable cluster: nothing shown.
@@ -154,7 +154,7 @@ test("the drawer notice's Make writable offers the durations and unlocks", async
 test("Don't ask again: the next unlock opens no confirmation", async ({ page }) => {
   await boot(page);
   await unlockFromChip(page, "15 minutes");
-  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-emm writable?" });
+  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-web writable?" });
   await dialog.getByRole("checkbox", { name: "Don't ask again" }).check();
   await dialog.getByRole("button", { name: "Make writable" }).click();
   await expect(access(page)).toHaveText(/Writable · 15 min/);
@@ -181,7 +181,7 @@ test("the backend refuses a write to a read-only cluster, and the app says why i
         namespace: "default",
         name: "api",
         replicas: 3,
-        context: "aks-prod-01-emm",
+        context: "aks-prod-01-web",
       });
       return null;
     } catch (e) {
@@ -190,8 +190,8 @@ test("the backend refuses a write to a read-only cluster, and the app says why i
   });
   expect(refusal).toEqual({
     kind: "read_only",
-    context: "aks-prod-01-emm",
-    message: "aks-prod-01-emm is read-only. Make it writable from the cluster menu.",
+    context: "aks-prod-01-web",
+    message: "aks-prod-01-web is read-only. Make it writable from the cluster menu.",
   });
 });
 
@@ -249,7 +249,7 @@ test("keyboard: Tab reaches the disabled Shell and Restart, each described by th
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menuitem", { name: "5 minutes", exact: true })).toBeFocused();
   await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-emm writable?" });
+  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-web writable?" });
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
@@ -275,9 +275,9 @@ test("Preferences → Clusters shows each context's access and the two switches"
   const table = section.getByRole("table", { name: "Cluster environments" });
   await expect(table.getByRole("columnheader", { name: "Access" })).toBeVisible();
   const row = (name: string) => table.getByRole("row").filter({ hasText: name });
-  await expect(row("aks-prod-01-emm").getByTestId("access-state")).toHaveText("Read-only");
+  await expect(row("aks-prod-01-web").getByTestId("access-state")).toHaveText("Read-only");
   await expect(row("minikube").getByTestId("access-state")).toHaveText("Writable");
-  await expect(row("aks-prod-01-emm").getByRole("button", { name: "Make writable: aks-prod-01-emm" })).toBeVisible();
+  await expect(row("aks-prod-01-web").getByRole("button", { name: "Make writable: aks-prod-01-web" })).toBeVisible();
   await expect(row("minikube").getByRole("button", { name: "Make read-only: minikube" })).toBeVisible();
 
   await expect(section.getByRole("switch", { name: "Ask before making a cluster writable" })).toHaveAttribute(
@@ -299,10 +299,10 @@ test("the confirmation opened from Preferences stacks above it: Preferences is d
   const prefs = page.getByRole("dialog", { name: "Preferences" });
   const section = prefs.getByRole("region", { name: "Clusters" });
   await section.scrollIntoViewIfNeeded();
-  const unlock = section.getByRole("button", { name: "Make writable: aks-prod-01-emm" });
+  const unlock = section.getByRole("button", { name: "Make writable: aks-prod-01-web" });
   await unlock.click();
   await page.getByRole("menuitem", { name: "5 minutes", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-emm writable?" });
+  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-web writable?" });
   await expect(dialog).toBeVisible();
   // Settled: the menu's exit and the dialog's entrance are over.
   await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
@@ -333,7 +333,7 @@ test("the confirmation opened from Preferences stacks above it: Preferences is d
   await expect(dialog).toHaveCount(0);
   await expect(prefs).toBeVisible();
   await expect(unlock).toBeFocused();
-  await expect(section.getByRole("table").getByRole("row").filter({ hasText: "aks-prod-01-emm" }).getByTestId("access-state")).toHaveText(
+  await expect(section.getByRole("table").getByRole("row").filter({ hasText: "aks-prod-01-web" }).getByTestId("access-state")).toHaveText(
     "Read-only",
   );
 });
@@ -409,7 +409,7 @@ for (const theme of ["dark", "light"] as const) {
     expect((await paint(access(page))).text).toBe(await resolvedIn(header(page), "var(--color-text-muted)"));
 
     await unlockFromChip(page, "5 minutes");
-    await page.getByRole("dialog", { name: "Make aks-prod-01-emm writable?" }).getByRole("button", { name: "Make writable" }).click();
+    await page.getByRole("dialog", { name: "Make aks-prod-01-web writable?" }).getByRole("button", { name: "Make writable" }).click();
     await expect(access(page)).toHaveText(/Writable · 5 min/);
     // Writable for a while: on-warning-container on warning-container.
     await readable(page, access(page), "Writable · 5 min", 4.5);
@@ -468,7 +468,7 @@ test("forced colours: the badges keep an edge, and every mark takes the text's s
   expect(out).toBe("solid");
 
   await unlockFromChip(page, "5 minutes");
-  await page.getByRole("dialog", { name: "Make aks-prod-01-emm writable?" }).getByRole("button", { name: "Make writable" }).click();
+  await page.getByRole("dialog", { name: "Make aks-prod-01-web writable?" }).getByRole("button", { name: "Make writable" }).click();
   await expect(access(page)).toHaveText(/Writable · 5 min/);
   const timed = await edged(access(page));
   expect(timed.style).toBe("solid");
@@ -480,7 +480,7 @@ test("a name that comes to mean another server: no Always and no unlock of the f
   await boot(page);
   const move = (server: string | null) =>
     page.evaluate((url) => {
-      window.__repointed = url === null ? undefined : { "aks-prod-01-emm": { server: url, pods: [{ name: "lab-0", namespace: "default" }] } };
+      window.__repointed = url === null ? undefined : { "aks-prod-01-web": { server: url, pods: [{ name: "lab-0", namespace: "default" }] } };
       window.__emitTauriEvent?.("kubeconfig-changed", { paths: ["/home/test/.kube/config"] });
     }, server);
 

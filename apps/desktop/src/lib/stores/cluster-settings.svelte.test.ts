@@ -39,7 +39,7 @@ function answer(contexts: ContextEnvironment[], recovered = false): ClusterSetti
 }
 
 const prod: ContextEnvironment = {
-  name: "aks-prod-01-emm",
+  name: "aks-prod-01-web",
   environment: "production",
   source: "detected",
   detected: "production",
@@ -89,10 +89,10 @@ describe("environmentLabel", () => {
 describe("clusterSettings store", () => {
   it("load maps contexts by name", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValue(answer([prod, mini]));
-    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
-    expect(fetchClusterSettings).toHaveBeenCalledWith([on("aks-prod-01-emm"), on("minikube")]);
-    expect(clusterSettings.environmentOf("aks-prod-01-emm")).toBe("production");
-    expect(clusterSettings.sourceOf("aks-prod-01-emm")).toBe("detected");
+    await clusterSettings.load(["aks-prod-01-web", "minikube"]);
+    expect(fetchClusterSettings).toHaveBeenCalledWith([on("aks-prod-01-web"), on("minikube")]);
+    expect(clusterSettings.environmentOf("aks-prod-01-web")).toBe("production");
+    expect(clusterSettings.sourceOf("aks-prod-01-web")).toBe("detected");
     expect(clusterSettings.environmentOf("minikube")).toBeNull();
     expect(clusterSettings.byName.minikube).toEqual(mini);
     expect(clusterSettings.variants.production).toContain("prod");
@@ -105,7 +105,7 @@ describe("clusterSettings store", () => {
 
   it("a load drops the names it was not asked for", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValueOnce(answer([prod, mini]));
-    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
+    await clusterSettings.load(["aks-prod-01-web", "minikube"]);
     vi.mocked(fetchClusterSettings).mockResolvedValueOnce(answer([mini]));
     await clusterSettings.load(["minikube"]);
     expect(Object.keys(clusterSettings.byName)).toEqual(["minikube"]);
@@ -115,13 +115,13 @@ describe("clusterSettings store", () => {
     const first = deferred<ClusterSettings>();
     const second = deferred<ClusterSettings>();
     vi.mocked(fetchClusterSettings).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-    const a = clusterSettings.load(["aks-prod-01-emm"]);
-    const b = clusterSettings.load(["aks-prod-01-emm"]);
+    const a = clusterSettings.load(["aks-prod-01-web"]);
+    const b = clusterSettings.load(["aks-prod-01-web"]);
     second.resolve(answer([{ ...prod, environment: "test", source: "manual" }]));
     await b;
     first.resolve(answer([prod]));
     await a;
-    expect(clusterSettings.environmentOf("aks-prod-01-emm")).toBe("test");
+    expect(clusterSettings.environmentOf("aks-prod-01-web")).toBe("test");
   });
 
   it("event triggers reload with the last names", async () => {
@@ -170,23 +170,23 @@ describe("clusterSettings store", () => {
 
   it("a failed load keeps what was shown", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValueOnce(answer([prod]));
-    await clusterSettings.load(["aks-prod-01-emm"]);
+    await clusterSettings.load(["aks-prod-01-web"]);
     vi.mocked(fetchClusterSettings).mockRejectedValueOnce("backend down");
-    await clusterSettings.load(["aks-prod-01-emm"]);
-    expect(clusterSettings.environmentOf("aks-prod-01-emm")).toBe("production");
+    await clusterSettings.load(["aks-prod-01-web"]);
+    expect(clusterSettings.environmentOf("aks-prod-01-web")).toBe("production");
   });
 
   it("an answer without contexts changes nothing and does not throw", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValueOnce(answer([prod]));
-    await clusterSettings.load(["aks-prod-01-emm"]);
+    await clusterSettings.load(["aks-prod-01-web"]);
     vi.mocked(fetchClusterSettings).mockResolvedValueOnce(null as unknown as ClusterSettings);
-    await expect(clusterSettings.load(["aks-prod-01-emm"])).resolves.toBeUndefined();
-    expect(clusterSettings.environmentOf("aks-prod-01-emm")).toBe("production");
+    await expect(clusterSettings.load(["aks-prod-01-web"])).resolves.toBeUndefined();
+    expect(clusterSettings.environmentOf("aks-prod-01-web")).toBe("production");
   });
 
   it("setEnvironment sends the setting and takes the answer", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValue(answer([prod, mini]));
-    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
+    await clusterSettings.load(["aks-prod-01-web", "minikube"]);
     vi.mocked(setClusterEnvironment).mockResolvedValue(
       answer([{ ...mini, environment: "test", source: "manual" }]),
     );
@@ -194,7 +194,7 @@ describe("clusterSettings store", () => {
     expect(setClusterEnvironment).toHaveBeenCalledWith("minikube", serverOf("minikube"), { source: "manual", value: "test" });
     expect(clusterSettings.environmentOf("minikube")).toBe("test");
     expect(clusterSettings.sourceOf("minikube")).toBe("manual");
-    expect(clusterSettings.environmentOf("aks-prod-01-emm")).toBe("production");
+    expect(clusterSettings.environmentOf("aks-prod-01-web")).toBe("production");
   });
 
   it("setEnvironment drops an older load still in flight", async () => {
@@ -273,62 +273,62 @@ describe("clusterSettings access (#662)", () => {
   });
 
   it("accessOf tells read-only, writable and writable for a while", async () => {
-    const test = { ...mini, name: "aks-test-01-emm" };
+    const test = { ...mini, name: "aks-test-01-web" };
     vi.mocked(fetchClusterSettings).mockResolvedValue(
       answer([prod, mini, { ...timed(NOW + 5 * 60_000), name: "aks-stg-01" }, test]),
     );
-    await clusterSettings.load(["aks-prod-01-emm", "minikube", "aks-stg-01", "aks-test-01-emm"]);
-    expect(clusterSettings.accessOf("aks-prod-01-emm")).toBe("read_only");
+    await clusterSettings.load(["aks-prod-01-web", "minikube", "aks-stg-01", "aks-test-01-web"]);
+    expect(clusterSettings.accessOf("aks-prod-01-web")).toBe("read_only");
     expect(clusterSettings.accessOf("minikube")).toBe("writable");
     expect(clusterSettings.accessOf("aks-stg-01")).toBe("timed");
     expect(clusterSettings.writableUntil("aks-stg-01")).toBe(NOW + 5 * 60_000);
     expect(clusterSettings.writableUntil("minikube")).toBeNull();
-    expect(clusterSettings.writableUntil("aks-prod-01-emm")).toBeNull();
+    expect(clusterSettings.writableUntil("aks-prod-01-web")).toBeNull();
     // Unknown to the backend: nothing to show; the backend decides at the write.
     expect(clusterSettings.accessOf("nowhere")).toBe("writable");
   });
 
   it("timed becomes read_only when the clock passes writable_until, before the backend says so", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValue(answer([timed(NOW + 60_000)]));
-    await clusterSettings.load(["aks-prod-01-emm"]);
+    await clusterSettings.load(["aks-prod-01-web"]);
     expect(clock.running).toBe(true);
-    expect(clusterSettings.accessOf("aks-prod-01-emm")).toBe("timed");
-    expect(clusterSettings.lockReason("aks-prod-01-emm")).toBeNull();
+    expect(clusterSettings.accessOf("aks-prod-01-web")).toBe("timed");
+    expect(clusterSettings.lockReason("aks-prod-01-web")).toBeNull();
     vi.advanceTimersByTime(59_000);
-    expect(clusterSettings.accessOf("aks-prod-01-emm")).toBe("timed");
+    expect(clusterSettings.accessOf("aks-prod-01-web")).toBe("timed");
     vi.advanceTimersByTime(1_000);
-    expect(clusterSettings.accessOf("aks-prod-01-emm")).toBe("read_only");
-    expect(clusterSettings.writableUntil("aks-prod-01-emm")).toBeNull();
-    expect(clusterSettings.lockReason("aks-prod-01-emm")).toBe("aks-prod-01-emm is read-only");
+    expect(clusterSettings.accessOf("aks-prod-01-web")).toBe("read_only");
+    expect(clusterSettings.writableUntil("aks-prod-01-web")).toBeNull();
+    expect(clusterSettings.lockReason("aks-prod-01-web")).toBe("aks-prod-01-web is read-only");
   });
 
   it("the clock runs only while an unlock runs", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValueOnce(answer([prod, mini]));
-    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
+    await clusterSettings.load(["aks-prod-01-web", "minikube"]);
     expect(clock.running).toBe(false);
     vi.mocked(fetchClusterSettings).mockResolvedValueOnce(answer([timed(NOW + 60_000), mini]));
-    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
+    await clusterSettings.load(["aks-prod-01-web", "minikube"]);
     expect(clock.running).toBe(true);
     // The backend's event after the end: the unlock is gone, so is the clock.
     vi.mocked(fetchClusterSettings).mockResolvedValueOnce(answer([prod, mini]));
-    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
+    await clusterSettings.load(["aks-prod-01-web", "minikube"]);
     expect(clock.running).toBe(false);
   });
 
   it("lockReason names the read-only cluster, and nothing otherwise", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValue(answer([prod, mini]));
-    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
-    expect(clusterSettings.lockReason("aks-prod-01-emm")).toBe("aks-prod-01-emm is read-only");
+    await clusterSettings.load(["aks-prod-01-web", "minikube"]);
+    expect(clusterSettings.lockReason("aks-prod-01-web")).toBe("aks-prod-01-web is read-only");
     expect(clusterSettings.lockReason("minikube")).toBeNull();
     expect(clusterSettings.lockReason(null)).toBeNull();
   });
 
   it("requestUnlock with confirm on sets pendingUnlock and calls nothing", async () => {
-    await clusterSettings.requestUnlock("aks-prod-01-emm", 15);
+    await clusterSettings.requestUnlock("aks-prod-01-web", 15);
     // Nothing has the focus here: nowhere to give it back to.
     expect(clusterSettings.pendingUnlock).toEqual({
-      name: "aks-prod-01-emm",
-      on: serverOf("aks-prod-01-emm"),
+      name: "aks-prod-01-web",
+      on: serverOf("aks-prod-01-web"),
       duration: 15,
       returnFocus: null,
     });
@@ -348,7 +348,7 @@ describe("clusterSettings access (#662)", () => {
     menu.append(item);
     document.body.append(trigger, menu);
     item.focus();
-    await clusterSettings.requestUnlock("aks-prod-01-emm", 5);
+    await clusterSettings.requestUnlock("aks-prod-01-web", 5);
     expect(clusterSettings.pendingUnlock?.returnFocus).toBe(trigger);
     trigger.remove();
     menu.remove();
@@ -357,25 +357,25 @@ describe("clusterSettings access (#662)", () => {
   it("confirmPendingUnlock(true) sends makeClusterWritable then setClusterAccessPreferences({confirmUnlock:false})", async () => {
     vi.mocked(makeClusterWritable).mockResolvedValue(answer([timed(NOW + 15 * 60_000)]));
     vi.mocked(setClusterAccessPreferences).mockResolvedValue({ ...answer([]), confirm_unlock: false });
-    await clusterSettings.requestUnlock("aks-prod-01-emm", 15);
+    await clusterSettings.requestUnlock("aks-prod-01-web", 15);
     await clusterSettings.confirmPendingUnlock(true);
     expect(clusterSettings.pendingUnlock).toBeNull();
-    expect(makeClusterWritable).toHaveBeenCalledWith("aks-prod-01-emm", serverOf("aks-prod-01-emm"), 15);
+    expect(makeClusterWritable).toHaveBeenCalledWith("aks-prod-01-web", serverOf("aks-prod-01-web"), 15);
     expect(setClusterAccessPreferences).toHaveBeenCalledWith({ confirmUnlock: false });
     expect(vi.mocked(makeClusterWritable).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(setClusterAccessPreferences).mock.invocationCallOrder[0],
     );
-    expect(clusterSettings.accessOf("aks-prod-01-emm")).toBe("timed");
+    expect(clusterSettings.accessOf("aks-prod-01-web")).toBe("timed");
     expect(clusterSettings.confirmUnlock).toBe(false);
   });
 
   it("confirmPendingUnlock(false) leaves the preference alone", async () => {
     vi.mocked(makeClusterWritable).mockResolvedValue(answer([{ ...prod, access: "writable" }]));
-    await clusterSettings.requestUnlock("aks-prod-01-emm", "always");
+    await clusterSettings.requestUnlock("aks-prod-01-web", "always");
     await clusterSettings.confirmPendingUnlock(false);
-    expect(makeClusterWritable).toHaveBeenCalledWith("aks-prod-01-emm", serverOf("aks-prod-01-emm"), "always");
+    expect(makeClusterWritable).toHaveBeenCalledWith("aks-prod-01-web", serverOf("aks-prod-01-web"), "always");
     expect(setClusterAccessPreferences).not.toHaveBeenCalled();
-    expect(clusterSettings.accessOf("aks-prod-01-emm")).toBe("writable");
+    expect(clusterSettings.accessOf("aks-prod-01-web")).toBe("writable");
   });
 
   it("confirmPendingUnlock with nothing pending does nothing", async () => {
@@ -386,16 +386,16 @@ describe("clusterSettings access (#662)", () => {
 
   it("requestUnlock with confirm off calls makeClusterWritable at once", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValue({ ...answer([prod]), confirm_unlock: false });
-    await clusterSettings.load(["aks-prod-01-emm"]);
+    await clusterSettings.load(["aks-prod-01-web"]);
     vi.mocked(makeClusterWritable).mockResolvedValue(answer([timed(NOW + 5 * 60_000)]));
-    await clusterSettings.requestUnlock("aks-prod-01-emm", 5);
+    await clusterSettings.requestUnlock("aks-prod-01-web", 5);
     expect(clusterSettings.pendingUnlock).toBeNull();
-    expect(makeClusterWritable).toHaveBeenCalledWith("aks-prod-01-emm", serverOf("aks-prod-01-emm"), 5);
-    expect(clusterSettings.accessOf("aks-prod-01-emm")).toBe("timed");
+    expect(makeClusterWritable).toHaveBeenCalledWith("aks-prod-01-web", serverOf("aks-prod-01-web"), 5);
+    expect(clusterSettings.accessOf("aks-prod-01-web")).toBe("timed");
   });
 
   it("cancelPendingUnlock clears", async () => {
-    await clusterSettings.requestUnlock("aks-prod-01-emm", 60);
+    await clusterSettings.requestUnlock("aks-prod-01-web", 60);
     clusterSettings.cancelPendingUnlock();
     expect(clusterSettings.pendingUnlock).toBeNull();
     expect(makeClusterWritable).not.toHaveBeenCalled();
@@ -403,12 +403,12 @@ describe("clusterSettings access (#662)", () => {
 
   it("makeReadOnly calls makeClusterReadOnly and takes the answer", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValue(answer([prod, mini]));
-    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
+    await clusterSettings.load(["aks-prod-01-web", "minikube"]);
     vi.mocked(makeClusterReadOnly).mockResolvedValue(answer([{ ...mini, access: "read_only" }]));
     expect(await clusterSettings.makeReadOnly("minikube")).toBe(true);
     expect(makeClusterReadOnly).toHaveBeenCalledWith("minikube", serverOf("minikube"));
     expect(clusterSettings.accessOf("minikube")).toBe("read_only");
-    expect(clusterSettings.accessOf("aks-prod-01-emm")).toBe("read_only");
+    expect(clusterSettings.accessOf("aks-prod-01-web")).toBe("read_only");
   });
 
   it("makeReadOnly that could not be saved holds for the session and says so", async () => {
@@ -514,9 +514,9 @@ describe("clusterSettings access (#662)", () => {
   it("a refused change is an error toast with readable text", async () => {
     vi.useRealTimers();
     vi.mocked(fetchClusterSettings).mockResolvedValue({ ...answer([prod]), confirm_unlock: false });
-    await clusterSettings.load(["aks-prod-01-emm"]);
+    await clusterSettings.load(["aks-prod-01-web"]);
     vi.mocked(makeClusterWritable).mockRejectedValue("disk full");
-    await clusterSettings.requestUnlock("aks-prod-01-emm", 5);
+    await clusterSettings.requestUnlock("aks-prod-01-web", 5);
     vi.mocked(makeClusterReadOnly).mockRejectedValue({
       kind: "no_context",
       message: "No cluster was named for this change.",
@@ -525,17 +525,17 @@ describe("clusterSettings access (#662)", () => {
     vi.mocked(setClusterAccessPreferences).mockRejectedValue("The cluster settings are not loaded yet.");
     await clusterSettings.setAccessPreferences({ confirmUnlock: true });
     expect(toasts.items.map((t) => [t.message, t.tone])).toEqual([
-      ["Could not make aks-prod-01-emm writable: disk full", "err"],
+      ["Could not make aks-prod-01-web writable: disk full", "err"],
       ["Could not make minikube read-only: No cluster was named for this change.", "err"],
       ["Could not save the setting: The cluster settings are not loaded yet.", "err"],
     ]);
-    expect(clusterSettings.accessOf("aks-prod-01-emm")).toBe("read_only");
+    expect(clusterSettings.accessOf("aks-prod-01-web")).toBe("read_only");
     expect(clusterSettings.confirmUnlock).toBe(false);
   });
 
   it("setAccessPreferences sends what changed and keeps the contexts it was not answered", async () => {
     vi.mocked(fetchClusterSettings).mockResolvedValue(answer([prod, mini]));
-    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
+    await clusterSettings.load(["aks-prod-01-web", "minikube"]);
     vi.mocked(setClusterAccessPreferences).mockResolvedValue({
       ...answer([]),
       read_only_from_start: ["test", "production"],
@@ -543,7 +543,7 @@ describe("clusterSettings access (#662)", () => {
     await clusterSettings.setAccessPreferences({ readOnlyFromStart: ["test", "production"] });
     expect(setClusterAccessPreferences).toHaveBeenCalledWith({ readOnlyFromStart: ["test", "production"] });
     expect(clusterSettings.readOnlyFromStart).toEqual(["test", "production"]);
-    expect(Object.keys(clusterSettings.byName)).toEqual(["aks-prod-01-emm", "minikube"]);
+    expect(Object.keys(clusterSettings.byName)).toEqual(["aks-prod-01-web", "minikube"]);
   });
 });
 

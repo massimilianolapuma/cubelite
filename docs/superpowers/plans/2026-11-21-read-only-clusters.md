@@ -139,11 +139,11 @@ Each item has its test in the task named, marked "Review Focus n".
     `tick`, so a late tick after sleep still ends the unlock at once.
 
 - [ ] **Step 1: Write the failing tests** in `cluster_access.rs`:
-  - `first_sight_production_read_only_others_writable`: `settings(["aks-prod-01-emm","aks-test-01-emm","minikube"])` → read_only, writable, writable; saved to disk.
-  - `pr1_record_without_access_is_first_sight`: file from PR 1 (`{"version":1,"contexts":{"aks-prod-01-emm":{"environment":{"source":"detected"}}}}`) → read_only after `settings`.
-  - `vanished_context_keeps_its_record`: make `minikube` read-only, `settings(["aks-test-01-emm"])`, then `settings(["minikube"])` → still read_only.
-  - `label_change_never_changes_access`: `aks-prod-01-emm` read-only; set it Manual Test → still read_only; `kub3-dev` writable, set Manual Production → still writable.
-  - `read_only_from_start_applies_to_new_contexts_only`: set `{Test}`; existing `aks-test-01-emm` stays writable; new `qa-02` becomes read_only.
+  - `first_sight_production_read_only_others_writable`: `settings(["aks-prod-01-web","aks-test-01-web","minikube"])` → read_only, writable, writable; saved to disk.
+  - `pr1_record_without_access_is_first_sight`: file from PR 1 (`{"version":1,"contexts":{"aks-prod-01-web":{"environment":{"source":"detected"}}}}`) → read_only after `settings`.
+  - `vanished_context_keeps_its_record`: make `minikube` read-only, `settings(["aks-test-01-web"])`, then `settings(["minikube"])` → still read_only.
+  - `label_change_never_changes_access`: `aks-prod-01-web` read-only; set it Manual Test → still read_only; `kube-dev` writable, set Manual Production → still writable.
+  - `read_only_from_start_applies_to_new_contexts_only`: set `{Test}`; existing `aks-test-01-web` stays writable; new `qa-02` becomes read_only.
   - `timed_unlock_ends_by_clock`: clock at t; `make_writable(prod, Minutes(5))` → view `writable` with `writable_until` = t+5 min; `write_allowed` true at t+4m59s, false at t+5m; `tick` at t+5m returns true and the view is read_only again.
   - `duration_again_restarts`: 15 min at t, 5 min at t+10m → ends at t+15m.
   - `timed_unlock_is_not_saved`: after `make_writable(Minutes(15))`, a fresh `load` of the same path → read_only.
@@ -187,7 +187,7 @@ Each item has its test in the task named, marked "Review Focus n".
   - `lib.rs`: `.manage(ExecContexts::default())`, `.invoke_handler(write_guard::guarded(tauri::generate_handler![…]))`.
 
 - [ ] **Step 1: Write the failing tests** in `write_guard.rs` (state over a temp dir, clock injected as in Task 1):
-  - `each_write_refused_when_read_only`: for each of the 7 `Write` commands, args `{"context":"aks-prod-01-emm"}` → `Refusal::ReadOnly`, serialised exactly as the Global Constraints JSON.
+  - `each_write_refused_when_read_only`: for each of the 7 `Write` commands, args `{"context":"aks-prod-01-web"}` → `Refusal::ReadOnly`, serialised exactly as the Global Constraints JSON.
   - `each_write_allowed_when_writable` (same commands, `minikube`).
   - `reads_and_forwards_pass_on_read_only`: `list_pods`, `start_port_forward`, `kibana_port_forward`, `grafana_port_forward`, `reveal_secret_value`, `stop_exec`, `set_context` with a read-only context → Ok.
   - `bad_context_refused` (Review Focus 1): for `scale_deployment`, args `{}`, `{"context":null}`, `{"context":5}`, `{"context":{}}`, and `None` (raw body) → `NoContext`.
@@ -344,7 +344,7 @@ YamlModal keeps the draft text when Apply becomes disabled.
 the view fields, and rejects the 8 blocked commands on a read-only context with the refusal object;
 it emits `cluster-settings-changed` after each change.
 
-- [ ] **Step 1: Write the e2e tests:** `aks-prod-01-emm` starts read-only, chip "Read-only", rail badge; the Deployment drawer's stepper is `aria-disabled` with its reason and the notice is shown; unlock 5 minutes from the chip menu → confirmation → Make writable → chip "Writable · 5 min", scale works; Make read-only → stepper disabled again; "Don't ask again" then a second unlock opens no dialog; keyboard: Tab to the disabled Restart, its accessible description is the reason; Preferences → Clusters shows the Access column and the switches; both themes, forced colours and `prefers-contrast: more` for chip, badge and notice (as `environment-labels.spec.ts` does).
+- [ ] **Step 1: Write the e2e tests:** `aks-prod-01-web` starts read-only, chip "Read-only", rail badge; the Deployment drawer's stepper is `aria-disabled` with its reason and the notice is shown; unlock 5 minutes from the chip menu → confirmation → Make writable → chip "Writable · 5 min", scale works; Make read-only → stepper disabled again; "Don't ask again" then a second unlock opens no dialog; keyboard: Tab to the disabled Restart, its accessible description is the reason; Preferences → Clusters shows the Access column and the switches; both themes, forced colours and `prefers-contrast: more` for chip, badge and notice (as `environment-labels.spec.ts` does).
 - [ ] **Step 2: Run** `pnpm --filter desktop exec playwright test read-only-clusters` — Expected: FAIL, then implement the mock until PASS.
 - [ ] **Step 3: CHANGELOG** under Unreleased `### Added`: "Read-only clusters: production clusters start read-only, enforced by the backend; make one writable for 5 minutes, 15 minutes, an hour or always from the cluster menu or Preferences → Clusters, with a confirmation you can turn off. Write controls stay visible and say why they are off (#662)."
 - [ ] **Step 4: Run** full `scripts/gates.sh --rust` — Expected: every gate PASS.

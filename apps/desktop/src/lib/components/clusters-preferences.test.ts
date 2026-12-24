@@ -42,9 +42,9 @@ const context = (name: string): ContextInfo => ({
 const ro = { access: "read_only", writable_until: null } as const;
 const rw = { access: "writable", writable_until: null } as const;
 const entries: ContextEnvironment[] = [
-  { name: "aks-prod-01-emm", environment: "production", source: "detected", detected: "production", ...ro },
+  { name: "aks-prod-01-web", environment: "production", source: "detected", detected: "production", ...ro },
   { name: "minikube", environment: "development", source: "manual", detected: null, ...rw },
-  { name: "dol-lab-aks", environment: null, source: "detected", detected: null, ...rw },
+  { name: "web-lab-aks", environment: null, source: "detected", detected: null, ...rw },
 ];
 const PREFS = { confirm_unlock: true, read_only_from_start: ["production"] } satisfies Partial<ClusterSettings>;
 
@@ -75,7 +75,7 @@ function saving(): void {
 beforeEach(() => {
   vi.clearAllMocks();
   clusterSettings.reset();
-  clusters.contexts = ["aks-prod-01-emm", "minikube", "dol-lab-aks"].map(context);
+  clusters.contexts = ["aks-prod-01-web", "minikube", "web-lab-aks"].map(context);
   clusterSettings.byName = Object.fromEntries(entries.map((e) => [e.name, e]));
   vi.mocked(fetchClusterSettings).mockImplementation(async (contexts) => ({
     contexts: entries.filter((e) => contexts.some((c) => c.name === e.name)),
@@ -93,13 +93,13 @@ describe("ClustersPreferences (#662)", () => {
       "Environment",
       "Access",
     ]);
-    expect(rowNames()).toEqual(["aks-prod-01-emm", "minikube", "dol-lab-aks"]);
+    expect(rowNames()).toEqual(["aks-prod-01-web", "minikube", "web-lab-aks"]);
   });
 
   it("offers the choices of the menu, the detected one named after what it reads", () => {
     render(ClustersPreferences);
     const options = (name: string) => Array.from(selectOf(name).options).map((o) => o.textContent?.trim());
-    expect(options("aks-prod-01-emm")).toEqual([
+    expect(options("aks-prod-01-web")).toEqual([
       "Production (detected)",
       "Development",
       "Test",
@@ -107,10 +107,10 @@ describe("ClustersPreferences (#662)", () => {
       "Production",
       "Not set",
     ]);
-    expect(options("dol-lab-aks")[0]).toBe("Not set (detected)");
-    expect(selectOf("aks-prod-01-emm").value).toBe("detected");
+    expect(options("web-lab-aks")[0]).toBe("Not set (detected)");
+    expect(selectOf("aks-prod-01-web").value).toBe("detected");
     expect(selectOf("minikube").value).toBe("development");
-    expect(selectOf("dol-lab-aks").value).toBe("detected");
+    expect(selectOf("web-lab-aks").value).toBe("detected");
   });
 
   it("sets the environment through the store", async () => {
@@ -121,9 +121,9 @@ describe("ClustersPreferences (#662)", () => {
       ...PREFS,
     });
     render(ClustersPreferences);
-    await fireEvent.change(selectOf("aks-prod-01-emm"), { target: { value: "test" } });
-    expect(setClusterEnvironment).toHaveBeenCalledWith("aks-prod-01-emm", { server: "https://aks-prod-01-emm:6443", ca: null }, { source: "manual", value: "test" });
-    await waitFor(() => expect(selectOf("aks-prod-01-emm").value).toBe("test"));
+    await fireEvent.change(selectOf("aks-prod-01-web"), { target: { value: "test" } });
+    expect(setClusterEnvironment).toHaveBeenCalledWith("aks-prod-01-web", { server: "https://aks-prod-01-web:6443", ca: null }, { source: "manual", value: "test" });
+    await waitFor(() => expect(selectOf("aks-prod-01-web").value).toBe("test"));
 
     await fireEvent.change(selectOf("minikube"), { target: { value: "none" } });
     expect(setClusterEnvironment).toHaveBeenLastCalledWith("minikube", { server: "https://minikube:6443", ca: null }, { source: "manual", value: null });
@@ -141,10 +141,10 @@ describe("ClustersPreferences (#662)", () => {
 
   it("drops the row of a context that left the kubeconfig (Review Focus 5)", async () => {
     render(ClustersPreferences);
-    expect(rowNames()).toContain("aks-prod-01-emm");
-    clusters.contexts = ["minikube", "dol-lab-aks"].map(context);
-    await waitFor(() => expect(rowNames()).toEqual(["minikube", "dol-lab-aks"]));
-    expect(screen.queryByRole("combobox", { name: "Environment of aks-prod-01-emm" })).not.toBeInTheDocument();
+    expect(rowNames()).toContain("aks-prod-01-web");
+    clusters.contexts = ["minikube", "web-lab-aks"].map(context);
+    await waitFor(() => expect(rowNames()).toEqual(["minikube", "web-lab-aks"]));
+    expect(screen.queryByRole("combobox", { name: "Environment of aks-prod-01-web" })).not.toBeInTheDocument();
   });
 
   it("keeps the environment names collapsed until asked", async () => {
@@ -281,12 +281,12 @@ describe("ClustersPreferences access (#662, spec §6.1–6.3)", () => {
       recovered: false,
       ...PREFS,
     });
-    await clusterSettings.load(["aks-prod-01-emm", "minikube"]);
+    await clusterSettings.load(["aks-prod-01-web", "minikube"]);
     render(ClustersPreferences);
     const why = "Its cluster changed, and the one before was protected.";
     expect((await screen.findByText(why)).closest("tr")).toHaveTextContent("minikube");
     expect(screen.getByRole("button", { name: "Make writable: minikube" })).toHaveAccessibleDescription(why);
-    expect(screen.getByRole("button", { name: "Make writable: aks-prod-01-emm" })).not.toHaveAccessibleDescription();
+    expect(screen.getByRole("button", { name: "Make writable: aks-prod-01-web" })).not.toHaveAccessibleDescription();
   });
 
   it("shows each context's access as the chip does, with its button", () => {
@@ -295,13 +295,13 @@ describe("ClustersPreferences access (#662, spec §6.1–6.3)", () => {
     clock.run(false);
     clusterSettings.byName = {
       ...clusterSettings.byName,
-      "dol-lab-aks": { ...entries[2], writable_until: clock.now + 12 * 60_000 },
+      "web-lab-aks": { ...entries[2], writable_until: clock.now + 12 * 60_000 },
     };
     render(ClustersPreferences);
-    const prod = accessCell("aks-prod-01-emm");
+    const prod = accessCell("aks-prod-01-web");
     expect(prod).toHaveTextContent("Read-only");
     expect(prod.querySelector("svg")?.getAttribute("class")).toContain("lucide-lock");
-    expect(within(prod).getByRole("button", { name: "Make writable: aks-prod-01-emm" })).toBeInTheDocument();
+    expect(within(prod).getByRole("button", { name: "Make writable: aks-prod-01-web" })).toBeInTheDocument();
     expect(within(prod).queryByRole("button", { name: /Make read-only/ })).toBeNull();
 
     const mini = accessCell("minikube");
@@ -311,17 +311,17 @@ describe("ClustersPreferences access (#662, spec §6.1–6.3)", () => {
 
     // Writable for a while: one button, the way back. Restarting the time is in
     // the top bar menu; two buttons do not fit the row.
-    const lab = accessCell("dol-lab-aks");
+    const lab = accessCell("web-lab-aks");
     expect(lab).toHaveTextContent("Writable · 12 min");
     expect(lab.querySelector("svg")?.getAttribute("class")).toContain("lucide-timer");
-    expect(within(lab).getByRole("button", { name: "Make read-only: dol-lab-aks" })).toBeInTheDocument();
+    expect(within(lab).getByRole("button", { name: "Make read-only: web-lab-aks" })).toBeInTheDocument();
     expect(within(lab).queryByRole("button", { name: /Make writable/ })).toBeNull();
   });
 
   it("Make writable opens the four durations; one asks the store for that unlock", async () => {
     const request = vi.spyOn(clusterSettings, "requestUnlock").mockResolvedValue();
     render(ClustersPreferences);
-    await fireEvent.click(screen.getByRole("button", { name: "Make writable: aks-prod-01-emm" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Make writable: aks-prod-01-web" }));
     await screen.findByRole("menuitem", { name: "1 hour" });
     expect(screen.getAllByRole("menuitem").map((i) => i.textContent?.trim())).toEqual([
       "5 minutes",
@@ -330,7 +330,7 @@ describe("ClustersPreferences access (#662, spec §6.1–6.3)", () => {
       "Always",
     ]);
     await fireEvent.click(screen.getByRole("menuitem", { name: "1 hour" }));
-    expect(request).toHaveBeenCalledWith("aks-prod-01-emm", 60);
+    expect(request).toHaveBeenCalledWith("aks-prod-01-web", 60);
     request.mockRestore();
   });
 
@@ -347,7 +347,7 @@ describe("ClustersPreferences access (#662, spec §6.1–6.3)", () => {
       ...clusterSettings.byName,
       minikube: { ...entries[1], environment: "production", source: "manual" },
       // Production detected, or read-only: nothing to offer.
-      "dol-lab-aks": { ...entries[2], environment: "production", source: "manual", access: "read_only" },
+      "web-lab-aks": { ...entries[2], environment: "production", source: "manual", access: "read_only" },
     };
     const readOnly = vi.spyOn(clusterSettings, "makeReadOnly").mockResolvedValue(true);
     render(ClustersPreferences);

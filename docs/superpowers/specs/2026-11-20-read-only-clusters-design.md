@@ -79,15 +79,15 @@ Default variants:
   label was detected, never one set by hand.
 - Only the context name is read: not the cluster name, the server URL or the namespace.
 
-With the user's kubeconfig of 2026-11-20:
+With an example kubeconfig:
 
 | Context | Label | Read-only at first sight |
 |---|---|---|
-| `aks-prod-01-emm` | Production | yes |
-| `aks-test-01-emm` | Test | no |
-| `aks-svil-01-emm` | Development | no |
-| `kub3-dev` | Development | no |
-| `dol-lab-aks` | not set | no |
+| `aks-prod-01-web` | Production | yes |
+| `aks-test-01-web` | Test | no |
+| `aks-svil-01-web` | Development | no |
+| `kube-dev` | Development | no |
+| `web-lab-aks` | not set | no |
 | `minikube` | not set | no |
 
 ### 3.3 Set by hand
@@ -181,7 +181,7 @@ The server is its URL and its CA:
   "Its cluster changed, and the one before was protected." This goes when the access is set by hand.
 - **A CA that is named and cannot be read is not "no CA"**: which cluster it stands for is not known.
   The context is shown, nothing is recorded or can be set for it, a timed unlock goes on, and a write
-  is refused: "aks-prod-01-emm has a certificate authority that cannot be read, in its file or in the
+  is refused: "aks-prod-01-web has a certificate authority that cannot be read, in its file or in the
   kubeconfig. Nothing was done."
 - What was set for a server is kept while the name means another one, and is there when it comes
   back, except a timed unlock: that ends when the app reads the kubeconfig that moves the name, and
@@ -191,7 +191,7 @@ The server is its URL and its CA:
   update, with its access and its label. No other server takes it. It is taken also when the name was
   moved while the app was closed: nothing saved by those versions says which server was meant.
 - A context with no server, or with one that is not a URL, is shown and nothing can be set for it:
-  "aks-prod-01-emm has no server in the kubeconfig." It cannot be written either.
+  "aks-prod-01-web has no server in the kubeconfig." It cannot be written either.
 - The Elasticsearch and Prometheus endpoints stay by name: they allow nothing by themselves, and
   the credentials for them are already tied to the cluster.
 
@@ -208,7 +208,7 @@ The backend checks the time at every guarded command, so the block holds even if
 It also tells every window when an unlock ends, and the interface follows:
 
 - **Open shell**: stays open, input is refused, one line is written in the terminal
-  "aks-prod-01-emm is read-only again. Input is off." The input field is disabled with the same
+  "aks-prod-01-web is read-only again. Input is off." The input field is disabled with the same
   reason. Closing it works.
 - **YAML being edited**: the text is kept (it can be copied), Apply is disabled with the reason.
 - **Resources editor open**: Review and Apply are disabled with the reason.
@@ -240,7 +240,7 @@ It also tells every window when an unlock ends, and the interface follows:
   reads: it takes a password from a Secret. The client of the command is made for that
   cluster or not at all (`KubeClient::new_expecting`): the comparison and the connection use the
   same read of the files, so nothing can change in between. A refusal has
-  `kind = "another_server"` and says "aks-prod-01-emm now means another server in the kubeconfig.
+  `kind = "another_server"` and says "aks-prod-01-web now means another server in the kubeconfig.
   Nothing was done." The frontend then reads the kubeconfig again, which leaves the old server and
   loads the lists. A drain evicts through the client it started with, and a shell types into the
   connection it opened. A test runs every such command of the table against another server: one
@@ -249,7 +249,7 @@ It also tells every window when an unlock ends, and the interface follows:
   can lead elsewhere through another proxy or another plugin. `connection_mark` stands for what the
   kubeconfig says of the way there: the CA, whether certificates are verified, tls-server-name,
   proxy-url, and the exec plugin with its arguments and environment. Another mark is refused with
-  "aks-prod-01-emm now connects in another way in the kubeconfig. Nothing was done." Tokens, client
+  "aks-prod-01-web now connects in another way in the kubeconfig. Nothing was done." Tokens, client
   certificates and passwords are not in it, nor the password in proxy-url: ordinary tools renew them,
   and that would refuse for no reason. The mark reaches the webview, and the environment of a plugin
   can hold a secret, so it is keyed with a random value made at each start and is never saved. The
@@ -262,7 +262,7 @@ It also tells every window when an unlock ends, and the interface follows:
   again only when the cluster is not connected or a list failed: its credentials may have been
   written just after its server.
 - The refusal names the cause: `kind = "read_only"`, the context, and the message
-  "aks-prod-01-emm is read-only. Make it writable from the cluster menu." The frontend recognises
+  "aks-prod-01-web is read-only. Make it writable from the cluster menu." The frontend recognises
   `kind`, not the text. Commands return `Result<_, String>` today, so `lib/errors.ts`
   (`errorMessage`) learns to read the message of this object instead of printing raw JSON.
 - The context of each shell session is kept where the guard can read it synchronously (the
@@ -298,11 +298,11 @@ Icons from `@lucide/svelte` (`Lock`, `LockOpen`, `Timer`).
 
 ```
  ┌────┐
- │ AP │  ← avatar of aks-prod-01-emm
+ │ AP │  ← avatar of aks-prod-01-web
  │  🔒│  ← lock badge, bottom right, on surface-container-top, icon text-muted
  └────┘
  ┌────┐
- │ AT │  ← aks-test-01-emm, writable: no badge
+ │ AT │  ← aks-test-01-web, writable: no badge
  └────┘
  ┌────┐
  │ AS │
@@ -311,7 +311,7 @@ Icons from `@lucide/svelte` (`Lock`, `LockOpen`, `Timer`).
 ```
 
 - Read-only: `Lock` badge. Writable for a while: `Timer` badge in `warning`. Writable: nothing.
-- The tooltip adds the label and the state: "aks-prod-01-emm · Production · Read-only".
+- The tooltip adds the label and the state: "aks-prod-01-web · Production · Read-only".
 - The rail gets no menu of its own (my call): the menu is on the top bar chip, for the active
   cluster, and every context is in Preferences.
 
@@ -320,12 +320,12 @@ Icons from `@lucide/svelte` (`Lock`, `LockOpen`, `Timer`).
 ```
 Read-only:
  ┌──────────────────────────────────────────────────────────────────┐
- │ ● aks-prod-01-emm  AKS  1.31   [Production]  🔒 Read-only      ▾ │
+ │ ● aks-prod-01-web  AKS  1.31   [Production]  🔒 Read-only      ▾ │
  └──────────────────────────────────────────────────────────────────┘
 
 Writable for a while:
  ┌──────────────────────────────────────────────────────────────────┐
- │ ● aks-prod-01-emm  AKS  1.31   [Production]  ⏱ Writable · 12 min ▾│
+ │ ● aks-prod-01-web  AKS  1.31   [Production]  ⏱ Writable · 12 min ▾│
  └──────────────────────────────────────────────────────────────────┘
 
 Writable, label not set: nothing added
@@ -368,7 +368,7 @@ Shown after a duration is chosen, unless turned off in Preferences (§6.3). Buil
 
 ```
  ┌────────────────────────────────────────────────────┐
- │ Make aks-prod-01-emm writable?                     │  type-headline
+ │ Make aks-prod-01-web writable?                     │  type-headline
  │                                                    │
  │ Production · for 15 minutes                        │  type-body-sm
  │ Actions in CubeLite will change this cluster:      │
@@ -396,13 +396,13 @@ Every control of §4.1's blocked commands, on a read-only cluster:
 - stays where it is, drawn disabled, with `aria-disabled="true"` (not the native `disabled`, which
   removes it from the tab order and from hover);
 - a press does nothing;
-- its accessible description and its `title` are "aks-prod-01-emm is read-only";
+- its accessible description and its `title` are "aks-prod-01-web is read-only";
 - where the controls sit in a drawer (Pod, Deployment), one line above the actions says it once and
   offers the way out:
 
 ```
  ┌───────────────────────────────────────────────────────────────┐
- │ 🔒 aks-prod-01-emm is read-only            [Make writable ▾]  │  body-sm, text-muted
+ │ 🔒 aks-prod-01-web is read-only            [Make writable ▾]  │  body-sm, text-muted
  ├───────────────────────────────────────────────────────────────┤
  │ [Logs] [YAML] [Shell] [Forward]  [Restart] [Delete]           │
  │                        ↑ shell, restart, delete: aria-disabled │
@@ -432,11 +432,11 @@ A new section **Clusters**, after Connection, reachable as a scroll target (`clu
  Clusters
  ─────────────────────────────────────────────────────────────────────────
  CONTEXT              ENVIRONMENT                  ACCESS
- aks-prod-01-emm      [Production (detected)  ▾]   🔒 Read-only     [Make writable ▾]
- aks-svil-01-emm      [Development (detected) ▾]   Writable         [Make read-only]
- aks-test-01-emm      [Test (detected)        ▾]   Writable         [Make read-only]
- dol-lab-aks          [Not set                ▾]   Writable         [Make read-only]
- kub3-dev             [Development (detected) ▾]   Writable         [Make read-only]
+ aks-prod-01-web      [Production (detected)  ▾]   🔒 Read-only     [Make writable ▾]
+ aks-svil-01-web      [Development (detected) ▾]   Writable         [Make read-only]
+ aks-test-01-web      [Test (detected)        ▾]   Writable         [Make read-only]
+ web-lab-aks          [Not set                ▾]   Writable         [Make read-only]
+ kube-dev             [Development (detected) ▾]   Writable         [Make read-only]
  minikube             [Not set                ▾]   Writable         [Make read-only]
 
  Ask before making a cluster writable                               [ on  ]

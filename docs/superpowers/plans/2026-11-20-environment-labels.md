@@ -92,7 +92,7 @@ Each item has its test in the task that owns the code (marked "Review Focus n").
   - `pub fn validate_variants(input: &Variants) -> Result<Variants, VariantsError>` — trims, lowercases, drops empty words; rejects a word with a char outside `[a-z0-9]` (`VariantsError::InvalidWord { environment, word }`) and a word in two environments (`VariantsError::Duplicate { word, first, second }`); missing environments get an empty list. `VariantsError` is a `thiserror` enum with `Display` text "\"<word>\" is not a single word" and "\"<word>\" is already in <First>" (environment shown capitalised).
 
 - [ ] **Step 1: Write the failing tests** in `environment.rs`:
-  - `detects_user_contexts`: `aks-prod-01-emm`→Production, `aks-test-01-emm`→Test, `aks-svil-01-emm`→Development, `kub3-dev`→Development, `dol-lab-aks`→None, `minikube`→None.
+  - `detects_user_contexts`: `aks-prod-01-web`→Production, `aks-test-01-web`→Test, `aks-svil-01-web`→Development, `kube-dev`→Development, `web-lab-aks`→None, `minikube`→None.
   - `every_default_variant_detects_its_environment` (loop over `Variants::default()`, name `x-<variant>-y`).
   - `case_and_digits`: `PROD`, `Prod01`, `svil2`→match; `prod01a`, `prodx`, `production2b`→None (Review Focus 1).
   - `whole_words_only`: `preprod-eu`→Staging; `devops-tools`→None; `my.prod.cluster`, `user@prd`, `a:qa/b c`→match.
@@ -142,8 +142,8 @@ Each item has its test in the task that owns the code (marked "Review Focus n").
 
 - [ ] **Step 1: Write the failing tests** in `cluster_access.rs` (pure functions over a temp dir; commands tested through the inner functions they call):
   - `fresh_dir_starts_with_defaults_and_writes_nothing_until_needed`.
-  - `first_sight_records_detected` (`aks-prod-01-emm` → Production/detected, saved to disk, reload sees it).
-  - `manual_survives_variant_change`: set `minikube` Manual Some(Development); set variants without `dev`; `minikube` still Development, `kub3-dev` now None.
+  - `first_sight_records_detected` (`aks-prod-01-web` → Production/detected, saved to disk, reload sees it).
+  - `manual_survives_variant_change`: set `minikube` Manual Some(Development); set variants without `dev`; `minikube` still Development, `kube-dev` now None.
   - `detect_from_name_returns_to_detection`.
   - `manual_none_is_not_set` (Manual { value: None } → environment None, source "manual").
   - `case_differing_names_are_separate` (`Prod`, `prod`) (Review Focus 3).
@@ -210,9 +210,9 @@ Each item has its test in the task that owns the code (marked "Review Focus n").
 
 - [ ] **Step 1: Write the failing tests:**
   - TopBar: chip shows "Production" for a production context, nothing for not set; the submenu lists the six items with the right one checked; choosing Test calls `setClusterEnvironment("<ctx>", { source: "manual", value: "test" })`; "Detect from name" sends `{ source: "detected" }`.
-  - ClusterRail: tooltip `"aks-prod-01-emm · Production"`.
+  - ClusterRail: tooltip `"aks-prod-01-web · Production"`.
   - ClustersPreferences: rows for each context; detected option text; changing the select calls the store; variants blur saves; duplicate error shown under the Production field and the field keeps the user's text; Reset to defaults sends the defaults; removing a context from `clusters.contexts` removes its row (Review Focus 5).
-  - E2E `environment-labels.spec.ts` (import `test, expect` from `./fixtures`): mock contexts `aks-prod-01-emm`, `minikube`; chip reads Production; set `minikube` to Development from the menu → chip updates; Preferences → Clusters shows both rows; keyboard: open the chip menu, reach Environment, choose with Enter. Run in both themes (the existing theme toggle helper if any, else `emulateMedia({ colorScheme })`), plus forced colours for the chip.
+  - E2E `environment-labels.spec.ts` (import `test, expect` from `./fixtures`): mock contexts `aks-prod-01-web`, `minikube`; chip reads Production; set `minikube` to Development from the menu → chip updates; Preferences → Clusters shows both rows; keyboard: open the chip menu, reach Environment, choose with Enter. Run in both themes (the existing theme toggle helper if any, else `emulateMedia({ colorScheme })`), plus forced colours for the chip.
   - Mock: `tauri-mock.ts` handles the three commands with an in-memory copy of the Rust behaviour (detection can call a small TS port or a fixed table for the mock contexts) and emits `cluster-settings-changed`.
 - [ ] **Step 2: Run** `pnpm --filter desktop test -- TopBar ClusterRail ClustersPreferences` — Expected: FAIL.
 - [ ] **Step 3: Implement** the behaviour above. CHANGELOG under Unreleased `### Added`: "Environment labels for clusters: detected from the context name (dev, test, staging, prod and their variants) or set by hand, shown on the active cluster and in Preferences → Clusters (#662)."

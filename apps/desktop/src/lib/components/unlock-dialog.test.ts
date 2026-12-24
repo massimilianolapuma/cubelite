@@ -23,14 +23,14 @@ const wholeText = (text: string) => (_: string, el: Element | null) =>
   el?.textContent === text && !Array.from(el.children).some((c) => c.textContent === text);
 
 const prod: ContextEnvironment = {
-  name: "aks-prod-01-emm",
+  name: "aks-prod-01-web",
   environment: "production",
   source: "detected",
   detected: "production",
   access: "read_only",
   writable_until: null,
 };
-const lab: ContextEnvironment = { ...prod, name: "dol-lab-aks", environment: null, detected: null };
+const lab: ContextEnvironment = { ...prod, name: "web-lab-aks", environment: null, detected: null };
 
 const ACTIONS = "Actions in CubeLite will change this cluster: apply, delete, restart, scale, roll back, resources, cordon, drain, shell.";
 
@@ -58,10 +58,10 @@ describe("UnlockDialog (#662, spec §5.3)", () => {
 
   it("asks for a timed unlock with the label, the duration and what it means", async () => {
     render(UnlockDialog);
-    pending("aks-prod-01-emm", 15);
+    pending("aks-prod-01-web", 15);
     await tick();
-    expect(dialog()).toHaveAccessibleName("Make aks-prod-01-emm writable?");
-    expect(screen.getByRole("heading", { name: "Make aks-prod-01-emm writable?" })).toBeInTheDocument();
+    expect(dialog()).toHaveAccessibleName("Make aks-prod-01-web writable?");
+    expect(screen.getByRole("heading", { name: "Make aks-prod-01-web writable?" })).toBeInTheDocument();
     expect(screen.getByText("Production · for 15 minutes")).toBeInTheDocument();
     expect(screen.getByText(ACTIONS)).toBeInTheDocument();
     expect(screen.getByText(wholeText("It goes back to read-only after 15 minutes or when CubeLite quits."))).toBeInTheDocument();
@@ -77,7 +77,7 @@ describe("UnlockDialog (#662, spec §5.3)", () => {
 
   it("names an hour, and leaves the label out when there is none", async () => {
     render(UnlockDialog);
-    pending("dol-lab-aks", 60);
+    pending("web-lab-aks", 60);
     await tick();
     // It starts the line: a capital, as "Always" has.
     expect(screen.getByText("For 1 hour")).toBeInTheDocument();
@@ -86,19 +86,19 @@ describe("UnlockDialog (#662, spec §5.3)", () => {
 
   it("starts a summary without a label with a capital", async () => {
     render(UnlockDialog);
-    pending("dol-lab-aks", 5);
+    pending("web-lab-aks", 5);
     await tick();
     expect(screen.getByText("For 5 minutes")).toBeInTheDocument();
     clusterSettings.pendingUnlock = null;
     await tick();
-    pending("dol-lab-aks", "always");
+    pending("web-lab-aks", "always");
     await tick();
     expect(screen.getByText("Always")).toBeInTheDocument();
   });
 
   it("says Always stays until made read-only", async () => {
     render(UnlockDialog);
-    pending("aks-prod-01-emm", "always");
+    pending("aks-prod-01-web", "always");
     await tick();
     expect(screen.getByText("Production · always")).toBeInTheDocument();
     expect(screen.getByText(wholeText("It stays writable until you make it read-only."))).toBeInTheDocument();
@@ -107,14 +107,14 @@ describe("UnlockDialog (#662, spec §5.3)", () => {
 
   it("starts with the focus on Cancel", async () => {
     render(UnlockDialog);
-    pending("aks-prod-01-emm", 5);
+    pending("aks-prod-01-web", 5);
     await tick();
     await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus());
   });
 
   it("Esc cancels, and nothing is sent", async () => {
     render(UnlockDialog);
-    pending("aks-prod-01-emm", 5);
+    pending("aks-prod-01-web", 5);
     await tick();
     expect(app.closeTopOverlay()).toBe(true);
     await tick();
@@ -125,11 +125,11 @@ describe("UnlockDialog (#662, spec §5.3)", () => {
 
   it("Cancel and the close button cancel", async () => {
     render(UnlockDialog);
-    pending("aks-prod-01-emm", 5);
+    pending("aks-prod-01-web", 5);
     await tick();
     await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(clusterSettings.pendingUnlock).toBeNull();
-    pending("aks-prod-01-emm", 5);
+    pending("aks-prod-01-web", 5);
     await tick();
     await fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(clusterSettings.pendingUnlock).toBeNull();
@@ -139,12 +139,12 @@ describe("UnlockDialog (#662, spec §5.3)", () => {
   it("Make writable confirms; Don't ask again passes true", async () => {
     const confirm = vi.spyOn(clusterSettings, "confirmPendingUnlock").mockResolvedValue();
     render(UnlockDialog);
-    pending("aks-prod-01-emm", 15);
+    pending("aks-prod-01-web", 15);
     await tick();
     await fireEvent.click(screen.getByRole("button", { name: "Make writable" }));
     expect(confirm).toHaveBeenLastCalledWith(false);
 
-    pending("aks-prod-01-emm", 15);
+    pending("aks-prod-01-web", 15);
     await tick();
     await fireEvent.click(screen.getByRole("checkbox", { name: "Don't ask again" }));
     await fireEvent.click(screen.getByRole("button", { name: "Make writable" }));
@@ -154,11 +154,11 @@ describe("UnlockDialog (#662, spec §5.3)", () => {
 
   it("the checkbox starts unchecked each time the dialog opens", async () => {
     render(UnlockDialog);
-    pending("aks-prod-01-emm", 15);
+    pending("aks-prod-01-web", 15);
     await tick();
     await fireEvent.click(screen.getByRole("checkbox", { name: "Don't ask again" }));
     await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    pending("aks-prod-01-emm", 5);
+    pending("aks-prod-01-web", 5);
     await tick();
     expect(screen.getByRole("checkbox", { name: "Don't ask again" })).not.toBeChecked();
   });
@@ -172,7 +172,7 @@ describe("UnlockDialog focus on close (#662)", () => {
     // The top bar's cluster chip, the fallback when the opener is gone.
     chip = document.createElement("button");
     chip.setAttribute("data-cluster-chip", "");
-    chip.textContent = "aks-prod-01-emm";
+    chip.textContent = "aks-prod-01-web";
     document.body.append(chip);
     opener = document.createElement("button");
     opener.textContent = "Make writable for";
@@ -186,7 +186,7 @@ describe("UnlockDialog focus on close (#662)", () => {
   });
 
   async function open(): Promise<void> {
-    pending("aks-prod-01-emm", 5);
+    pending("aks-prod-01-web", 5);
     await tick();
     await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus());
   }

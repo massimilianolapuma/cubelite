@@ -439,7 +439,7 @@ describe("PreferencesModal", () => {
 
   it("has a Clusters section after Connection, reachable as a scroll target (#662)", async () => {
     clusters.contexts = [
-      { name: "aks-prod-01-emm", cluster_server: "https://p:6443", namespace: "default", is_active: true },
+      { name: "aks-prod-01-web", cluster_server: "https://p:6443", namespace: "default", is_active: true },
     ];
     const scrolled: Element[] = [];
     Element.prototype.scrollIntoView = function (this: Element) {
@@ -453,7 +453,7 @@ describe("PreferencesModal", () => {
       expect(scrolled).toEqual([section]);
       const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent?.trim());
       expect(headings.indexOf("Clusters")).toBe(headings.indexOf("Connection") + 1);
-      expect(within(section).getByRole("combobox", { name: "Environment of aks-prod-01-emm" })).toBeInTheDocument();
+      expect(within(section).getByRole("combobox", { name: "Environment of aks-prod-01-web" })).toBeInTheDocument();
     } finally {
       delete (Element.prototype as Partial<Element>).scrollIntoView;
     }
@@ -503,7 +503,7 @@ describe("PreferencesModal", () => {
       { path: "/home/u/.kube/config", exists: true, contexts: 2, shadowed: [] },
       { path: "/home/u/.kube/team.yaml", exists: true, contexts: 1, shadowed: ["prod"] },
       {
-        path: "/home/u/.kube/dolomiti",
+        path: "/home/u/.kube/work",
         exists: true,
         contexts: 1,
         shadowed: [],
@@ -567,12 +567,12 @@ describe("PreferencesModal", () => {
     app.kubeconfigSources = [
       { path: "/home/u/.kube/config", exists: true, contexts: 0, shadowed: [] },
       {
-        path: "/home/u/.kube/dolomiti",
+        path: "/home/u/.kube/work",
         exists: true,
         contexts: 1,
         shadowed: [],
-        redefined_clusters: ["aks-prod-01-emm"],
-        redefined_users: ["clusterUser_emm"],
+        redefined_clusters: ["aks-prod-01-web"],
+        redefined_users: ["clusterUser_web"],
       },
     ];
     render(PreferencesModal);
@@ -584,7 +584,7 @@ describe("PreferencesModal", () => {
     expect(note).toHaveAttribute(
       "title",
       expect.stringContaining(
-        "Also defined differently in an earlier file: cluster aks-prod-01-emm, user clusterUser_emm",
+        "Also defined differently in an earlier file: cluster aks-prod-01-web, user clusterUser_web",
       ),
     );
     expect(note).toHaveAttribute("title", expect.stringContaining("this file's definition"));

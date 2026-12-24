@@ -8,7 +8,7 @@
 
 ## 0. Problem
 
-Side-by-side run of both apps (2026-09-16, cluster `aks-test-01-emm`) showed
+Side-by-side run of both apps (2026-09-16, cluster `aks-test-01-web`) showed
 drift from the unified design and from each other:
 
 | Area | Desktop | Native | Spec (handoff v1) |

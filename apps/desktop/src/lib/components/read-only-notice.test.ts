@@ -14,10 +14,10 @@ beforeEach(() => {
 
 describe("ReadOnlyNotice (#662, spec §5.4)", () => {
   it("says a read-only cluster is read-only, with a lock, once", () => {
-    setAccess("aks-prod-01-emm", "read_only");
-    render(ReadOnlyNotice, { props: { name: "aks-prod-01-emm" } });
+    setAccess("aks-prod-01-web", "read_only");
+    render(ReadOnlyNotice, { props: { name: "aks-prod-01-web" } });
     const notice = screen.getByTestId("read-only-notice");
-    expect(notice).toHaveTextContent("aks-prod-01-emm is read-only");
+    expect(notice).toHaveTextContent("aks-prod-01-web is read-only");
     expect(notice.querySelector("svg")?.getAttribute("class")).toContain("lucide-lock");
     // The word stays on one line: "read-" never ends a line.
     expect(notice.querySelector(".whitespace-nowrap")).toHaveTextContent("read-only");
@@ -42,9 +42,9 @@ describe("ReadOnlyNotice (#662, spec §5.4)", () => {
   });
 
   it("Make writable offers the four durations; one asks the store for that unlock", async () => {
-    setAccess("aks-prod-01-emm", "read_only");
+    setAccess("aks-prod-01-web", "read_only");
     const request = vi.spyOn(clusterSettings, "requestUnlock").mockResolvedValue();
-    render(ReadOnlyNotice, { props: { name: "aks-prod-01-emm" } });
+    render(ReadOnlyNotice, { props: { name: "aks-prod-01-web" } });
     await fireEvent.click(screen.getByRole("button", { name: "Make writable" }));
     await screen.findByRole("menuitem", { name: "15 minutes" });
     expect(screen.getAllByRole("menuitem").map((i) => i.textContent?.trim())).toEqual([
@@ -54,7 +54,7 @@ describe("ReadOnlyNotice (#662, spec §5.4)", () => {
       "Always",
     ]);
     await fireEvent.click(screen.getByRole("menuitem", { name: "15 minutes" }));
-    expect(request).toHaveBeenCalledWith("aks-prod-01-emm", 15);
+    expect(request).toHaveBeenCalledWith("aks-prod-01-web", 15);
     request.mockRestore();
   });
 });

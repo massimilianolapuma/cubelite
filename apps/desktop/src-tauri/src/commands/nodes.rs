@@ -707,7 +707,7 @@ mod tests {
             .expect("stop");
     }
 
-    const PROD: &str = "aks-prod-01-emm";
+    const PROD: &str = "aks-prod-01-web";
 
     /// `context` where these drains run.
     fn on(context: &str) -> ClusterKey {

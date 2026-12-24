@@ -195,19 +195,19 @@ test("the YAML window of a Deployment panel takes the focus on its title and giv
 
 test("a confirmation opened from Preferences owns the focus, then hands it back to Preferences", async ({ page }) => {
   const contexts = [
-    { ...FIXTURES.contexts[0], name: "aks-prod-01-emm", is_active: true },
+    { ...FIXTURES.contexts[0], name: "aks-prod-01-web", is_active: true },
     { ...FIXTURES.contexts[1], name: "minikube", is_active: false },
   ];
   await boot(page, { contexts, clusterAccess: {} });
   const button = page.getByRole("button", { name: "Preferences" });
   await openWith(page, button);
   const prefs = page.getByRole("dialog", { name: "Preferences" });
-  const unlock = prefs.getByRole("button", { name: "Make writable: aks-prod-01-emm" });
+  const unlock = prefs.getByRole("button", { name: "Make writable: aks-prod-01-web" });
   await unlock.scrollIntoViewIfNeeded();
   await openWith(page, unlock);
   await page.getByRole("menuitem", { name: "5 minutes", exact: true }).click();
 
-  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-emm writable?" });
+  const dialog = page.getByRole("dialog", { name: "Make aks-prod-01-web writable?" });
   // Its own choice: Cancel, the safe answer.
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   expect(await inert(prefs)).toBe(true);

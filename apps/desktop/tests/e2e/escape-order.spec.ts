@@ -75,7 +75,7 @@ for (const menu of MENUS) {
 
 // Read-only clusters (#662): the panel's own "Make writable" menu.
 const PROD = [
-  { ...FIXTURES.contexts[0], name: "aks-prod-01-emm", is_active: true },
+  { ...FIXTURES.contexts[0], name: "aks-prod-01-web", is_active: true },
   { ...FIXTURES.contexts[1], name: "minikube", is_active: false },
 ];
 
@@ -96,7 +96,7 @@ test("Esc on the panel's own Make writable menu closes the menu, not the panel",
 test("Esc on the cluster menu's Make writable for submenu leaves the panel open", async ({ page }) => {
   await boot(page, { contexts: PROD, clusterAccess: {} });
   const panel = await openPod(page);
-  await header(page).getByRole("button", { name: /^aks-prod-01-emm/ }).click();
+  await header(page).getByRole("button", { name: /^aks-prod-01-web/ }).click();
   await page.getByRole("menuitem", { name: "Make writable for" }).click();
   await expect(page.getByRole("menuitem", { name: "5 minutes", exact: true })).toBeVisible();
 
@@ -114,7 +114,7 @@ test("Esc on a menu in Preferences closes the menu, not Preferences", async ({ p
   await page.getByRole("button", { name: "Preferences" }).click();
   const prefs = page.getByRole("dialog", { name: "Preferences" });
   const section = prefs.getByRole("region", { name: "Clusters" });
-  await section.getByRole("button", { name: "Make writable: aks-prod-01-emm" }).click();
+  await section.getByRole("button", { name: "Make writable: aks-prod-01-web" }).click();
   await expect(page.getByRole("menu")).toBeVisible();
 
   await page.keyboard.press("Escape");
