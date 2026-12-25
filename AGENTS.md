@@ -112,6 +112,7 @@ and modifications to existing views that don't introduce new sections are exempt
 - Do NOT commit directly to `main`
 - Do NOT push `--force` to any protected branch
 - Do NOT hardcode secrets, tokens, or API keys in any file
+- Do NOT copy names from the user's kubeconfig, clusters or customers into code, tests, docs, issues or PRs: use invented ones (`aks-prod-01-web`, `kube-dev`)
 - Do NOT call `unwrap()` or `expect()` in production Rust code (outside `tests/`)
 - Do NOT install telemetry or tracking without explicit user opt-in
 - Do NOT modify another agent's owned files without coordination
