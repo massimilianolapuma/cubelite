@@ -24,10 +24,8 @@ jobs:
         run: .github/actions/tauri-linux-deps/install.test.sh
       - name: Install system dependencies (Tauri / WebKit)
         uses: ./.github/actions/tauri-linux-deps
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+      - name: Install Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install --profile minimal --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check formatting
         run: cargo fmt --check
@@ -45,9 +43,8 @@ jobs:
           persist-credentials: false
       - name: Install system dependencies (Tauri / WebKit)
         uses: ./.github/actions/tauri-linux-deps
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: stable
+      - name: Install Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install --profile minimal --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run tests
         run: cargo test --workspace

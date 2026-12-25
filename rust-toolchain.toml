@@ -1,0 +1,6 @@
+# The Rust version CI, releases and local builds use, so that a new Rust release
+# reaches the repo in a pull request with its own CI run, not on whichever run
+# comes next. Dependabot proposes the updates.
+[toolchain]
+channel = "1.101.0"
+components = ["rustfmt", "clippy"]

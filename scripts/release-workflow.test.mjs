@@ -152,3 +152,17 @@ test("no checkout leaves the token in the working copy", () => {
     }
   }
 });
+
+test("every workflow installs the Rust version of rust-toolchain.toml", () => {
+  // `stable` moves on its own: a new Rust would reach main, or a release,
+  // without a pull request that tried it.
+  assert.match(read("rust-toolchain.toml"), /^channel = "\d+\.\d+\.\d+"$/m);
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  for (const file of readdirSync(dir)) {
+    const text = withoutComments(readFileSync(new URL(file, dir), "utf8"));
+    assert.doesNotMatch(text, /rust-toolchain@|\btoolchain: |cargo \+/, file);
+    for (const [, args] of text.matchAll(/rustup toolchain install(.*)$/gm)) {
+      assert.doesNotMatch(args, / (?!--profile minimal|--)\S*(stable|beta|nightly|\d+\.\d+)/, file);
+    }
+  }
+});
