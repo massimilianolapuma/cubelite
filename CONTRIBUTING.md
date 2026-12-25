@@ -6,7 +6,7 @@ Thank you for your interest in contributing to CubeLite!
 
 1. Fork and clone the repo
 2. Install prerequisites:
-   - **Rust** 1.82+ via [rustup](https://rustup.rs/)
+   - **Rust** via [rustup](https://rustup.rs/), which picks the version in `rust-toolchain.toml`
    - **Node.js** 22+ and **pnpm** 10+ (for `apps/desktop/`)
 3. Run initial checks:
    ```bash

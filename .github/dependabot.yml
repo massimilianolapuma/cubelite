@@ -46,6 +46,16 @@ updates:
       cargo-minor-patch:
         update-types: [minor, patch]
 
+  # The version in rust-toolchain.toml. A new one can bring new formatting or
+  # clippy rules: fix what they find in the same pull request.
+  - package-ecosystem: rust-toolchain
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(deps)"
+
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
